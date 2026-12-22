@@ -140,13 +140,14 @@ fn type_badge(type_name: &str) -> Badge {
     }
 }
 
-/// Integers stay left-aligned like DBeaver; decimals and floats are right-aligned.
+/// DBeaver aligns by the column's declared type: integer columns stay left, decimal / floating-point columns are
+/// right-aligned (so a `0` stored as an integer in a NUMERIC column still lines up on the right).
 fn right_aligned(v: &Value, type_name: &str) -> bool {
-    match v {
-        Value::Float(_) => true,
-        Value::Text(_) => cell_style(v, type_name) == CellStyle::Number,
-        _ => false,
+    let ty = type_name.to_ascii_lowercase();
+    if ty.is_empty() {
+        return matches!(v, Value::Float(_));
     }
+    ["numeric", "decimal", "real", "float", "double", "money"].iter().any(|k| ty.contains(k))
 }
 
 /// Insert thousands separators into the integer part of a plain decimal number ("-1933.4" → "-1,933.4").
@@ -268,7 +269,12 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, result: &QueryResult, state: &mut G
                                 x += g.size().x + 4.0;
                             }
                             Badge::Icon(ic) => {
-                                icons::paint(p, egui::Rect::from_min_size(egui::pos2(x, r.center().y - 6.0), egui::vec2(12.0, 12.0)), ic, t.accent);
+                                icons::paint(
+                                    p,
+                                    egui::Rect::from_min_size(egui::pos2(x, r.center().y - 6.0), egui::vec2(12.0, 12.0)),
+                                    ic,
+                                    t.accent,
+                                );
                                 x += 16.0;
                             }
                         }
@@ -276,7 +282,9 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, result: &QueryResult, state: &mut G
                         p.galley(egui::pos2(x, r.center().y - g.size().y / 2.0), g, t.text);
                         let ax = r.right() - 12.0;
                         let (a, b, cc) = match state.sort {
-                            Some((sc, false)) if sc == ci => ((ax - 4.0, r.center().y + 2.0), (ax + 4.0, r.center().y + 2.0), (ax, r.center().y - 3.0)),
+                            Some((sc, false)) if sc == ci => {
+                                ((ax - 4.0, r.center().y + 2.0), (ax + 4.0, r.center().y + 2.0), (ax, r.center().y - 3.0))
+                            }
                             _ => ((ax - 4.0, r.center().y - 2.0), (ax + 4.0, r.center().y - 2.0), (ax, r.center().y + 3.0)),
                         };
                         p.add(egui::Shape::convex_polygon(
@@ -487,6 +495,8 @@ mod tests {
         assert_eq!(display_value(&Value::Text("12345".into()), "text"), "12345");
         assert!(!right_aligned(&Value::Int(5), "integer"));
         assert!(right_aligned(&Value::Text("1.5".into()), "numeric"));
+        assert!(right_aligned(&Value::Int(0), "NUMERIC"));
+        assert!(right_aligned(&Value::Float(1.5), ""));
     }
 
     #[test]

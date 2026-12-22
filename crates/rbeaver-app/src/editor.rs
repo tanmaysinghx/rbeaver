@@ -1,7 +1,7 @@
-//! SQL editor tab (code + results), the Record side panel and the Welcome tab.
+//! SQL editor tab: DBeaver's side toolbar, the code editor and the results panel.
 
 use egui::text::{CCursor, CCursorRange};
-use egui::{Align, Key, Layout, Margin, Modifiers, Rect, RichText, Sense, TextBuffer, Vec2, pos2};
+use egui::{Align, Align2, Key, Layout, Margin, Modifiers, Rect, RichText, Sense, TextBuffer, Vec2, pos2};
 use rbeaver_core::complete::{self, Catalog, SuggestKind};
 use rbeaver_core::export::Format;
 use rbeaver_core::history::{self, History};
@@ -9,11 +9,11 @@ use rbeaver_core::{Engine, format, sql};
 use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::{Tokens, fonts, grid, highlight, theme};
 
-use crate::dialogs::Dialog;
 use crate::export::{self, FileKind};
-use crate::state::{AppState, Completion, EditorDoc, ResultView};
+use crate::state::{AppState, Completion, EditorDoc, Presentation, ResultView};
 
-const GUTTER: i8 = 56;
+/// DBeaver's SQL editor gutter: statement bars and fold markers, no line numbers (DBeaver's default).
+const GUTTER: i8 = 45;
 
 pub fn toggle_comment(s: &mut AppState, id: u64) {
     if let Some(doc) = s.editors.get_mut(&id) {
@@ -51,6 +51,8 @@ fn char_of_byte(s: &str, byte: usize) -> usize {
 
 /// Things the results area asks for; applied once the editor borrow is released.
 enum ResAction {
+    Exec(crate::state::ExecMode),
+    Format,
     ApplyFilter(usize),
     SaveChanges(usize),
     Rerun(usize),
@@ -72,9 +74,12 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
     let ctrl_space = is_active && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Space));
     let wants_catalog = ctrl_space || s.editors.get(&id).is_some_and(|d| d.completion.is_some());
     let catalog = wants_catalog.then(|| Catalog::from_tree(s.tree_of(conn.as_deref().unwrap_or(""))));
+    let connected = conn.as_deref().is_some_and(|c| s.is_connected(c));
+    let sem = conn.as_deref().and_then(|c| s.semantics(c));
+    let fetch_before = s.settings.fetch_size;
     let mut actions: Vec<ResAction> = Vec::new();
     {
-        let AppState { editors, history, history_filter, .. } = s;
+        let AppState { editors, history, history_filter, settings, .. } = s;
         let Some(doc) = editors.get_mut(&id) else {
             ui.label("This script was closed.");
             return;
@@ -87,8 +92,13 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
             .resizable(true)
             .default_size(avail * 0.48)
             .size_range(60.0..=avail - 80.0)
-            .frame(egui::Frame::new().fill(t.panel))
-            .show(ui, |ui| results(ui, doc, t, id, engine, history, history_filter, &mut actions));
+            .frame(egui::Frame::new().fill(t.editor_chrome))
+            .show(ui, |ui| results(ui, doc, t, id, engine, history, history_filter, &mut settings.fetch_size, &mut actions));
+        egui::Panel::left(egui::Id::new(("side-toolbar", id)))
+            .exact_size(SIDE_W)
+            .resizable(false)
+            .frame(egui::Frame::new().fill(t.editor_chrome))
+            .show(ui, |ui| side_toolbar(ui, t, doc, connected, &mut actions));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(t.editor_bg)).show(ui, |ui| {
             if let Some(err) = doc.error.clone() {
                 egui::Frame::new().fill(t.pending).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
@@ -103,11 +113,16 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
                     });
                 });
             }
-            code_editor(ui, doc, th, size, t, id, catalog.as_ref());
+            code_editor(ui, doc, th, size, t, id, catalog.as_ref(), sem.as_deref());
         });
+    }
+    if s.settings.fetch_size != fetch_before {
+        s.save_settings();
     }
     for a in actions {
         match a {
+            ResAction::Exec(mode) => s.execute(id, mode, &ctx),
+            ResAction::Format => format_sql(s, id),
             ResAction::ApplyFilter(i) => s.apply_filter(id, i, &ctx),
             ResAction::SaveChanges(i) => s.apply_changes(id, i),
             ResAction::Rerun(i) => {
@@ -143,14 +158,58 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
                     doc.set_cursor = Some(doc.sql.len());
                 }
             }
-            ResAction::ClearHistory => {
-                s.history.entries.clear();
-                if let Some(p) = &s.paths {
-                    let _ = s.history.save(p);
-                }
-            }
+            ResAction::ClearHistory => s.clear_history(),
         }
     }
+}
+
+/// Width of DBeaver's vertical toolbar at the left of the SQL editor.
+const SIDE_W: f32 = 34.0;
+
+/// A 16px icon button for the editor's side toolbar / the results toolbars.
+fn icon_button(ui: &mut egui::Ui, rect: Rect, icon: Icon, color: egui::Color32, tip: &str, enabled: bool) -> egui::Response {
+    let t = theme::tokens(ui.ctx());
+    let resp = ui.interact(rect, ui.id().with(("ib", tip)), if enabled { Sense::click() } else { Sense::hover() }).on_hover_text(tip);
+    if resp.hovered() && enabled {
+        ui.painter().rect_filled(rect, t.radius, t.elevated);
+    }
+    let c = if enabled { color } else { t.icon_secondary };
+    icons::paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(16.0)), icon, c);
+    resp
+}
+
+/// DBeaver's vertical toolbar left of the SQL editor: execute statement / in new tab / script, explain, AI,
+/// console; at the bottom settings, export, problems, format, outline.
+fn side_toolbar(ui: &mut egui::Ui, t: &Tokens, doc: &EditorDoc, connected: bool, actions: &mut Vec<ResAction>) {
+    let r = ui.max_rect();
+    let can_run = doc.conn.is_some() && !doc.running;
+    let x = r.center().x;
+    let slot = |i: usize| Rect::from_center_size(pos2(x, r.top() + 18.0 + i as f32 * 27.0), Vec2::splat(24.0));
+    if icon_button(ui, slot(0), Icon::Play, t.icon_function, "Execute SQL query (Ctrl+Enter)", can_run).clicked() {
+        actions.push(ResAction::Exec(crate::state::ExecMode::Statement));
+    }
+    icon_button(ui, slot(1), Icon::PlayAdd, t.icon_function, "Execute SQL in new tab (Ctrl+\\)", false);
+    if icon_button(ui, slot(2), Icon::Script, t.accent, "Execute SQL script (Alt+X)", can_run).clicked() {
+        actions.push(ResAction::Exec(crate::state::ExecMode::Script));
+    }
+    if icon_button(ui, slot(3), Icon::Plan, t.accent, "Explain execution plan (Shift+Ctrl+E)", can_run && connected).clicked() {
+        actions.push(ResAction::Exec(crate::state::ExecMode::Explain));
+    }
+    icon_button(ui, slot(4), Icon::Ai, t.accent, "AI assistant (Ctrl+I)", false);
+    icon_button(ui, slot(5), Icon::Console, t.accent, "Open SQL console (Ctrl+Alt+Enter)", false);
+    // bottom group
+    let bslot = |i: usize| Rect::from_center_size(pos2(x, r.bottom() - 18.0 - i as f32 * 27.0), Vec2::splat(24.0));
+    icon_button(ui, bslot(0), Icon::Outline, t.accent, "Show outline", false);
+    if icon_button(ui, bslot(1), Icon::FormatSql, t.accent, "Format SQL (Shift+Ctrl+F)", true).clicked() {
+        actions.push(ResAction::Format);
+    }
+    icon_button(ui, bslot(2), Icon::Problems, t.accent, "Show problems", false);
+    icon_button(ui, bslot(3), Icon::Export, t.accent, "Export SQL script", false);
+    let dots = bslot(4);
+    for i in 0..4 {
+        ui.painter().circle_filled(pos2(dots.left() + 6.0 + i as f32 * 4.0, dots.center().y), 0.9, t.text_muted);
+    }
+    icon_button(ui, bslot(5), Icon::Gear, t.accent, "SQL editor settings", false);
 }
 
 /// Result `idx` rendered as text in display order, plus the row count.
@@ -182,7 +241,17 @@ fn accept_completion(doc: &mut EditorDoc) {
     }
 }
 
-fn code_editor(ui: &mut egui::Ui, doc: &mut EditorDoc, th: rbeaver_ui::Theme, size: f32, t: &Tokens, id: u64, catalog: Option<&Catalog>) {
+#[allow(clippy::too_many_arguments)]
+fn code_editor(
+    ui: &mut egui::Ui,
+    doc: &mut EditorDoc,
+    th: rbeaver_ui::Theme,
+    size: f32,
+    t: &Tokens,
+    id: u64,
+    catalog: Option<&Catalog>,
+    sem: Option<&highlight::Semantics>,
+) {
     // the popup owns the navigation keys while it is open
     if let Some(c) = &mut doc.completion {
         let n = c.items.len().max(1);
@@ -213,10 +282,9 @@ fn code_editor(ui: &mut egui::Ui, doc: &mut EditorDoc, th: rbeaver_ui::Theme, si
         if let Some((y0, y1)) = doc.cursor_line_y {
             let r = Rect::from_x_y_ranges(top.x..=top.x + full_w, top.y + y0..=top.y + y1);
             ui.painter().rect_filled(r, 0.0, t.current_line);
-            ui.painter().rect_filled(Rect::from_min_size(r.min, Vec2::new(2.0, r.height())), 0.0, t.accent);
         }
         let mut layouter = |ui: &egui::Ui, buf: &dyn TextBuffer, _wrap: f32| {
-            let job = highlight::layout_job(buf.as_str(), th, size, f32::INFINITY);
+            let job = highlight::layout_job_with(buf.as_str(), th, size, f32::INFINITY, sem);
             ui.fonts_mut(|f| f.layout_job(job))
         };
         let out = egui::TextEdit::multiline(&mut doc.sql)
@@ -296,25 +364,34 @@ fn code_editor(ui: &mut egui::Ui, doc: &mut EditorDoc, th: rbeaver_ui::Theme, si
             }
         }
 
-        // gutter with line numbers
+        // gutter: a bar beside each statement block (blank lines delimit statements, DBeaver's default) and a
+        // fold marker on the first line of multi-line blocks
         let painter = ui.painter();
-        let cur_line = sql::line_col(&doc.sql, doc.cursor()).0;
-        let mut line = 1;
+        let mut line_rows: Vec<Rect> = Vec::new();
         for (i, row) in out.galley.rows.iter().enumerate() {
-            let starts_line = i == 0 || out.galley.rows[i - 1].ends_with_newline;
-            if !starts_line {
+            if i == 0 || out.galley.rows[i - 1].ends_with_newline {
+                line_rows.push(row.rect().translate(out.galley_pos.to_vec2()));
+            }
+        }
+        let gx = out.galley_pos.x - GUTTER as f32;
+        let lines: Vec<&str> = doc.sql.split('\n').collect();
+        let mut i = 0;
+        while i < lines.len().min(line_rows.len()) {
+            if lines[i].trim().is_empty() {
+                i += 1;
                 continue;
             }
-            let rr = row.rect().translate(out.galley_pos.to_vec2());
-            let color = if line == cur_line { t.text } else { t.gutter };
-            painter.text(
-                pos2(out.galley_pos.x - 14.0, rr.center().y),
-                egui::Align2::RIGHT_CENTER,
-                line.to_string(),
-                fonts::mono(size - 1.0),
-                color,
-            );
-            line += 1;
+            let start = i;
+            while i < lines.len().min(line_rows.len()) && !lines[i].trim().is_empty() {
+                i += 1;
+            }
+            let (a, b) = (line_rows[start], line_rows[i - 1]);
+            painter.rect_filled(Rect::from_min_max(pos2(gx + 12.0, a.top()), pos2(gx + 20.0, b.bottom())), 0.0, t.stmt_bar);
+            if i - start > 1 {
+                let c = pos2(gx + 37.0, a.center().y);
+                painter.circle_stroke(c, 4.5, egui::Stroke::new(1.0, t.fold_marker));
+                painter.hline((c.x - 2.5)..=(c.x + 2.5), c.y, egui::Stroke::new(1.0, t.fold_marker));
+            }
         }
     });
 }
@@ -365,6 +442,8 @@ fn completion_popup(ui: &egui::Ui, t: &Tokens, c: &Completion, at: egui::Pos2, i
     clicked
 }
 
+/// DBeaver's results panel (reference: `design/reference/dbeaver-26.3-linux/light-01-sql-editor.png`):
+/// result tabs; filter row; vertical Grid / Text / Record tabs; grid; Value panel + Panels strip; toolbar; fetch line.
 #[allow(clippy::too_many_arguments)]
 fn results(
     ui: &mut egui::Ui,
@@ -374,205 +453,265 @@ fn results(
     engine: Engine,
     history: &History,
     history_filter: &mut String,
+    fetch_size: &mut usize,
     actions: &mut Vec<ResAction>,
 ) {
-    // tab strip
-    let strip = egui::Frame::new().fill(t.panel).inner_margin(Margin { left: 4, right: 8, top: 0, bottom: 0 });
-    strip.show(ui, |ui| {
-        ui.set_height(30.0);
-        ui.horizontal_centered(|ui| {
-            ui.spacing_mut().item_spacing.x = 0.0;
-            for (i, r) in doc.results.iter().enumerate() {
-                let label = if r.is_query() { format!("Results {}", i + 1) } else { "Statistics".into() };
-                if result_tab(ui, t, &label, Some(&r.summary()), doc.view == ResultView::Result(i)).clicked() {
+    let font = egui::FontId::proportional(fonts::UI_SIZE);
+    // ---- result tabs: "<table> 1" (or "Results 1" / "Statistics 1"), with log / history toggles at the right
+    egui::Panel::top(egui::Id::new(("res-tabs", id))).exact_size(RES_TABS_H).frame(egui::Frame::new().fill(t.editor_chrome)).show(
+        ui,
+        |ui| {
+            let r = ui.max_rect();
+            let mut x = r.left() + 2.0;
+            for i in 0..doc.results.len() {
+                let res = &doc.results[i];
+                let name = match doc.meta.get(i).and_then(|m| m.source.as_ref()) {
+                    Some(src) if res.is_query() => format!("{} {}", src.table, i + 1),
+                    _ if res.is_query() => format!("Results {}", i + 1),
+                    _ => format!("Statistics {}", i + 1),
+                };
+                let g = ui.painter().layout_no_wrap(name, font.clone(), t.text);
+                let tr = Rect::from_min_size(pos2(x, r.top() + 1.0), Vec2::new(g.size().x + 54.0, RES_TABS_H - 1.0));
+                let resp = ui.interact(tr, ui.id().with(("res-tab", i)), Sense::click());
+                let active = doc.view == ResultView::Result(i);
+                let p = ui.painter();
+                if active {
+                    p.rect_filled(tr, 0.0, t.tab_active);
+                    p.vline(tr.right() - 0.5, tr.y_range(), egui::Stroke::new(1.0, t.border));
+                    p.rect_filled(
+                        Rect::from_min_size(tr.left_bottom() - Vec2::new(0.0, 2.0), Vec2::new(tr.width(), 2.0)),
+                        0.0,
+                        t.tab_highlight_inactive,
+                    );
+                }
+                icons::paint(
+                    p,
+                    Rect::from_center_size(pos2(tr.left() + 13.0, tr.center().y), Vec2::splat(15.0)),
+                    if res.is_query() { Icon::Table } else { Icon::Info },
+                    t.accent,
+                );
+                p.galley(pos2(tr.left() + 25.0, tr.center().y - g.size().y / 2.0), g, t.text);
+                let cr = Rect::from_center_size(pos2(tr.right() - 13.0, tr.center().y), Vec2::splat(14.0));
+                icons::paint(p, cr.shrink(2.0), Icon::Close, t.text);
+                if resp.clicked() {
                     doc.view = ResultView::Result(i);
                     doc.grid = Default::default();
                 }
+                x = tr.right();
             }
-            let errors = doc.log.iter().filter(|l| !l.ok).count();
-            let meta = (errors > 0).then(|| format!("{errors} error{}", if errors == 1 { "" } else { "s" }));
-            if result_tab(ui, t, "Execution Log", meta.as_deref(), doc.view == ResultView::Log).clicked() {
-                doc.view = ResultView::Log;
-            }
-            if result_tab(ui, t, "History", Some(&history.entries.len().to_string()), doc.view == ResultView::History).clicked() {
-                doc.view = ResultView::History;
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if doc.running {
-                    ui.label(RichText::new("Executing…").color(t.text_secondary));
-                    ui.add(egui::Spinner::new().size(14.0).color(t.accent));
+            // execution log / query history (DBeaver opens these from the editor; here they are toggles)
+            let mut rx = r.right() - 4.0;
+            for (view, icon, tip) in [(ResultView::History, Icon::Clock, "Query history"), (ResultView::Log, Icon::TxLog, "Execution log")]
+            {
+                let br = Rect::from_min_size(pos2(rx - 24.0, r.top() + 2.0), Vec2::splat(24.0));
+                rx -= 26.0;
+                let on = doc.view == view;
+                if on {
+                    ui.painter().rect_filled(br, t.radius, t.grid_header_selected);
                 }
-            });
-        });
-    });
-    let r = ui.available_rect_before_wrap();
-    ui.painter().hline(r.x_range(), r.top(), egui::Stroke::new(1.0, t.border));
+                if icon_button(ui, br, icon, t.accent, tip, true).clicked() {
+                    doc.view = if on { ResultView::Result(doc.results.len().saturating_sub(1)) } else { view };
+                }
+            }
+            if doc.running {
+                ui.painter().text(pos2(rx - 6.0, r.center().y), Align2::RIGHT_CENTER, "Executing…", font.clone(), t.text_secondary);
+            }
+        },
+    );
 
     let current = match doc.view {
         ResultView::Result(i) if doc.results.get(i).is_some_and(|r| r.is_query()) => Some(i),
         _ => None,
     };
-    let source = current.and_then(|i| doc.meta.get(i)).and_then(|m| m.source.clone());
-    let editable = source.as_ref().is_some_and(|s| !s.pk.is_empty());
-
-    // filter bar (single-table results)
-    if let (Some(i), Some(src)) = (current, &source) {
-        egui::Panel::top(egui::Id::new(("filter", id)))
-            .exact_size(30.0)
-            .frame(egui::Frame::new().fill(t.panel).inner_margin(Margin::symmetric(8, 0)))
-            .show(ui, |ui| {
-                ui.horizontal_centered(|ui| {
-                    icons::icon(ui, Icon::Filter, t.text_muted, 14.0);
-                    ui.label(RichText::new(&src.table).font(fonts::semibold(12.0)));
-                    ui.label(RichText::new("WHERE").font(fonts::mono(11.5)).color(t.syn_keyword));
-                    let meta = &mut doc.meta[i];
-                    let has_filter = !meta.filter.trim().is_empty();
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        if icons::tool_button(ui, Icon::Refresh, t.icon, None, "Refresh (re-run this query)", !doc.running).clicked() {
-                            actions.push(ResAction::Rerun(i));
-                        }
-                        if icons::tool_button(ui, Icon::Close, t.icon, None, "Clear filter", has_filter).clicked() {
-                            meta.filter.clear();
-                            actions.push(ResAction::ApplyFilter(i));
-                        }
-                        let edit = egui::TextEdit::singleline(&mut meta.filter)
-                            .id(egui::Id::new(("filter-text", id)))
-                            .font(fonts::mono(12.0))
-                            .hint_text("status = 'shipped' AND total > 100   — Enter to apply")
-                            .desired_width(f32::INFINITY);
-                        let resp = ui.add(edit);
-                        if resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                            actions.push(ResAction::ApplyFilter(i));
-                        }
-                    });
-                });
-            });
-    }
-
-    // footer
-    egui::Panel::bottom(egui::Id::new(("results-footer", id)))
-        .exact_size(30.0)
-        .frame(egui::Frame::new().fill(t.panel).inner_margin(Margin::symmetric(8, 0)))
-        .show(ui, |ui| {
-            ui.horizontal_centered(|ui| {
-                ui.spacing_mut().item_spacing.x = 4.0;
-                match (doc.view, current) {
-                    (ResultView::Result(i), Some(_)) => {
-                        let r = &doc.results[i];
-                        let meta = &mut doc.meta[i];
-                        if editable {
-                            let pending = meta.changes.len();
-                            if icons::tool_button(ui, Icon::Plus, t.success, None, "Add row", true).clicked() {
-                                let row = meta.changes.add_row(r);
-                                doc.grid.selected = Some((row, 1));
-                            }
-                            let sel = doc.grid.selected_row();
-                            if icons::tool_button(ui, Icon::Minus, t.danger, None, "Delete selected row", sel.is_some()).clicked()
-                                && let Some(row) = sel
-                            {
-                                meta.changes.toggle_delete(r, row);
-                            }
-                            ui.add_space(4.0);
-                            let save = egui::Button::new(
-                                RichText::new(format!("Save ({pending})")).color(t.on_accent).font(fonts::semibold(12.0)),
-                            )
-                            .fill(t.accent);
-                            if ui
-                                .add_enabled(pending > 0 && !doc.running, save)
-                                .on_hover_text("Write the pending changes to the database")
-                                .clicked()
-                            {
-                                actions.push(ResAction::SaveChanges(i));
-                            }
-                            if ui
-                                .add_enabled(pending > 0, egui::Button::new("Cancel"))
-                                .on_hover_text("Discard the pending changes")
-                                .clicked()
-                            {
-                                meta.changes.clear();
-                                doc.grid.editing = None;
-                            }
-                            if ui
-                                .add_enabled(pending > 0, egui::Button::selectable(meta.show_script, "Script"))
-                                .on_hover_text("Preview the SQL")
-                                .clicked()
-                            {
-                                meta.show_script = !meta.show_script;
-                            }
-                            if pending > 0 {
-                                ui.label(RichText::new(format!("{pending} pending")).size(11.5).color(t.warning));
-                            }
-                        } else if source.is_some() {
-                            ui.label(RichText::new("Read-only: no primary key").size(11.5).color(t.text_muted));
-                        } else {
-                            ui.label(RichText::new("Read-only result").size(11.5).color(t.text_muted));
-                        }
-                        let sel = doc
-                            .grid
-                            .selected
-                            .map(|(row, _)| format!("row {} of {}", row + 1, r.rows.len() + meta.changes.inserts.len()))
-                            .unwrap_or_default();
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.menu_button("Export", |ui| {
-                                if r.truncated {
-                                    ui.label(
-                                        RichText::new(format!("Fetched rows only ({} rows; fetch size reached)", r.rows.len()))
-                                            .size(11.0)
-                                            .color(t.warning),
-                                    );
-                                    ui.separator();
-                                }
-                                ui.label(RichText::new("COPY TO CLIPBOARD").font(fonts::semibold(10.5)).color(t.text_muted));
-                                for f in Format::ALL {
-                                    if ui.button(format!("Copy as {}", f.label())).clicked() {
-                                        actions.push(ResAction::Copy(i, f));
-                                        ui.close();
-                                    }
-                                }
-                                ui.separator();
-                                ui.label(RichText::new("SAVE TO FILE").font(fonts::semibold(10.5)).color(t.text_muted));
-                                for k in FileKind::ALL {
-                                    if ui.button(format!("{}…", k.label())).clicked() {
-                                        actions.push(ResAction::SaveAs(i, k));
-                                        ui.close();
-                                    }
-                                }
-                            });
-                            ui.add_space(6.0);
-                            ui.label(RichText::new(r.summary()).size(11.5).color(t.text_muted));
-                            if r.truncated {
-                                ui.label(RichText::new("·").size(11.5).color(t.border));
-                                ui.label(RichText::new("fetch size reached").size(11.5).color(t.warning));
-                            }
-                            if !sel.is_empty() {
-                                ui.label(RichText::new("·").size(11.5).color(t.border));
-                                ui.label(RichText::new(sel).size(11.5).color(t.text_secondary));
-                            }
-                        });
-                    }
-                    (ResultView::Result(i), None) => {
-                        if let Some(r) = doc.results.get(i) {
-                            ui.label(RichText::new(r.summary()).size(11.5).color(t.text_secondary));
-                        }
-                    }
-                    (ResultView::Log, _) => {
-                        ui.label(RichText::new(format!("{} statements", doc.log.len())).size(11.5).color(t.text_muted));
-                    }
-                    (ResultView::History, _) => {
-                        ui.label(RichText::new("Double-click an entry to add it to the script").size(11.5).color(t.text_muted));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.add_enabled(!history.entries.is_empty(), egui::Button::new("Clear history")).clicked() {
-                                actions.push(ResAction::ClearHistory);
-                            }
-                        });
-                    }
+    match doc.view {
+        ResultView::Log => {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(t.editor_bg)).show(ui, |ui| exec_log(ui, doc, t));
+            return;
+        }
+        ResultView::History => {
+            egui::CentralPanel::default()
+                .frame(egui::Frame::new().fill(t.editor_bg))
+                .show(ui, |ui| history_view(ui, t, history, history_filter, actions));
+            return;
+        }
+        ResultView::Result(i) if current.is_none() => {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(t.editor_bg)).show(ui, |ui| {
+                if let Some(r) = doc.results.get(i) {
+                    statistics(ui, t, r, doc.meta.get(i).map_or(0, |m| m.fetched_at));
                 }
             });
+            return;
+        }
+        ResultView::Result(_) => {}
+    }
+    let Some(i) = current else { return };
+    let source = doc.meta.get(i).and_then(|m| m.source.clone());
+    let editable = source.as_ref().is_some_and(|s| !s.pk.is_empty());
+
+    // ---- filter row: the query (green) | ⤢ | filter expression box | apply ▸ / history ▾ | clear, filter, back, forward | search
+    egui::Panel::top(egui::Id::new(("filter", id))).exact_size(FILTER_H).frame(egui::Frame::new().fill(t.editor_chrome)).show(ui, |ui| {
+        let r = ui.max_rect();
+        let p = ui.painter().clone();
+        p.hline(r.x_range(), r.top() + 0.5, egui::Stroke::new(1.0, t.border));
+        icons::paint(&p, Rect::from_center_size(pos2(r.left() + 12.0, r.center().y), Vec2::splat(14.0)), Icon::Filter, t.filter_sql);
+        let sql = doc.results[i].sql.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut job = egui::text::LayoutJob::simple_singleline(sql, egui::FontId::proportional(12.0), t.filter_sql);
+        job.wrap = egui::text::TextWrapping { max_width: 230.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
+        let g = p.layout_job(job);
+        p.galley(pos2(r.left() + 24.0, r.center().y - g.size().y / 2.0), g, t.filter_sql);
+        let box_left = r.left() + 270.0;
+        p.vline(box_left - 22.0, (r.top() + 5.0)..=(r.bottom() - 5.0), egui::Stroke::new(1.0, t.border));
+        icons::paint(&p, Rect::from_center_size(pos2(box_left - 10.0, r.center().y), Vec2::splat(13.0)), Icon::Expand, t.text_secondary);
+        let right_tools = 5.0 * 26.0 + 40.0;
+        let box_rect = Rect::from_min_max(pos2(box_left, r.top() + 3.0), pos2(r.right() - right_tools - 40.0, r.bottom() - 3.0));
+        p.rect_filled(box_rect, 0.0, t.filter_bg);
+        let meta = &mut doc.meta[i];
+        let has_filter = !meta.filter.trim().is_empty();
+        let resp = ui.put(
+            box_rect.shrink2(Vec2::new(4.0, 1.0)),
+            egui::TextEdit::singleline(&mut meta.filter)
+                .id(egui::Id::new(("filter-text", id)))
+                .font(egui::FontId::proportional(12.0))
+                .frame(egui::Frame::NONE)
+                .hint_text("Enter a SQL expression to filter results (use Ctrl+Space)")
+                .desired_width(f32::INFINITY),
+        );
+        let can_filter = source.is_some() && !doc.running;
+        if can_filter && resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
+            actions.push(ResAction::ApplyFilter(i));
+        }
+        let mut bx = box_rect.right() + 4.0;
+        let slot = |bx: &mut f32, w: f32| {
+            let s = Rect::from_min_size(pos2(*bx, r.top() + 2.0), Vec2::new(w, FILTER_H - 4.0));
+            *bx += w;
+            s
+        };
+        if icon_button(ui, slot(&mut bx, 20.0), Icon::Next, t.text_secondary, "Apply filter", can_filter).clicked() {
+            actions.push(ResAction::ApplyFilter(i));
+        }
+        icon_button(ui, slot(&mut bx, 18.0), Icon::ChevronDown, t.text_secondary, "Filter history", false);
+        bx += 8.0;
+        if icon_button(ui, slot(&mut bx, 22.0), Icon::Close, t.accent, "Remove all filters", has_filter && can_filter).clicked() {
+            meta.filter.clear();
+            actions.push(ResAction::ApplyFilter(i));
+        }
+        icon_button(ui, slot(&mut bx, 22.0), Icon::Filter, t.accent, "Filter settings", false);
+        icon_button(ui, slot(&mut bx, 22.0), Icon::Prev, t.icon_secondary, "Back", false);
+        icon_button(ui, slot(&mut bx, 22.0), Icon::Next, t.icon_secondary, "Forward", false);
+        icon_button(
+            ui,
+            Rect::from_min_size(pos2(r.right() - 28.0, r.top() + 2.0), Vec2::new(24.0, FILTER_H - 4.0)),
+            Icon::Search,
+            t.accent,
+            "Find",
+            false,
+        );
+    });
+
+    // ---- bottom: fetch status line, then the results toolbar above it
+    egui::Panel::bottom(egui::Id::new(("fetch-status", id)))
+        .exact_size(STATUS_LINE_H)
+        .frame(egui::Frame::new().fill(t.editor_chrome))
+        .show(ui, |ui| {
+            let r = ui.max_rect();
+            let res = &doc.results[i];
+            let rows = res.rows.len();
+            let secs = res.elapsed.as_secs_f64();
+            let when = format_local(doc.meta[i].fetched_at);
+            let text = format!("{rows} row(s) fetched - {secs:.3}s, on {when}");
+            for k in 0..3 {
+                ui.painter().circle_filled(pos2(r.left() + 12.0 + k as f32 * 4.0, r.center().y), 0.9, t.text_muted);
+            }
+            ui.painter().text(pos2(r.left() + 32.0, r.center().y), Align2::LEFT_CENTER, text, egui::FontId::proportional(12.0), t.text);
+        });
+    egui::Panel::bottom(egui::Id::new(("res-toolbar", id))).exact_size(RES_TOOLBAR_H).frame(egui::Frame::new().fill(t.editor_chrome)).show(
+        ui,
+        |ui| {
+            results_toolbar(ui, doc, t, i, editable, fetch_size, actions);
+        },
+    );
+
+    // ---- right: Panels strip and the Value panel
+    egui::Panel::right(egui::Id::new(("panels-strip", id)))
+        .exact_size(PANELS_W)
+        .resizable(false)
+        .frame(egui::Frame::new().fill(t.editor_chrome))
+        .show(ui, |ui| {
+            let r = ui.max_rect();
+            let p = ui.painter().clone();
+            let br = Rect::from_min_size(pos2(r.left() + 1.0, r.top() + 4.0), Vec2::new(r.width() - 2.0, 74.0));
+            if doc.value_panel {
+                p.rect(br, 0.0, t.tab_active, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+            }
+            icons::paint(&p, Rect::from_center_size(pos2(br.center().x, br.top() + 11.0), Vec2::splat(14.0)), Icon::Panels, t.accent);
+            vertical_text(&p, pos2(br.center().x, br.top() + 46.0), "Panels", t.text);
+            if ui.interact(br, ui.id().with("panels-toggle"), Sense::click()).on_hover_text("Show/hide panels").clicked() {
+                doc.value_panel = !doc.value_panel;
+            }
+            let icons_list = [
+                (Icon::Grid, "Metadata"),
+                (Icon::Target, "Statistics"),
+                (Icon::Gauge, "Grouping"),
+                (Icon::Table, "Calc"),
+                (Icon::Record, "Value"),
+            ];
+            for (k, (ic, tip)) in icons_list.into_iter().enumerate() {
+                let sr = Rect::from_center_size(pos2(r.center().x, br.bottom() + 16.0 + k as f32 * 22.0), Vec2::splat(20.0));
+                let on = k == 4 && doc.value_panel;
+                if on {
+                    p.rect(sr, 0.0, t.tab_active, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+                }
+                if icon_button(ui, sr, ic, t.accent, tip, k == 4).clicked() {
+                    doc.value_panel = !doc.value_panel;
+                }
+            }
+        });
+    if doc.value_panel {
+        egui::Panel::right(egui::Id::new(("value-panel", id)))
+            .resizable(true)
+            .default_size(285.0)
+            .frame(egui::Frame::new().fill(t.editor_chrome).inner_margin(Margin { left: 6, right: 2, top: 4, bottom: 0 }))
+            .show(ui, |ui| value_panel(ui, doc, t, i));
+    }
+
+    // ---- left: vertical presentation tabs
+    egui::Panel::left(egui::Id::new(("presentations", id)))
+        .exact_size(VTABS_W)
+        .resizable(false)
+        .frame(egui::Frame::new().fill(t.editor_chrome))
+        .show(ui, |ui| {
+            let r = ui.max_rect();
+            let p = ui.painter().clone();
+            let tabs = [
+                (Presentation::Grid, Icon::Grid, "Grid", true),
+                (Presentation::Text, Icon::TextView, "Text", true),
+                (Presentation::Record, Icon::Record, "Record", false),
+            ];
+            let mut y = r.top() + 4.0;
+            for (pres, icon, label, top) in tabs {
+                let h = 26.0 + p.layout_no_wrap(label.into(), font.clone(), t.text).size().x;
+                let tr = if top {
+                    let tr = Rect::from_min_size(pos2(r.left() + 1.0, y), Vec2::new(r.width() - 2.0, h));
+                    y += h;
+                    tr
+                } else {
+                    Rect::from_min_max(pos2(r.left() + 1.0, r.bottom() - h - 4.0), pos2(r.right() - 1.0, r.bottom() - 4.0))
+                };
+                let on = doc.presentation == pres;
+                if on {
+                    p.rect(tr, 0.0, t.tab_active, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+                }
+                let resp = ui.interact(tr, ui.id().with(("pres", label)), Sense::click());
+                if resp.clicked() {
+                    doc.presentation = pres;
+                }
+                vertical_text(&p, pos2(tr.center().x, tr.top() + (h - 22.0) / 2.0 + 2.0), label, t.text);
+                icons::paint(&p, Rect::from_center_size(pos2(tr.center().x, tr.bottom() - 11.0), Vec2::splat(14.0)), icon, t.accent);
+            }
         });
 
     // SQL preview of the pending changes
-    if let Some(i) = current
-        && doc.meta[i].show_script
+    if doc.meta[i].show_script
         && !doc.meta[i].changes.is_empty()
         && let Some(src) = &source
     {
@@ -595,42 +734,373 @@ fn results(
             });
     }
 
-    egui::CentralPanel::default().frame(egui::Frame::new().fill(t.editor_bg)).show(ui, |ui| match doc.view {
-        ResultView::Result(i) => match doc.results.get(i) {
-            Some(r) if r.is_query() => {
-                if r.rows.is_empty() {
-                    ui.add_space(4.0);
-                }
+    egui::CentralPanel::default().frame(egui::Frame::new().fill(t.editor_bg)).show(ui, |ui| {
+        let r = &doc.results[i];
+        match doc.presentation {
+            Presentation::Grid => {
                 let changes = if editable { doc.meta.get_mut(i).map(|m| &mut m.changes) } else { None };
                 let resp = grid::show(ui, egui::Id::new(("grid", id, i)), r, &mut doc.grid, changes);
                 if let Some(text) = resp.copy {
                     ui.ctx().copy_text(text);
                 }
             }
-            Some(r) => {
-                ui.add_space(12.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(12.0);
-                    icons::icon(ui, Icon::Check, t.success, 16.0);
-                    ui.label(RichText::new(r.summary()).font(fonts::semibold(13.0)));
-                });
-                ui.horizontal(|ui| {
-                    ui.add_space(12.0);
-                    ui.label(RichText::new(&r.sql).font(fonts::mono(12.0)).color(t.text_secondary));
+            Presentation::Text => {
+                let order = doc.grid.display_order(r);
+                let text = text_presentation(r, &order);
+                egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+                    ui.add(
+                        egui::Label::new(RichText::new(text).font(fonts::mono(12.0)).color(t.text)).wrap_mode(egui::TextWrapMode::Extend),
+                    );
                 });
             }
-            None => {}
-        },
-        ResultView::Log => exec_log(ui, doc, t),
-        ResultView::History => history_view(ui, t, history, history_filter, actions),
+            Presentation::Record => record_presentation(ui, doc, t, i),
+        }
     });
+}
+
+const RES_TABS_H: f32 = 28.0;
+const FILTER_H: f32 = 27.0;
+const RES_TOOLBAR_H: f32 = 30.0;
+const STATUS_LINE_H: f32 = 22.0;
+const VTABS_W: f32 = 22.0;
+const PANELS_W: f32 = 22.0;
+
+/// Text drawn bottom-to-top (DBeaver's vertical tab labels), centred on `center.x`, starting at `top`.
+fn vertical_text(p: &egui::Painter, top_center: egui::Pos2, text: &str, color: egui::Color32) {
+    let g = p.layout_no_wrap(text.to_owned(), egui::FontId::proportional(fonts::UI_SIZE), color);
+    let (w, h) = (g.size().x, g.size().y);
+    // rotated −90°: the galley's left edge ends at the bottom
+    let pos = pos2(top_center.x - h / 2.0, top_center.y + w);
+    p.add(egui::Shape::Text(egui::epaint::TextShape::new(pos, g, color).with_angle(-std::f32::consts::FRAC_PI_2)));
+}
+
+/// The results toolbar: Refresh ▾ │ Save ▾ Cancel │ edit / add / copy / delete row │ first prev next last │ ⤢ │
+/// Export data ▾ │ ⚙ │ fetch size │ fetch all.
+fn results_toolbar(
+    ui: &mut egui::Ui,
+    doc: &mut EditorDoc,
+    t: &Tokens,
+    i: usize,
+    editable: bool,
+    fetch_size: &mut usize,
+    actions: &mut Vec<ResAction>,
+) {
+    let r = ui.max_rect();
+    let font = egui::FontId::proportional(fonts::UI_SIZE);
+    let p = ui.painter().clone();
+    let mut x = r.left() + 4.0;
+    let pending = doc.meta[i].changes.len();
+    let running = doc.running;
+    let labeled =
+        |ui: &mut egui::Ui, x: &mut f32, icon: Icon, color: egui::Color32, label: &str, tip: &str, enabled: bool, dropdown: bool| -> bool {
+            let g = p.layout_no_wrap(label.to_owned(), font.clone(), if enabled { t.text } else { t.text_muted });
+            let w = 26.0 + g.size().x + if dropdown { 22.0 } else { 6.0 };
+            let br = Rect::from_min_size(pos2(*x, r.top() + 3.0), Vec2::new(w, RES_TOOLBAR_H - 6.0));
+            *x += w + 2.0;
+            let resp =
+                ui.interact(br, ui.id().with(("rtb", label)), if enabled { Sense::click() } else { Sense::hover() }).on_hover_text(tip);
+            if resp.hovered() && enabled {
+                p.rect_filled(br, t.radius, t.elevated);
+            }
+            icons::paint(
+                &p,
+                Rect::from_center_size(pos2(br.left() + 12.0, br.center().y), Vec2::splat(15.0)),
+                icon,
+                if enabled { color } else { t.icon_secondary },
+            );
+            p.galley(pos2(br.left() + 26.0, br.center().y - g.size().y / 2.0), g.clone(), t.text);
+            if dropdown {
+                icons::paint(
+                    &p,
+                    Rect::from_center_size(pos2(br.right() - 10.0, br.center().y), Vec2::splat(11.0)),
+                    Icon::ChevronDown,
+                    if enabled { t.text } else { t.text_muted },
+                );
+            }
+            resp.clicked()
+        };
+    if labeled(ui, &mut x, Icon::Refresh, t.accent, "Refresh", "Refresh (F5)", !running, true) {
+        actions.push(ResAction::Rerun(i));
+    }
+    let sep = |x: &mut f32| {
+        p.vline(*x + 3.0, (r.top() + 7.0)..=(r.bottom() - 7.0), egui::Stroke::new(1.0, t.border));
+        *x += 8.0;
+    };
+    sep(&mut x);
+    if labeled(ui, &mut x, Icon::Check, t.success, "Save", "Save changes to the database", editable && pending > 0 && !running, true) {
+        actions.push(ResAction::SaveChanges(i));
+    }
+    if labeled(ui, &mut x, Icon::Close, t.danger, "Cancel", "Cancel changes", pending > 0, false) {
+        doc.meta[i].changes.clear();
+        doc.grid.editing = None;
+    }
+    sep(&mut x);
+    let sel = doc.grid.selected_row();
+    let total = doc.results[i].rows.len() + doc.meta[i].changes.inserts.len();
+    let ib = |ui: &mut egui::Ui, x: &mut f32, icon: Icon, color: egui::Color32, tip: &str, enabled: bool| -> bool {
+        let br = Rect::from_min_size(pos2(*x, r.top() + 3.0), Vec2::new(26.0, RES_TOOLBAR_H - 6.0));
+        *x += 27.0;
+        icon_button(ui, br, icon, color, tip, enabled).clicked()
+    };
+    if ib(ui, &mut x, Icon::RowEdit, t.accent, "Edit cell", editable && doc.grid.selected.is_some_and(|(_, c)| c > 0))
+        && let Some((row, c)) = doc.grid.selected
+    {
+        let ri = doc.grid.row_at(row);
+        let v = doc.meta[i].changes.get(&doc.results[i], ri, c - 1).clone();
+        doc.grid.editing = Some((ri, c - 1, if v.is_null() { String::new() } else { v.to_string() }, false));
+    }
+    if ib(ui, &mut x, Icon::RowAdd, t.accent, "Add row", editable) {
+        let row = doc.meta[i].changes.add_row(&doc.results[i]);
+        doc.grid.selected = Some((row, 1));
+    }
+    ib(ui, &mut x, Icon::RowCopy, t.accent, "Duplicate row", false);
+    if ib(ui, &mut x, Icon::RowDelete, t.danger, "Delete row", editable && sel.is_some())
+        && let Some(row) = sel
+    {
+        doc.meta[i].changes.toggle_delete(&doc.results[i], row);
+    }
+    sep(&mut x);
+    let cur = doc.grid.selected.map(|(r, _)| r);
+    let col = doc.grid.selected.map_or(1, |(_, c)| c.max(1));
+    let moves: [(Icon, &str, Option<usize>); 4] = [
+        (Icon::First, "First row", (total > 0).then_some(0)),
+        (Icon::Prev, "Previous row", cur.and_then(|c| c.checked_sub(1))),
+        (Icon::Next, "Next row", cur.map_or((total > 0).then_some(0), |c| (c + 1 < total).then_some(c + 1))),
+        (Icon::Last, "Last row", total.checked_sub(1)),
+    ];
+    for (icon, tip, target) in moves {
+        if ib(ui, &mut x, icon, t.accent, tip, target.is_some_and(|tg| Some(tg) != cur))
+            && let Some(tg) = target
+        {
+            doc.grid.selected = Some((tg, col));
+        }
+    }
+    sep(&mut x);
+    ib(ui, &mut x, Icon::Expand, t.accent, "Maximize results panel", false);
+    sep(&mut x);
+    // Export data ▾ (copy as / save to file)
+    let g = p.layout_no_wrap("Export data".into(), font.clone(), t.text);
+    let er = Rect::from_min_size(pos2(x, r.top() + 3.0), Vec2::new(g.size().x + 50.0, RES_TOOLBAR_H - 6.0));
+    x += er.width() + 2.0;
+    let eresp = ui.interact(er, ui.id().with("export-data"), Sense::click()).on_hover_text("Export data");
+    if eresp.hovered() {
+        p.rect_filled(er, t.radius, t.elevated);
+    }
+    icons::paint(&p, Rect::from_center_size(pos2(er.left() + 12.0, er.center().y), Vec2::splat(15.0)), Icon::Export, t.accent);
+    p.galley(pos2(er.left() + 26.0, er.center().y - g.size().y / 2.0), g, t.text);
+    icons::paint(&p, Rect::from_center_size(pos2(er.right() - 10.0, er.center().y), Vec2::splat(11.0)), Icon::ChevronDown, t.text);
+    let truncated = doc.results[i].truncated;
+    let fetched = doc.results[i].rows.len();
+    egui::Popup::menu(&eresp).show(|ui| {
+        ui.set_min_width(240.0);
+        if truncated {
+            ui.label(RichText::new(format!("Fetched rows only ({fetched} rows; fetch size reached)")).size(11.0).color(t.warning));
+            ui.separator();
+        }
+        for f in Format::ALL {
+            if ui.button(format!("Copy as {}", f.label())).clicked() {
+                actions.push(ResAction::Copy(i, f));
+            }
+        }
+        ui.separator();
+        for k in FileKind::ALL {
+            if ui.button(format!("{}…", k.label())).clicked() {
+                actions.push(ResAction::SaveAs(i, k));
+            }
+        }
+    });
+    sep(&mut x);
+    let gr = Rect::from_min_size(pos2(x, r.top() + 3.0), Vec2::new(26.0, RES_TOOLBAR_H - 6.0));
+    x += 30.0;
+    icon_button(ui, gr, Icon::Gear, t.accent, "Results settings", false);
+    // fetch size box and fetch-all
+    let fr = Rect::from_min_size(pos2(x, r.top() + 3.0), Vec2::new(72.0, RES_TOOLBAR_H - 6.0));
+    x += 78.0;
+    ui.painter().rect(fr, 0.0, t.input_bg, egui::Stroke::new(1.0, t.input_border), egui::StrokeKind::Inside);
+    let mut text = fetch_size.to_string();
+    let resp = ui.put(
+        fr.shrink2(Vec2::new(6.0, 3.0)),
+        egui::TextEdit::singleline(&mut text).frame(egui::Frame::NONE).font(font.clone()).desired_width(f32::INFINITY),
+    );
+    if resp.changed()
+        && let Ok(n) = text.trim().parse::<usize>()
+        && n > 0
+    {
+        *fetch_size = n;
+    }
+    let ar = Rect::from_min_size(pos2(x, r.top() + 3.0), Vec2::new(70.0, RES_TOOLBAR_H - 6.0));
+    icons::paint(&p, Rect::from_center_size(pos2(ar.left() + 10.0, ar.center().y), Vec2::splat(15.0)), Icon::FetchAll, t.accent);
+    let count = if truncated { format!("{fetched}+") } else { fetched.to_string() };
+    p.text(pos2(ar.left() + 24.0, ar.center().y), Align2::LEFT_CENTER, count, font, t.text);
+    ui.interact(ar, ui.id().with("fetch-all"), Sense::hover()).on_hover_text("Rows fetched (+ = more rows are available)");
+}
+
+/// The Value panel: header tab, its toolbar, and the selected cell's full value.
+fn value_panel(ui: &mut egui::Ui, doc: &mut EditorDoc, t: &Tokens, i: usize) {
+    let font = egui::FontId::proportional(fonts::UI_SIZE);
+    let (hr, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::hover());
+    let p = ui.painter().clone();
+    let g = p.layout_no_wrap("Value".into(), font.clone(), t.text);
+    let tr = Rect::from_min_size(hr.min, Vec2::new(g.size().x + 54.0, hr.height()));
+    p.rect(tr, 0.0, t.tab_active, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+    icons::paint(&p, Rect::from_center_size(pos2(tr.left() + 13.0, tr.center().y), Vec2::splat(15.0)), Icon::Record, t.accent);
+    p.galley(pos2(tr.left() + 26.0, tr.center().y - g.size().y / 2.0), g, t.text);
+    let cr = Rect::from_center_size(pos2(tr.right() - 12.0, tr.center().y), Vec2::splat(14.0));
+    if ui.interact(cr, ui.id().with("value-close"), Sense::click()).clicked() {
+        doc.value_panel = false;
+    }
+    icons::paint(&p, cr.shrink(2.0), Icon::Close, t.text);
+    icons::paint(&p, Rect::from_center_size(pos2(hr.right() - 14.0, hr.center().y), Vec2::splat(14.0)), Icon::Minimize, t.text);
+    // toolbar: Save ▾ (save value to file: not yet) and the kebab
+    let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
+    icons::paint(&p, Rect::from_center_size(pos2(bar.left() + 12.0, bar.center().y), Vec2::splat(15.0)), Icon::Save, t.success);
+    p.text(pos2(bar.left() + 28.0, bar.center().y), Align2::LEFT_CENTER, "Save", font.clone(), t.text);
+    icons::paint(&p, Rect::from_center_size(pos2(bar.left() + 74.0, bar.center().y), Vec2::splat(11.0)), Icon::ChevronDown, t.text);
+    icons::paint(&p, Rect::from_center_size(pos2(bar.right() - 12.0, bar.center().y), Vec2::splat(14.0)), Icon::Kebab, t.text_muted);
+    let r = &doc.results[i];
+    let value = doc.grid.selected.and_then(|(row, c)| {
+        let ri = doc.grid.row_at(row);
+        (c > 0 && ri < r.rows.len() + doc.meta[i].changes.inserts.len()).then(|| doc.meta[i].changes.get(r, ri, c - 1).clone())
+    });
+    let body = ui.available_rect_before_wrap();
+    ui.painter().rect_filled(body, 0.0, t.editor_bg);
+    egui::ScrollArea::vertical().id_salt("value-body").auto_shrink([false, false]).show(ui, |ui| {
+        ui.add_space(2.0);
+        if let Some(v) = value {
+            let text = if v.is_null() { "[NULL]".to_string() } else { v.to_string() };
+            let color = if v.is_null() { t.null_value } else { t.text };
+            ui.add(egui::Label::new(RichText::new(text).font(egui::FontId::proportional(12.0)).color(color)).wrap().selectable(true));
+        }
+    });
+}
+
+/// DBeaver's Record presentation: the selected (or first) row transposed into Name | Value.
+fn record_presentation(ui: &mut egui::Ui, doc: &EditorDoc, t: &Tokens, i: usize) {
+    let r = &doc.results[i];
+    let changes = &doc.meta[i].changes;
+    let total = r.rows.len() + changes.inserts.len();
+    if total == 0 {
+        return;
+    }
+    let row = doc.grid.selected_row().filter(|&x| x < total).unwrap_or(0);
+    let font = egui::FontId::proportional(fonts::GRID_SIZE);
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        let w = ui.available_width();
+        let (hr, _) = ui.allocate_exact_size(Vec2::new(w, grid::HEADER_H), Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(hr, 0.0, t.grid_header);
+        p.hline(hr.x_range(), hr.bottom() - 0.5, egui::Stroke::new(1.0, t.grid_rownum_sep));
+        p.text(pos2(hr.left() + 6.0, hr.center().y), Align2::LEFT_CENTER, "Name", font.clone(), t.text);
+        p.text(pos2(hr.left() + 186.0, hr.center().y), Align2::LEFT_CENTER, "Value", font.clone(), t.text);
+        for (ci, col) in r.columns.iter().enumerate() {
+            let (rr, _) = ui.allocate_exact_size(Vec2::new(w, grid::ROW_H), Sense::hover());
+            let p = ui.painter();
+            if ci % 2 == 0 && ci > 0 {
+                p.rect_filled(rr, 0.0, t.grid_alt);
+            }
+            p.vline(rr.left() + 180.0, rr.y_range(), egui::Stroke::new(1.0, t.grid_line));
+            p.text(pos2(rr.left() + 6.0, rr.center().y), Align2::LEFT_CENTER, &col.name, font.clone(), t.text);
+            let v = changes.get(r, row, ci);
+            let (txt, color) =
+                if v.is_null() { ("[NULL]".to_string(), t.null_value) } else { (grid::display_value(v, &col.type_name), t.text) };
+            p.text(pos2(rr.left() + 186.0, rr.center().y), Align2::LEFT_CENTER, txt, font.clone(), color);
+        }
+    });
+}
+
+/// DBeaver's Text presentation: fixed-width columns separated by `|`, with a `-+-` rule under the header.
+pub fn text_presentation(r: &rbeaver_core::QueryResult, order: &[usize]) -> String {
+    let cell = |v: &rbeaver_core::Value| if v.is_null() { "[NULL]".to_string() } else { v.to_string() };
+    let mut widths: Vec<usize> = r.columns.iter().map(|c| c.name.chars().count()).collect();
+    for &ri in order {
+        for (ci, v) in r.rows[ri].iter().enumerate() {
+            widths[ci] = widths[ci].max(cell(v).chars().count().min(80));
+        }
+    }
+    let mut out = String::new();
+    for (c, w) in r.columns.iter().zip(&widths) {
+        out.push_str(&format!("{:<w$}|", c.name, w = *w));
+    }
+    out.push('\n');
+    for w in &widths {
+        out.push_str(&"-".repeat(*w));
+        out.push('+');
+    }
+    out.push('\n');
+    for &ri in order {
+        for (v, w) in r.rows[ri].iter().zip(&widths) {
+            let mut s = cell(v);
+            if s.chars().count() > 80 {
+                s = s.chars().take(79).collect::<String>() + "…";
+            }
+            out.push_str(&format!("{s:<w$}|", w = *w));
+        }
+        out.push('\n');
+    }
+    out
+}
+
+/// Non-query results: DBeaver's "Statistics" tab (Name | Value).
+fn statistics(ui: &mut egui::Ui, t: &Tokens, r: &rbeaver_core::QueryResult, fetched_at: u64) {
+    let font = egui::FontId::proportional(fonts::GRID_SIZE);
+    let rows = [
+        ("Updated Rows", r.affected.map(|n| n.to_string()).unwrap_or_else(|| "0".into())),
+        ("Execute time", format!("{:.3}s", r.elapsed.as_secs_f64())),
+        ("Start time", format_local(fetched_at)),
+        ("Query", r.sql.split_whitespace().collect::<Vec<_>>().join(" ")),
+    ];
+    let w = ui.available_width();
+    let (hr, _) = ui.allocate_exact_size(Vec2::new(w, grid::HEADER_H), Sense::hover());
+    ui.painter().rect_filled(hr, 0.0, t.grid_header);
+    ui.painter().hline(hr.x_range(), hr.bottom() - 0.5, egui::Stroke::new(1.0, t.grid_rownum_sep));
+    ui.painter().text(pos2(hr.left() + 6.0, hr.center().y), Align2::LEFT_CENTER, "Name", font.clone(), t.text);
+    ui.painter().text(pos2(hr.left() + 186.0, hr.center().y), Align2::LEFT_CENTER, "Value", font.clone(), t.text);
+    for (k, (name, value)) in rows.into_iter().enumerate() {
+        let (rr, _) = ui.allocate_exact_size(Vec2::new(w, grid::ROW_H), Sense::hover());
+        if k % 2 == 0 && k > 0 {
+            ui.painter().rect_filled(rr, 0.0, t.grid_alt);
+        }
+        ui.painter().text(pos2(rr.left() + 6.0, rr.center().y), Align2::LEFT_CENTER, name, font.clone(), t.text);
+        ui.painter().text(pos2(rr.left() + 186.0, rr.center().y), Align2::LEFT_CENTER, value, font.clone(), t.text);
+    }
+}
+
+/// "2026-12-22 at 22:49:39" in local time (offset read once from `date +%z`).
+fn format_local(secs: u64) -> String {
+    static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
+    let off = *OFFSET.get_or_init(|| {
+        std::process::Command::new("date")
+            .arg("+%z")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .and_then(|s| {
+                let s = s.trim();
+                let sign = if s.starts_with('-') { -1 } else { 1 };
+                let d = s.trim_start_matches(['+', '-']);
+                let h: i64 = d.get(..2)?.parse().ok()?;
+                let m: i64 = d.get(2..4)?.parse().ok()?;
+                Some(sign * (h * 3600 + m * 60))
+            })
+            .unwrap_or(0)
+    });
+    let local = (secs as i64 + off).max(0) as u64;
+    let stamp = history::format_time(local);
+    let (date, hm) = stamp.split_once(' ').unwrap_or((&stamp, ""));
+    format!("{date} at {hm}:{:02}", local % 60)
 }
 
 fn history_view(ui: &mut egui::Ui, t: &Tokens, history: &History, filter: &mut String, actions: &mut Vec<ResAction>) {
     egui::Frame::new().inner_margin(Margin::symmetric(8, 4)).show(ui, |ui| {
         ui.horizontal(|ui| {
             icons::icon(ui, Icon::Search, t.text_muted, 14.0);
-            ui.add(egui::TextEdit::singleline(filter).hint_text("Search query history").desired_width(f32::INFINITY));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.add_enabled(!history.entries.is_empty(), egui::Button::new("Clear history")).clicked() {
+                    actions.push(ResAction::ClearHistory);
+                }
+                ui.add(egui::TextEdit::singleline(filter).hint_text("Search query history").desired_width(f32::INFINITY));
+            });
         });
     });
     if history.entries.is_empty() {
@@ -678,29 +1148,6 @@ fn history_view(ui: &mut egui::Ui, t: &Tokens, history: &History, filter: &mut S
     });
 }
 
-fn result_tab(ui: &mut egui::Ui, t: &Tokens, label: &str, meta: Option<&str>, active: bool) -> egui::Response {
-    let font = if active { fonts::semibold(12.0) } else { egui::FontId::proportional(12.0) };
-    let g = ui.painter().layout_no_wrap(label.to_owned(), font, if active { t.text } else { t.text_secondary });
-    let mg = meta.map(|m| ui.painter().layout_no_wrap(m.to_owned(), egui::FontId::proportional(11.0), t.text_muted));
-    let w = 24.0 + g.size().x + mg.as_ref().map(|m| m.size().x + 8.0).unwrap_or(0.0);
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
-    let p = ui.painter();
-    if active {
-        p.rect_filled(rect, 0.0, t.editor_bg);
-        p.rect_filled(Rect::from_min_size(rect.min, Vec2::new(rect.width(), 2.0)), 0.0, t.focus);
-    } else if resp.hovered() {
-        p.rect_filled(rect, 0.0, t.elevated);
-    }
-    let x = rect.left() + 12.0;
-    let gh = g.size().y;
-    p.galley(pos2(x, rect.center().y - gh / 2.0), g.clone(), t.text);
-    if let Some(m) = mg {
-        let mh = m.size().y;
-        p.galley(pos2(x + g.size().x + 8.0, rect.center().y - mh / 2.0), m, t.text_muted);
-    }
-    resp
-}
-
 fn exec_log(ui: &mut egui::Ui, doc: &EditorDoc, t: &Tokens) {
     if doc.log.is_empty() {
         ui.add_space(16.0);
@@ -730,145 +1177,4 @@ fn exec_log(ui: &mut egui::Ui, doc: &EditorDoc, t: &Tokens) {
             });
         }
     });
-}
-
-pub fn record_panel(ui: &mut egui::Ui, s: &mut AppState) {
-    let t = theme::tokens(ui.ctx());
-    let doc = s.active_editor.and_then(|id| s.editors.get(&id));
-    let current = doc.and_then(|d| match d.view {
-        ResultView::Result(i) => d.results.get(i).filter(|r| r.is_query()).map(|r| (d, r)),
-        ResultView::Log | ResultView::History => None,
-    });
-    let Some((doc, result)) = current else {
-        placeholder(ui, t, "No result selected", "Run a query and click a row to see it here as a record.");
-        return;
-    };
-    let Some(row) = doc.grid.selected_row() else {
-        placeholder(ui, t, "No row selected", "Click a row in the results grid.");
-        return;
-    };
-    let focus_col = doc.grid.selected.map(|(_, c)| c).unwrap_or(0);
-    let changes = match doc.view {
-        ResultView::Result(i) => doc.meta.get(i).map(|m| &m.changes),
-        _ => None,
-    };
-    let inserts = changes.map_or(0, |c| c.inserts.len());
-    if row >= result.rows.len() + inserts {
-        placeholder(ui, t, "No row selected", "Click a row in the results grid.");
-        return;
-    }
-    egui::Frame::new().inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
-        ui.label(RichText::new(format!("{} · row {}", doc.title, row + 1)).font(fonts::semibold(11.5)).color(t.text_secondary));
-    });
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        for (ci, col) in result.columns.iter().enumerate() {
-            let v = match changes {
-                Some(c) => c.get(result, row, ci),
-                None => &result.rows[row][ci],
-            };
-            let fill = if focus_col == ci + 1 { t.selection } else { t.panel };
-            egui::Frame::new().fill(fill).inner_margin(Margin::symmetric(10, 4)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(96.0, 18.0), Sense::hover());
-                    ui.painter().text(
-                        r.left_center(),
-                        egui::Align2::LEFT_CENTER,
-                        &col.name,
-                        egui::FontId::proportional(11.5),
-                        t.text_secondary,
-                    );
-                    let txt = RichText::new(v.to_string()).font(if v.is_null() { fonts::mono_italic(12.0) } else { fonts::mono(12.0) });
-                    let txt = txt.color(if v.is_null() { t.null_value } else { t.text });
-                    let resp = ui.add(egui::Label::new(txt).wrap().sense(Sense::click()));
-                    if resp.on_hover_text("Click to copy").clicked() {
-                        ui.ctx().copy_text(v.to_string());
-                    }
-                });
-            });
-        }
-    });
-}
-
-fn placeholder(ui: &mut egui::Ui, t: &Tokens, title: &str, body: &str) {
-    ui.vertical_centered(|ui| {
-        ui.add_space(40.0);
-        ui.label(RichText::new(title).font(fonts::semibold(13.0)));
-        ui.add_space(4.0);
-        ui.label(RichText::new(body).size(12.0).color(t.text_secondary));
-    });
-}
-
-pub fn welcome(ui: &mut egui::Ui, s: &mut AppState) {
-    let ctx = ui.ctx().clone();
-    let t = theme::tokens(&ctx);
-    egui::Frame::new().fill(t.editor_bg).show(ui, |ui| {
-        ui.set_min_size(ui.available_size());
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
-            ui.vertical_centered(|ui| {
-                ui.add_space((ui.available_height() * 0.12).max(24.0));
-                crate::splash::logo(ui, s.logo.as_ref(), 72.0);
-                ui.add_space(12.0);
-                ui.label(RichText::new("Welcome to RBeaver").font(fonts::semibold(26.0)));
-                ui.label(
-                    RichText::new("A fast, native database client. Your DBeaver muscle memory works here.")
-                        .size(14.0)
-                        .color(t.text_secondary),
-                );
-                ui.add_space(24.0);
-                let cards = [
-                    (Icon::Plus, "New connection", "PostgreSQL, MySQL, SQLite…", "Ctrl+Shift+N", true),
-                    (Icon::Database, "Open demo database", "A sample shop schema in SQLite", "", false),
-                    (Icon::File, "New SQL script", "On the selected connection", "Ctrl+]", false),
-                ];
-                let total = cards.len() as f32 * 240.0 + (cards.len() - 1) as f32 * 14.0;
-                ui.allocate_ui_with_layout(Vec2::new(total, 120.0), Layout::left_to_right(Align::Min), |ui| {
-                    ui.spacing_mut().item_spacing.x = 14.0;
-                    for (i, (ic, title, body, keys, primary)) in cards.into_iter().enumerate() {
-                        if card(ui, t, ic, title, body, keys, primary).clicked() {
-                            match i {
-                                0 => s.dialog = Some(Dialog::new_connection()),
-                                1 => s.open_demo(&ctx, false),
-                                _ => s.open_new_script(),
-                            }
-                        }
-                    }
-                });
-                ui.add_space(24.0);
-                egui::Frame::new().fill(t.panel).stroke(egui::Stroke::new(1.0, t.border)).corner_radius(6.0).inner_margin(16).show(
-                    ui,
-                    |ui| {
-                        ui.set_width(total - 16.0);
-                        ui.label(RichText::new("FAMILIAR SHORTCUTS").font(fonts::semibold(11.5)).color(t.accent));
-                        ui.add_space(6.0);
-                        egui::Grid::new("welcome-keys").num_columns(4).striped(false).spacing([18.0, 6.0]).show(ui, |ui| {
-                            for (i, (cmd, keys)) in crate::dialogs::SHORTCUTS.iter().take(8).map(|(_, c, k)| (c, k)).enumerate() {
-                                ui.label(*cmd);
-                                ui.label(RichText::new(*keys).font(fonts::mono(11.5)).color(t.text_secondary));
-                                if i % 2 == 1 {
-                                    ui.end_row();
-                                }
-                            }
-                        });
-                    },
-                );
-            });
-        });
-    });
-}
-
-fn card(ui: &mut egui::Ui, t: &Tokens, ic: Icon, title: &str, body: &str, keys: &str, primary: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(240.0, 112.0), Sense::click());
-    let p = ui.painter();
-    let (fill, stroke) = if primary || resp.hovered() { (t.selection, t.focus) } else { (t.elevated, t.border) };
-    p.rect(rect, 6.0, fill, egui::Stroke::new(1.0, stroke), egui::StrokeKind::Inside);
-    let x = rect.left() + 16.0;
-    icons::paint(p, Rect::from_min_size(pos2(x, rect.top() + 16.0), Vec2::splat(18.0)), ic, t.accent);
-    p.text(pos2(x, rect.top() + 46.0), egui::Align2::LEFT_TOP, title, fonts::semibold(14.0), t.text);
-    p.text(pos2(x, rect.top() + 68.0), egui::Align2::LEFT_TOP, body, egui::FontId::proportional(12.0), t.text_secondary);
-    if !keys.is_empty() {
-        p.text(pos2(x, rect.top() + 88.0), egui::Align2::LEFT_TOP, keys, fonts::mono(11.0), t.text_muted);
-    }
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

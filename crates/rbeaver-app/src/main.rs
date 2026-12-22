@@ -2,11 +2,14 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai_chat;
 mod app;
 mod dialogs;
 mod editor;
 mod er;
 mod export;
+mod files_view;
+mod menus;
 mod navigator;
 mod routine;
 mod secrets;
@@ -15,6 +18,7 @@ mod state;
 mod table;
 #[cfg(test)]
 mod tests;
+mod workbench;
 mod worker;
 
 const HELP: &str = "\

@@ -16,7 +16,6 @@ rbeaver-drivers.workspace = true
 rbeaver-ui.workspace = true
 eframe.workspace = true
 egui.workspace = true
-egui_dock.workspace = true
 egui_extras.workspace = true
 serde.workspace = true
 log.workspace = true

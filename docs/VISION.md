@@ -78,6 +78,8 @@ both parse it. Change a colour here and both pick it up. `#RRGGBBAA` = colour wi
 | Editor bg | `editor_bg` | `#FFFFFF` | `#2F2F2F` | L: sql text.background · D: AbstractTextEditor.Color.Background |
 | Current line | `current_line` | `#E8F2FE` | `#373737` | Eclipse currentLineColor |
 | Gutter text | `gutter` | `#787878` | `#77919A` | Eclipse lineNumberColor |
+| Statement bar | `stmt_bar` | `#E4E4F2` | `#676775` | measured in DBeaver 26.3 (Linux) screenshots: SQL editor gutter bar beside each statement block |
+| Fold marker | `fold_marker` | `#B2BFCE` | `#9AA6B0` | measured in DBeaver 26.3 (Linux) screenshots: ⊖ fold marker in the SQL editor gutter |
 | Input bg | `input_bg` | `#FFFFFF` | `#333333` | L measured in DBeaver 26.3 (Linux) screenshots · D: `Text[SWT.SEARCH]` |
 | Input border | `input_border` | `#CDC7C2` | `#646464` | L measured in DBeaver 26.3 (Linux) screenshots · D ≈ |
 | Button bg | `button_bg` | `#F1F0EE` | `#48484C` | L measured in DBeaver 26.3 (Linux) screenshots (GTK button) · D ≈ |
@@ -96,6 +98,8 @@ both parse it. Change a colour here and both pick it up. `#RRGGBBAA` = colour wi
 | Grid row-number separator | `grid_rownum_sep` | `#000000` | `#696969` | resultset.color.header.border (COLOR_WIDGET_DARK_SHADOW / dark #696969), measured in DBeaver 26.3 (Linux) screenshots |
 | Tab highlight (unfocused stack) | `tab_highlight_inactive` | `#8A8A8A` | `#A6A6A6` | measured in DBeaver 26.3 (Linux) screenshots: selected view tab underline when its stack isn't active |
 | Filter box bg | `filter_bg` | `#E7E7E7` | `#383B3D` | measured in DBeaver 26.3 (Linux) screenshots: results filter expression box |
+| Editor chrome | `editor_chrome` | `#F8F8F8` | `#2F2F2F` | measured in DBeaver 26.3 (Linux) screenshots: SQL editor side toolbar, result tab strip, results toolbars and status |
+| Filter query text | `filter_sql` | `#008000` | `#008000` | measured in DBeaver 26.3 (Linux) screenshots: query shown in the results filter row (SWT COLOR_DARK_GREEN, not themed) |
 | Cell modified | `pending` | `#FFE4B5` | `#963000` | resultset.color.cell.modified.background |
 | Cell new | `cell_new` | `#E4FFB5` | `#004000` | resultset.color.cell.new.background |
 | Cell deleted | `cell_deleted` | `#FF6347` | `#400000` | resultset.color.cell.deleted.background |

@@ -27,13 +27,14 @@ fn temp_dir() -> PathBuf {
 }
 
 fn app_in(dir: &std::path::Path, splash: bool) -> App<'static> {
+    app_sized(dir, splash, [1440.0, 900.0])
+}
+
+fn app_sized(dir: &std::path::Path, splash: bool, size: [f32; 2]) -> App<'static> {
     let mut state = AppState::rooted(dir);
     state.show_splash = splash;
-    let mut h = Harness::builder()
-        .with_size([1440.0, 900.0])
-        .with_step_dt(1.0 / 30.0)
-        .wgpu()
-        .build_eframe(|cc| RBeaverApp::with_state(cc, state, false));
+    let mut h =
+        Harness::builder().with_size(size).with_step_dt(1.0 / 30.0).wgpu().build_eframe(|cc| RBeaverApp::with_state(cc, state, false));
     h.step();
     h
 }
@@ -137,7 +138,7 @@ fn about_dialog_opens_from_the_help_menu() {
     let mut h = app();
     h.get_by_label("Help").click();
     h.run_steps(3);
-    h.get_by_label("About RBeaver").click();
+    h.get_by_label("About").click();
     h.run_steps(3);
     assert!(matches!(st(&mut h).dialog, Some(Dialog::About(AboutTab::About))));
     shot(&mut h, "06-about");
@@ -228,9 +229,18 @@ fn filter_bar_reruns_with_where() {
     let country = r.columns.iter().position(|c| c.name == "country").unwrap();
     assert!(!r.rows.is_empty() && r.rows.len() < all);
     assert!(r.rows.iter().all(|row| row[country] == Value::Text("DE".into())));
-    assert_eq!(doc.meta[0].filter, "country = 'DE'");
-    assert_eq!(doc.sql, "SELECT * FROM \"customers\" WHERE country = 'DE';\n", "editor text follows the filter");
+    assert_eq!(doc.meta[0].filter, "country = 'DE'", "the filter box keeps its text");
+    assert_eq!(doc.sql, "SELECT * FROM customers;\n", "like DBeaver, filtering never rewrites the script");
+    assert!(r.sql.contains("WHERE country = 'DE'"));
     shot(&mut h, "11-filter-bar");
+    // a filter on a query with its own WHERE is ANDed with it
+    let id2 = run(&mut h, &conn, "SELECT * FROM customers c WHERE c.country = 'DE';\n");
+    assert_eq!(st(&mut h).editors[&id2].meta[0].filter, "", "the filter box starts empty");
+    st(&mut h).editors.get_mut(&id2).unwrap().meta[0].filter = "c.id < 50".into();
+    st(&mut h).apply_filter(id2, 0, &ctx);
+    rerun_done(&mut h, id2);
+    let r2 = &st(&mut h).editors[&id2].results[0];
+    assert!(r2.sql.contains("WHERE (c.country = 'DE') AND (c.id < 50)"), "{}", r2.sql);
     // a broken filter reports the error instead of losing the tab
     st(&mut h).editors.get_mut(&id).unwrap().meta[0].filter = "nope = ".into();
     st(&mut h).apply_filter(id, 0, &ctx);
@@ -457,4 +467,40 @@ fn crashed_worker_releases_waiting_editors() {
     assert!(doc.error.as_deref().unwrap().contains("boom"));
     assert!(matches!(s.conn_state.get("c1"), Some(crate::state::ConnState::Failed(e)) if e == "boom"));
     std::fs::remove_dir_all(dir).ok();
+}
+
+/// The scenario of the DBeaver reference shots (`design/reference/dbeaver-26.3-linux/*-01-sql-editor.png`), at the
+/// same 1920×1080: demo connection with Tables expanded, the same script, the last statement run, row 1 selected.
+/// Writes `ref-light-01` / `ref-dark-01` for side-by-side comparison.
+#[test]
+fn matches_the_dbeaver_reference_scenario() {
+    let mut h = app_sized(&temp_dir(), false, [1920.0, 1080.0]);
+    let ctx = h.ctx.clone();
+    st(&mut h).open_demo(&ctx, false);
+    h.run_steps(2);
+    let id = *st(&mut h).editors.keys().next().expect("demo script tab");
+    let conn = st(&mut h).editors[&id].conn.clone().unwrap();
+    wait(&mut h, "connect", |s| s.is_connected(&conn));
+    let sql = "-- Top customers by revenue\nSELECT o.customer_id, c.email, count(*) AS orders, round(sum(o.total), 2) AS revenue\nFROM orders o JOIN customers c ON c.id = o.customer_id\nWHERE o.status <> 'cancelled'\nGROUP BY o.customer_id, c.email ORDER BY revenue DESC LIMIT 200;\n\nSELECT * FROM orders o WHERE o.created_at >= '2026-11-01' ORDER BY o.id;";
+    {
+        let s = st(&mut h);
+        let doc = s.editors.get_mut(&id).unwrap();
+        doc.sql = sql.into();
+        doc.selection = sql.len()..sql.len();
+        s.expanded.insert(conn.clone());
+        s.expanded.insert(format!("{conn}/Tables"));
+        s.nav_selected = Some(conn.clone());
+    }
+    st(&mut h).execute(id, crate::state::ExecMode::Statement, &ctx);
+    wait(&mut h, "reference query", |s| s.editors.get(&id).is_some_and(|d| !d.running && !d.results.is_empty()));
+    {
+        let doc = st(&mut h).editors.get_mut(&id).unwrap();
+        assert_eq!(doc.meta[0].source.as_ref().map(|s| s.table.as_str()), Some("orders"));
+        doc.grid.selected = Some((0, 1));
+    }
+    h.run_steps(3);
+    shot(&mut h, "ref-light-01");
+    st(&mut h).set_theme(Theme::Dark);
+    h.run_steps(3);
+    shot(&mut h, "ref-dark-01");
 }

@@ -1,97 +1,197 @@
+<div align="center">
+
+<img src="assets/icon/png/rbeaver-256.png" width="128" alt="RBeaver icon">
+
 # RBeaver
 
-**Open-source native database client, written from scratch in pure Rust.** A fast DBeaver
-replacement with DBeaver's layout and shortcuts, GPU-rendered with egui/eframe — no JVM,
-no web view, no Electron. Part of the ArtCraft "Crafting Apps" family.
+**DBeaver's interface, rewritten in pure Rust.**
 
-> Status: **v0.1 in development.** SQLite is tested end to end. The PostgreSQL and MySQL/MariaDB drivers are written and
-> unit-tested but have not been run against live servers yet (and have no TLS yet).
-> See [`PROGRESS.md`](PROGRESS.md) for the live checklist.
+A native, GPU-rendered database client that looks and works like DBeaver Community, with the same layout, menus,
+colours and shortcuts, and no JVM.
 
-## Try it
+[Features](#features) · [Install](#build-and-run) · [Shortcuts](#keyboard-shortcuts) · [Status](#project-status) · [Contributing](#contributing)
+
+</div>
+
+![RBeaver main window: Connections tree, SQL editor and result grid](docs/screenshots/workspace-light.png)
+
+<details>
+<summary>Dark theme</summary>
+
+![RBeaver main window in the Dark theme](docs/screenshots/workspace-dark.png)
+
+</details>
+
+## Why
+
+DBeaver is the database client many developers already know, but it is a large Eclipse/JVM application. RBeaver
+keeps everything you already know, so there's nothing to relearn, and replaces what's underneath:
+
+- **Native Rust**, rendered with [egui](https://github.com/emilk/egui) on wgpu. No JVM, no Electron, no web view.
+- **Same screen.** The UI is measured against screenshots of DBeaver 26.3 (the main window is done, the other screens
+  are in progress), and the colours come from DBeaver's own theme definitions.
+- **Same muscle memory.** DBeaver's menu structure, toolbar order and keyboard shortcuts.
+
+## Features
+
+**Connections and navigation**
+- SQLite, PostgreSQL, MySQL and MariaDB drivers, each running on its own background thread so the UI never blocks.
+- Connections tree: databases → schemas → tables, views, indexes, functions, sequences and triggers, with a filter box
+  and a "connected only" toggle.
+- Passwords live in the OS keychain (Secret Service, macOS Keychain, Windows Credential Manager), never in config files.
+- Import your existing connections from DBeaver (File ▸ Import).
+
+**SQL editor**
+- DBeaver's highlighting, including semantic colours: tables and their aliases, columns, and derived column names
+  resolved against the connected schema.
+- Statement bars in the gutter, bracket matching, schema-aware autocomplete (`Ctrl+Space`), SQL formatter.
+- Execute the statement under the caret (`Ctrl+Enter`) or the whole script (`Alt+X`), explain plan, cancel.
+- Scripts are real `.sql` files (`Script.sql`, `Script-1.sql`, …), listed under **Files ▸ Scripts**.
+- Execution log and persistent, searchable query history.
+
+**Results**
+- Virtualised grid with DBeaver's look: row numbers, type badges, thousands separators, sorting, resizable columns.
+- Grid / Text / Record presentations, Value panel, filter box that adds conditions on top of your query's own `WHERE`.
+- Edit data in place: change cells, add or delete rows, preview the generated SQL, then **Save** in one transaction.
+  Either every change is applied or none is.
+- Export to CSV, TSV, JSON, Markdown, SQL `INSERT` or XLSX, to the clipboard or a file.
+
+**Database work**
+- Auto-commit or manual transactions per connection, with Commit / Rollback and a pending-statement counter.
+- Table view (columns, keys, indexes, DDL), routine editor, and an ER diagram of a schema.
+
+**Look and feel**
+- DBeaver's **Light** and **Dark** themes (Window ▸ Appearance).
+- Noto Sans / Noto Sans Mono, the fonts DBeaver renders with on a default Linux desktop.
+
+## Build and run
+
+You need a recent stable Rust toolchain (edition 2024, Rust 1.88 or newer).
 
 ```sh
-cargo run --release -p rbeaver-app            # opens the welcome screen
-cargo run --release -p rbeaver-app -- --demo  # creates a sample "shop" SQLite database and runs a query
-cargo run --release -p rbeaver-app -- --portable ./rc-data --demo   # keep config/data/passwords out of your profile
+git clone <this repository> rbeaver
+cd rbeaver
+cargo run --release -p rbeaver-app
 ```
 
-Flags: `--demo`, `--no-splash`, `--portable <dir>`, `--version`, `--help`.
-Without a terminal, logs go to `rbeaver.log` and panics to `crash.log` in the data directory
-(`~/.local/share/rbeaver` on Linux, or `<dir>/data` in portable mode).
+To try it without a database server, open the bundled sample shop database with **Help ▸ Create Sample Database**,
+or start it straight away:
 
-Linux needs the usual windowing dev packages (`libxkbcommon`, `wayland`, `libx11`).
+```sh
+cargo run --release -p rbeaver-app -- --demo
+```
 
-## What works today
+**Linux** needs the usual windowing development packages. On Debian/Ubuntu:
 
-- Dockable workspace (drag tabs to rearrange): Database Navigator · SQL editors · Record panel,
-  plus menu bar, toolbar and status bar in the DBeaver arrangement.
-- Three themes — **Pro** (dark), **Studio** (light), **Classic** (DBeaver/Eclipse) — switchable at runtime
-  (Window ▸ Theme or Preferences).
-- Connections saved as TOML in your config dir; New/Edit connection wizard with engine picker.
-- SQLite driver: navigator with tables (row counts), views, indexes, triggers and columns (PK marked),
-  filter box, context menus, double-click a table to read its data.
-- PostgreSQL driver: schemas → tables / views / materialized views / indexes / functions / sequences,
-  cursor-based fetching (only the fetch size is transferred), server-side cancel.
-- MySQL / MariaDB driver: databases → tables / views / indexes / routines, `KILL QUERY` cancel.
-- SQL editor: syntax highlighting, line numbers, current line, bracket matching, schema-aware autocomplete,
-  SQL formatter, background execution with cancel, execution log, multiple result sets, explain plan,
-  persistent searchable query history.
-- Result grid: virtualized rows, resizable columns, click-to-sort, type-aware cells (NULL, numbers, bool, dates, JSON),
-  record view of the selected row.
-- Editing data: double-click a cell in a single-table result (`SELECT * FROM table …` with a primary key), add / delete
-  rows, pending changes highlighted, SQL preview, **Save** applies everything in one transaction or nothing at all.
-- Filter bar (`WHERE …`) on table results; export to CSV / TSV / JSON / Markdown / SQL INSERT / XLSX (clipboard or file).
-- Transactions: Auto or Manual commit per connection, Commit / Rollback buttons with a pending counter.
-- Table editor tab (Columns / Keys / Indexes / DDL, read-only) and ER diagram tab (drag tables, pan, click to highlight).
-- Passwords in the OS keychain (never in `connections.toml`); import connections from DBeaver (File ▸ Import).
-- Splash screen and an About dialog with credits and system details.
+```sh
+sudo apt install libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+```
 
-## Shortcuts (DBeaver-compatible)
+### Command-line options
 
-| Action | Keys |
+| Option | What it does |
 |---|---|
-| Execute statement under caret / selection | `Ctrl+Enter` |
+| `--demo` | Create (if needed) and open the sample SQLite database, and run a query |
+| `--portable <dir>` | Keep config, scripts, history and window state in `<dir>`; passwords stay in memory only |
+| `--no-splash` | Skip the splash screen |
+| `-V`, `--version` | Print the version |
+| `-h`, `--help` | Print help |
+
+### Where RBeaver keeps its files
+
+| What | Linux | macOS | Windows |
+|---|---|---|---|
+| Connections, settings | `~/.config/rbeaver/` | `~/Library/Application Support/dev.ArtCraft.RBeaver/` | `%APPDATA%\ArtCraft\RBeaver\config\` |
+| Scripts, query history, logs | `~/.local/share/rbeaver/` | same as above | `%APPDATA%\ArtCraft\RBeaver\data\` |
+
+If a config file can't be read, RBeaver moves it aside as `<file>.corrupt-<timestamp>` instead of overwriting it.
+When there's no terminal, logs go to `rbeaver.log` and crash reports to `crash.log` in the data folder.
+
+## Keyboard shortcuts
+
+DBeaver's defaults:
+
+| Action | Shortcut |
+|---|---|
+| Execute statement under the caret (or the selection) | `Ctrl+Enter` |
 | Execute script | `Alt+X` |
-| Explain plan | `Ctrl+Shift+E` |
-| Cancel query | `Ctrl+Shift+Backspace` |
+| Explain execution plan | `Shift+Ctrl+E` |
+| Cancel the running query | `Shift+Ctrl+Backspace` |
 | New SQL script | `Ctrl+]` |
+| Open SQL script | `F3` / `Ctrl+O` |
+| Save / Save all | `Ctrl+S` / `Shift+Ctrl+S` |
+| SQL assist (autocomplete) | `Ctrl+Space` |
+| Format SQL | `Shift+Ctrl+F` |
 | Toggle line comment | `Ctrl+/` |
-| New connection | `Ctrl+Shift+N` |
-| Content assist (autocomplete) | `Ctrl+Space` |
-| Format SQL | `Ctrl+Shift+F` |
-| Commit / Rollback (manual mode) | `Ctrl+Alt+C` / `Ctrl+Alt+R` |
-| Search objects | `Ctrl+Shift+O` |
-| Refresh navigator | `F5` |
+| New database connection | `Shift+Ctrl+N` |
+| Open database object | `Shift+Ctrl+D` |
+| Commit / Rollback (manual mode) | `Ctrl+4` / `Ctrl+8` (also `Ctrl+Alt+C` / `Ctrl+Alt+R`) |
+| Refresh | `F5` |
 | Close tab | `Ctrl+W` |
 
-## Layout of the repo
+The full list is under **Help ▸ Show Active Keybindings**.
+
+## Project status
+
+RBeaver is **pre-release (v0.1 in development)**. Not production-ready yet:
+
+- **SQLite** is tested end to end. The **PostgreSQL** and **MySQL/MariaDB** drivers are unit-tested but haven't yet been
+  run against live servers in CI.
+- **No TLS or SSH tunnels yet**, so don't use it against databases you reach over an untrusted network.
+- The **main window** matches DBeaver. The table editor, ER diagram, connection wizard and Preferences are being
+  rebuilt to match next.
+- Menu items for features that don't exist yet are shown disabled. The AI Chat panel is a placeholder.
+
+[`PROGRESS.md`](PROGRESS.md) is the live checklist.
+
+## How it's built
 
 ```
 crates/
-  rbeaver-core     connection model, TOML config, Driver trait, SQL tokenizer/formatter, autocomplete,
-                    change sets (grid edits → DML), export, history, DBeaver import
-  rbeaver-drivers  engine drivers (SQLite, PostgreSQL, MySQL/MariaDB) + demo database
-  rbeaver-ui       theme tokens (generated from docs/VISION.md), fonts, icons, highlighting, grid
-  rbeaver-app      the `rbeaver` binary: workspace, navigator, editor, dialogs
-design/figcraft     generator for the FigCraft design file (see below)
-docs/VISION.md      product vision + the design-token table (single source of truth for colours)
-assets/             app icon (SVG + PNGs) and bundled fonts (Inter, JetBrains Mono — SIL OFL)
+  rbeaver-core      connection model, config, Driver trait, SQL tokenizer/formatter, autocomplete,
+                    grid edits → DML, export, history, script files, DBeaver import
+  rbeaver-drivers   SQLite, PostgreSQL and MySQL/MariaDB drivers, plus the sample database
+  rbeaver-ui        theme tokens, fonts, icons, SQL highlighting, the result grid
+  rbeaver-app       the `rbeaver` binary: workbench, menus, navigator, editor, dialogs
+design/figcraft     generator for the FigCraft design file (the UI spec)
+design/reference    screenshots of DBeaver 26.3 that the design and the app are checked against
+docs/VISION.md      product vision and the colour-token table
 ```
 
-## Design
+- **Design first.** The UI spec is a FigCraft file generated by `design/figcraft/build_design.py`; the app is
+  implemented to match it. Both are checked against the reference screenshots in `design/reference/`.
+- **One source of colour.** Every colour is a token in [`docs/VISION.md`](docs/VISION.md), each one traced to the
+  DBeaver or Eclipse theme definition it came from. A build script turns the table into Rust constants, and widgets
+  never hard-code a colour.
+- **Nothing blocks the UI.** Each connection runs on a worker thread; the UI sends requests and draws whatever has
+  arrived.
 
-The UI is designed in **FigCraft**. `design/figcraft/build_design.py` reads the token table in
-`docs/VISION.md`, scripts FigCraft headless and writes `~/Documents/rbeaver-design/RBeaver.figcraft`
-(pages: Design system, Workspace ×3 themes, Connection dialog, Table editor, Data grid, ER diagram,
-Preferences, Welcome) plus PNG renders. Colours are FigCraft variables with Pro/Studio/Classic modes,
-so the same frames switch theme by changing the mode.
+## Contributing
+
+Contributions are welcome. Start with [`CONTRIBUTING.md`](CONTRIBUTING.md), then [`docs/VISION.md`](docs/VISION.md)
+and [`PROGRESS.md`](PROGRESS.md). Before opening a pull request:
 
 ```sh
-python3 design/figcraft/build_design.py
+cargo fmt --all
+cargo clippy --all-targets -- -D warnings
+cargo test --all
+```
+
+The end-to-end UI tests render headlessly. To keep their screenshots, including the side-by-side comparison scene for the
+DBeaver reference:
+
+```sh
+RBEAVER_SHOTS=/tmp/rbeaver-shots cargo test -p rbeaver-app
 ```
 
 ## Licence
 
 Dual-licensed under [MIT](LICENSE-MIT) or [Apache-2.0](LICENSE-APACHE), at your option.
-# rbeaver
+
+Bundled fonts: Noto Sans and Noto Sans Mono, © The Noto Project Authors, [SIL Open Font License 1.1](assets/fonts/Noto-LICENSE.txt).
+
+## Disclaimer
+
+RBeaver is an independent open-source project. It is **not affiliated with, endorsed by or sponsored by DBeaver Corp.**
+"DBeaver" is a trademark of DBeaver Corp., used here only to describe what RBeaver is compatible with.
+RBeaver contains no DBeaver code or artwork; its icons and logo are its own.

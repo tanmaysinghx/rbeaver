@@ -16,6 +16,7 @@ pub mod export;
 pub mod format;
 pub mod history;
 pub mod result;
+pub mod scripts;
 pub mod sql;
 
 pub use connection::{ConnectionConfig, Engine};

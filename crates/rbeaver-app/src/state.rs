@@ -9,6 +9,7 @@ use rbeaver_core::complete::Suggestion;
 use rbeaver_core::config::{self, Paths, Settings};
 use rbeaver_core::edit::{self, ChangeSet, TableSource};
 use rbeaver_core::history::{History, HistoryEntry};
+use rbeaver_core::scripts::ScriptStore;
 use rbeaver_core::sql;
 use rbeaver_core::{ConnectionConfig, DriverError, Engine, ForeignKey, ObjectNode, QueryResult, RoutineInfo, TableInfo};
 use rbeaver_ui::Theme;
@@ -19,10 +20,15 @@ use crate::worker::{self, Event, Request, Session};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Tab {
+    /// "Connections" view (DBeaver's Database Navigator).
     Navigator,
-    Welcome,
+    /// "Projects" view, tabbed with Connections.
+    Projects,
+    /// "Files" view under the navigator (Bookmarks / Dashboards / Diagrams / Scripts).
+    Files,
+    /// "AI Chat" view on the right (shell only for now).
+    AiChat,
     Editor(u64),
-    Record,
     /// Table editor (columns / keys / indexes / DDL).
     Table(u64),
     /// Stored procedure / function / trigger editor & viewer.
@@ -52,11 +58,24 @@ pub struct ResultMeta {
     /// The table behind the result when it is a plain `SELECT * FROM table`.
     pub source: Option<TableSource>,
     pub changes: ChangeSet,
-    /// Text of the WHERE filter bar.
+    /// Text of the results filter box (DBeaver's: starts empty, ANDed with the query's own WHERE).
     pub filter: String,
+    /// The query's own WHERE condition, kept so filters are added on top of it.
+    pub base_where: String,
     /// Trailing `ORDER BY` / `LIMIT` clause preserved when applying a filter.
     pub tail: String,
     pub show_script: bool,
+    /// When the rows were fetched (unix seconds), for DBeaver's "… fetched - 0.005s, on <date> at <time>".
+    pub fetched_at: u64,
+}
+
+/// How the current result is shown: DBeaver's vertical Grid / Text / Record tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Presentation {
+    #[default]
+    Grid,
+    Text,
+    Record,
 }
 
 /// The open autocomplete popup.
@@ -85,11 +104,24 @@ pub struct EditorDoc {
     pub set_cursor: Option<usize>,
     pub completion: Option<Completion>,
     pub error: Option<String>,
+    /// The `.sql` file behind this editor (DBeaver scripts); `None` for ad-hoc editors like "Read data".
+    pub script: Option<PathBuf>,
+    /// File content as last saved, to show DBeaver's dirty dot.
+    pub saved: String,
+    pub presentation: Presentation,
+    /// DBeaver's Value panel at the right of the results.
+    pub value_panel: bool,
+    /// (base WHERE, filter) of a filter re-run in flight, restored onto the result it produces.
+    pub pending_filter: Option<(String, String)>,
 }
 
 impl EditorDoc {
     pub fn cursor(&self) -> usize {
         self.selection.end
+    }
+
+    pub fn is_dirty(&self) -> bool {
+        self.script.is_some() && self.sql != self.saved
     }
 }
 
@@ -111,10 +143,32 @@ pub enum ExecMode {
 
 /// Things that change the dock layout; applied after the dock is drawn.
 pub enum Action {
-    OpenEditor { conn: Option<String>, title: String, sql: String, run: bool },
-    OpenTable { conn: String, schema: Option<String>, table: String },
-    OpenRoutine { conn: String, schema: Option<String>, name: String },
-    OpenEr { conn: String, schema: Option<String> },
+    OpenEditor {
+        conn: Option<String>,
+        title: String,
+        sql: String,
+        run: bool,
+    },
+    /// Open a script file (Files ▸ Scripts, or a new script just created on disk).
+    OpenScript {
+        conn: Option<String>,
+        path: PathBuf,
+        run: bool,
+    },
+    OpenTable {
+        conn: String,
+        schema: Option<String>,
+        table: String,
+    },
+    OpenRoutine {
+        conn: String,
+        schema: Option<String>,
+        name: String,
+    },
+    OpenEr {
+        conn: String,
+        schema: Option<String>,
+    },
     CloseTab(Tab),
 }
 
@@ -219,6 +273,10 @@ pub struct AppState {
     /// Official database engine logos, uploaded once (navigator, connection wizard).
     pub engine_icons: HashMap<Engine, egui::TextureHandle>,
     /// `egui` time at which the splash screen appeared; `None` once it is gone.
+    /// Bring this already-open editor to the front (Files ▸ Scripts on an open script).
+    pub focus_editor: Option<u64>,
+    /// Schema names per connection for semantic SQL colours, keyed by the tree they were built from.
+    semantics: HashMap<String, (usize, std::sync::Arc<rbeaver_ui::highlight::Semantics>)>,
     pub splash_started: Option<f64>,
     pub show_splash: bool,
 }
@@ -298,6 +356,8 @@ impl AppState {
             secrets,
             logo: None,
             engine_icons: HashMap::new(),
+            focus_editor: None,
+            semantics: HashMap::new(),
             splash_started: None,
         }
     }
@@ -412,15 +472,112 @@ impl AppState {
                 set_cursor: None,
                 completion: None,
                 error: None,
+                script: None,
+                saved: String::new(),
+                presentation: Presentation::Grid,
+                value_panel: true,
+                pending_filter: None,
             },
         );
         self.active_editor = Some(id);
         id
     }
 
-    pub fn next_script_title(&self) -> String {
-        let n = (1..).find(|n| !self.editors.values().any(|d| d.title == format!("Script-{n}.sql"))).unwrap_or(1);
-        format!("Script-{n}.sql")
+    pub fn scripts(&self) -> Option<ScriptStore> {
+        self.paths.as_ref().map(ScriptStore::new)
+    }
+
+    /// Create the next `Script-n.sql` (DBeaver's naming) on disk and open it. Without a data directory the
+    /// script is an unsaved editor.
+    pub fn new_script(&mut self, conn: Option<String>, sql: &str, run: bool) {
+        match self.scripts().map(|st| st.create(sql, conn.as_deref())) {
+            Some(Ok(f)) => self.actions.push(Action::OpenScript { conn, path: f.path, run }),
+            other => {
+                if let Some(Err(e)) = other {
+                    self.toast = Some((format!("Couldn't create the script file: {e}"), false));
+                }
+                self.actions.push(Action::OpenEditor { conn, title: "Script".into(), sql: sql.into(), run });
+            }
+        }
+    }
+
+    /// Open a script file in a new editor; returns its id.
+    pub fn open_script_file(&mut self, conn: Option<String>, path: &std::path::Path) -> Option<u64> {
+        let sql = match std::fs::read_to_string(path) {
+            Ok(s) => s,
+            Err(e) => {
+                self.toast = Some((format!("Couldn't open {}: {e}", path.display()), false));
+                return None;
+            }
+        };
+        let conn = conn.or_else(|| self.scripts().and_then(|st| st.connection_of(path))).filter(|c| self.connection(c).is_some());
+        let title = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Script".into());
+        let id = self.new_editor(conn, title, sql.clone());
+        if let Some(d) = self.editors.get_mut(&id) {
+            d.script = Some(path.to_path_buf());
+            d.saved = sql;
+        }
+        Some(id)
+    }
+
+    /// Ctrl+S: write the script to its file (and remember its connection).
+    pub fn save_script(&mut self, id: u64) {
+        let store = self.scripts();
+        let Some(doc) = self.editors.get_mut(&id) else { return };
+        let Some(path) = doc.script.clone() else { return };
+        match rbeaver_core::scripts::save(&path, &doc.sql) {
+            Ok(()) => {
+                doc.saved = doc.sql.clone();
+                if let Some(st) = store {
+                    let _ = st.set_connection(&path, doc.conn.as_deref());
+                }
+            }
+            Err(e) => self.toast = Some((format!("Couldn't save {}: {e}", path.display()), false)),
+        }
+    }
+
+    /// Save every modified script (on exit, like DBeaver's auto-save).
+    pub fn save_all_scripts(&mut self) {
+        let dirty: Vec<u64> = self.editors.iter().filter(|(_, d)| d.is_dirty()).map(|(id, _)| *id).collect();
+        for id in dirty {
+            self.save_script(id);
+        }
+    }
+
+    /// Table / column names of `conn` for DBeaver's semantic SQL colours (rebuilt when its tree changes).
+    pub fn semantics(&mut self, conn: &str) -> Option<std::sync::Arc<rbeaver_ui::highlight::Semantics>> {
+        let tree = match self.conn_state.get(conn) {
+            Some(ConnState::Connected { tree, .. }) => tree,
+            _ => return None,
+        };
+        let key = tree.as_ptr() as usize ^ tree.len();
+        if let Some((k, sem)) = self.semantics.get(conn)
+            && *k == key
+        {
+            return Some(sem.clone());
+        }
+        let sem = std::sync::Arc::new(rbeaver_ui::highlight::Semantics::from_catalog(&rbeaver_core::complete::Catalog::from_tree(tree)));
+        self.semantics.insert(conn.to_string(), (key, sem.clone()));
+        Some(sem)
+    }
+
+    /// File ▸ Open File… / SQL Editor ▸ Open SQL script (F3): pick a .sql file and open it.
+    pub fn open_file_dialog(&mut self) {
+        let mut dlg = rfd::FileDialog::new().add_filter("SQL scripts", &["sql"]).add_filter("All files", &["*"]);
+        if let Some(dir) = self.scripts().map(|st| st.dir().to_path_buf()).filter(|d| d.is_dir()) {
+            dlg = dlg.set_directory(dir);
+        }
+        if let Some(path) = dlg.pick_file() {
+            self.actions.push(Action::OpenScript { conn: None, path, run: false });
+        }
+    }
+
+    /// Help ▸ Clear History…
+    pub fn clear_history(&mut self) {
+        self.history.entries.clear();
+        if let Some(p) = &self.paths {
+            let _ = self.history.save(p);
+        }
     }
 
     /// Open a fresh script on the active (or first) connection — Ctrl+].
@@ -431,7 +588,7 @@ impl AppState {
             .and_then(|d| d.conn.clone())
             .or_else(|| self.nav_selected.as_ref().and_then(|s| s.split('/').next().map(str::to_owned)))
             .or_else(|| self.connections.first().map(|c| c.id.clone()));
-        self.actions.push(Action::OpenEditor { conn, title: self.next_script_title(), sql: String::new(), run: false });
+        self.new_script(conn, "", false);
     }
 
     pub fn execute(&mut self, editor: u64, mode: ExecMode, ctx: &egui::Context) {
@@ -526,28 +683,30 @@ impl AppState {
     }
 
     /// Re-run result `idx` with the text of its filter bar as the WHERE clause.
+    /// Re-run a single-table result with the filter box ANDed onto the query's own WHERE, like DBeaver. The
+    /// script itself is left alone.
     pub fn apply_filter(&mut self, editor: u64, idx: usize, ctx: &egui::Context) {
         let Some(doc) = self.editors.get(&editor) else { return };
         let Some(meta) = doc.meta.get(idx) else { return };
         let Some(source) = &meta.source else { return };
         let engine = self.engine_of(doc.conn.as_deref().unwrap_or(""));
+        let base = meta.base_where.trim().to_string();
         let filter = meta.filter.trim().trim_end_matches(';').trim().to_string();
         let mut sql = format!("SELECT * FROM {}", source.qualified(engine));
         if let Some(alias) = &source.alias {
             sql.push_str(&format!(" {}", engine.quote_ident(alias)));
         }
-        if !filter.is_empty() {
-            sql.push_str(&format!(" WHERE {filter}"));
+        match (base.is_empty(), filter.is_empty()) {
+            (true, true) => {}
+            (false, true) => sql.push_str(&format!(" WHERE {base}")),
+            (true, false) => sql.push_str(&format!(" WHERE {filter}")),
+            (false, false) => sql.push_str(&format!(" WHERE ({base}) AND ({filter})")),
         }
         if !meta.tail.is_empty() {
             sql.push_str(&format!(" {}", meta.tail));
         }
-        // keep the editor text in sync when it is just this table's SELECT
-        let was_simple =
-            sql::split_statements(&doc.sql).len() == 1 && edit::parse_simple_select(&doc.sql).is_some_and(|s| s.table == source.table);
-        if was_simple && let Some(doc) = self.editors.get_mut(&editor) {
-            doc.sql = format!("{sql};\n");
-            doc.set_cursor = Some(doc.sql.len());
+        if let Some(doc) = self.editors.get_mut(&editor) {
+            doc.pending_filter = Some((base, filter));
         }
         self.run_statements(editor, vec![sql], ctx);
     }
@@ -823,8 +982,13 @@ impl AppState {
                                 }
                                 if r.is_query() || doc.results.is_empty() {
                                     let sel = edit::parse_simple_select(&r.sql);
-                                    let (filter, tail) = sel.map(|s| (s.filter, s.tail)).unwrap_or_default();
-                                    doc.meta.push(ResultMeta { source, filter, tail, ..Default::default() });
+                                    let (parsed_where, tail) = sel.map(|s| (s.filter, s.tail)).unwrap_or_default();
+                                    let (base_where, filter) = doc.pending_filter.take().unwrap_or((parsed_where, String::new()));
+                                    let fetched_at = std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map(|d| d.as_secs())
+                                        .unwrap_or(0);
+                                    doc.meta.push(ResultMeta { source, filter, base_where, tail, fetched_at, ..Default::default() });
                                     doc.results.push(r);
                                     doc.view = ResultView::Result(doc.results.len() - 1);
                                 }
@@ -965,7 +1129,7 @@ impl AppState {
             }
         };
         self.connect(&id, ctx);
-        self.actions.push(Action::OpenEditor { conn: Some(id), title: self.next_script_title(), sql: DEMO_SQL.into(), run });
+        self.new_script(Some(id), DEMO_SQL, run);
     }
 }
 

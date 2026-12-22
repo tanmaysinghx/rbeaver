@@ -9,7 +9,9 @@ use rbeaver_ui::{Tokens, fonts, theme};
 use crate::dialogs::Dialog;
 use crate::state::{Action, AppState, ConnState};
 
-const ROW_H: f32 = 24.0;
+/// DBeaver's tree metrics (measured from the 26.3 reference).
+const ROW_H: f32 = 25.0;
+const INDENT: f32 = 18.0;
 
 enum NavAction {
     Toggle(String),
@@ -31,30 +33,35 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
     let t = theme::tokens(&ctx);
     let mut actions = Vec::new();
 
-    // header buttons
-    egui::Frame::new().fill(t.panel).inner_margin(egui::Margin { left: 8, right: 6, top: 4, bottom: 4 }).show(ui, |ui| {
+    // DBeaver's filter row: "Filter connections by name", then the connected-only and filter-settings buttons
+    egui::Frame::new().fill(t.panel).inner_margin(egui::Margin { left: 2, right: 4, top: 2, bottom: 2 }).show(ui, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            if icons::tool_button(ui, Icon::Plus, t.icon, None, "New connection (Ctrl+Shift+N)", true).clicked() {
-                s.dialog = Some(Dialog::new_connection());
-            }
-            if icons::tool_button(ui, Icon::Refresh, t.icon, None, "Refresh (F5)", !s.sessions.is_empty()).clicked() {
-                let ids: Vec<String> = s.sessions.keys().cloned().collect();
-                ids.into_iter().for_each(|c| actions.push(NavAction::Refresh(c)));
-            }
-            if icons::tool_button(ui, Icon::Collapse, t.icon, None, "Collapse all", true).clicked() {
-                s.expanded.clear();
-            }
-            ui.add_space(4.0);
-            let filter = egui::TextEdit::singleline(&mut s.nav_filter)
-                .id(egui::Id::new("nav-filter"))
-                .hint_text("Filter navigator")
-                .desired_width(f32::INFINITY);
-            ui.add(filter);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                icons::icon(ui, Icon::ChevronDown, t.text, 12.0);
+                let connected_only = s.expanded.contains("nav:connected-only");
+                let fresp = icons::tool_button(ui, Icon::Filter, t.accent, None, "Filter settings", true);
+                if fresp.clicked() {
+                    s.nav_filter.clear();
+                }
+                if icons::tool_button(ui, Icon::Plug, if connected_only { t.success } else { t.accent }, None, "Show connected only", true)
+                    .clicked()
+                {
+                    if connected_only {
+                        s.expanded.remove("nav:connected-only");
+                    } else {
+                        s.expanded.insert("nav:connected-only".into());
+                    }
+                }
+                let filter = egui::TextEdit::singleline(&mut s.nav_filter)
+                    .id(egui::Id::new("nav-filter"))
+                    .hint_text("Filter connections by name")
+                    .margin(egui::Margin::symmetric(8, 5))
+                    .desired_width(f32::INFINITY);
+                ui.add(filter);
+            });
         });
     });
-    let rect = ui.available_rect_before_wrap();
-    ui.painter().hline(rect.x_range(), rect.top(), egui::Stroke::new(1.0, t.border));
 
     if s.connections.is_empty() {
         ui.vertical_centered(|ui| {
@@ -77,9 +84,13 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
     let filter = s.nav_filter.trim().to_lowercase();
     egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
+        let connected_only = s.expanded.contains("nav:connected-only");
         for c in s.connections.clone() {
             let key = c.id.clone();
             let state = s.conn_state.get(&key);
+            if connected_only && !matches!(state, Some(ConnState::Connected { .. })) {
+                continue;
+            }
             let open = s.expanded.contains(&key);
             let meta = match state {
                 Some(ConnState::Connecting) => "connecting…".to_string(),
@@ -93,7 +104,7 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
                 &s.engine_icons,
                 0,
                 Some(open),
-                Lead::Engine(c.engine),
+                Lead::Engine(c.engine, matches!(state, Some(ConnState::Connected { .. }))),
                 &c.name,
                 &meta,
                 true,
@@ -152,10 +163,7 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
                 }
             }
             NavAction::Delete(k) => s.dialog = Some(Dialog::ConfirmDelete(k)),
-            NavAction::NewScript(k) => {
-                let title = s.next_script_title();
-                s.actions.push(Action::OpenEditor { conn: Some(k), title, sql: String::new(), run: false });
-            }
+            NavAction::NewScript(k) => s.new_script(Some(k), "", false),
             NavAction::OpenData { conn, schema, table } => {
                 let engine = s.engine_of(&conn);
                 let q = match &schema {
@@ -245,14 +253,14 @@ fn node_rows(
     let is_container = matches!(node.kind, ObjectKind::Database | ObjectKind::Schema | ObjectKind::Folder);
     let open = s.expanded.contains(&key) || (!filter.is_empty() && is_container);
     let (ic, color) = match node.kind {
-        ObjectKind::Folder => (Icon::Folder, t.icon_folder),
+        ObjectKind::Folder => (Icon::FolderFilled, t.icon_folder),
         ObjectKind::Database => (Icon::Database, t.icon_table),
         ObjectKind::Schema => (Icon::Schema, t.icon_index),
         ObjectKind::Table => (Icon::Table, t.icon_table),
         ObjectKind::View => (Icon::View, t.icon_view),
         ObjectKind::Index => (Icon::Index, t.icon_index),
         ObjectKind::Trigger | ObjectKind::Function => (Icon::Function, t.icon_function),
-        ObjectKind::Sequence => (Icon::Index, t.icon_folder),
+        ObjectKind::Sequence => (Icon::Index, t.icon_function),
         ObjectKind::Column => (
             if node.meta.contains("PK") { Icon::Key } else { Icon::Column },
             if node.meta.contains("PK") { t.accent } else { t.text_muted },
@@ -319,11 +327,13 @@ fn node_rows(
 
 enum Lead {
     None,
-    Engine(Engine),
+    /// Engine icon; `true` adds DBeaver's green "connected" check.
+    Engine(Engine, bool),
     Icon(Icon, Color32),
 }
 
-/// One 24-px tree row. `open`: None = leaf, Some(expanded?).
+/// One DBeaver tree row (25 px). `open`: None = leaf, Some(expanded?). The tree shows names only, like
+/// DBeaver; `meta` (version, row estimate, column type) is the row's tooltip.
 #[allow(clippy::too_many_arguments)]
 fn row(
     ui: &mut egui::Ui,
@@ -334,50 +344,46 @@ fn row(
     lead: Lead,
     label: &str,
     meta: &str,
-    strong: bool,
+    _strong: bool,
     selected: bool,
 ) -> egui::Response {
     let w = ui.available_width().max(200.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), Sense::click());
     let p = ui.painter_at(rect);
-    if selected {
-        p.rect_filled(rect, 0.0, t.selection);
-        p.rect_filled(Rect::from_min_size(rect.min, Vec2::new(2.0, ROW_H)), 0.0, t.focus);
-    } else if resp.hovered() {
-        p.rect_filled(rect, 0.0, t.grid_alt);
-    }
-    let mut x = rect.left() + 6.0 + depth as f32 * 16.0;
+    let fg = if selected { t.tree_selection_text } else { t.text };
+    let mut x = rect.left() + 3.0 + depth as f32 * INDENT;
     let cy = rect.center().y;
+    let font = egui::FontId::proportional(fonts::UI_SIZE);
+    let label_g = elided(&p, label, font, fg, rect.right() - x - 46.0);
+    if selected {
+        // DBeaver (GTK) selects the whole row
+        p.rect_filled(rect, 0.0, t.tree_selection);
+    }
     if let Some(o) = open {
         icons::paint(
             &p,
-            Rect::from_center_size(pos2(x + 8.0, cy), Vec2::splat(14.0)),
+            Rect::from_center_size(pos2(x + 8.0, cy), Vec2::splat(12.0)),
             if o { Icon::ChevronDown } else { Icon::ChevronRight },
-            t.text_muted,
+            fg,
         );
     }
     x += 18.0;
     match lead {
         Lead::None => {}
-        Lead::Engine(e) => {
-            crate::splash::paint_engine_icon(&p, Rect::from_min_size(pos2(x, cy - 8.5), Vec2::splat(17.0)), e, engine_icons, t);
-            x += 23.0;
+        Lead::Engine(e, connected) => {
+            crate::splash::paint_engine_icon(&p, Rect::from_min_size(pos2(x, cy - 8.0), Vec2::splat(16.0)), e, engine_icons, t);
+            if connected {
+                icons::paint(&p, Rect::from_min_size(pos2(x + 7.0, cy - 1.0), Vec2::splat(10.0)), Icon::Check, t.success);
+            }
+            x += 18.0;
         }
         Lead::Icon(ic, c) => {
             icons::paint(&p, Rect::from_min_size(pos2(x, cy - 8.0), Vec2::splat(16.0)), ic, c);
-            x += 22.0;
+            x += 18.0;
         }
     }
-    let font = if strong || selected { fonts::semibold(12.5) } else { egui::FontId::proportional(12.5) };
-    let avail = rect.right() - x - 8.0;
-    let meta_g = (!meta.is_empty()).then(|| elided(&p, meta, egui::FontId::proportional(11.0), t.text_muted, avail * 0.45));
-    let meta_w = meta_g.as_ref().map(|g| g.size().x + 10.0).unwrap_or(0.0);
-    let label_g = elided(&p, label, font, t.text, avail - meta_w);
-    p.galley(pos2(x, cy - label_g.size().y / 2.0), label_g, t.text);
-    if let Some(g) = meta_g {
-        p.galley(pos2(rect.right() - g.size().x - 8.0, cy - g.size().y / 2.0), g, t.text_muted);
-    }
-    resp
+    p.galley(pos2(x, cy - label_g.size().y / 2.0), label_g, fg);
+    if meta.is_empty() { resp } else { resp.on_hover_text(meta) }
 }
 
 /// Single-line text, cut with "…" to fit `max_w`.

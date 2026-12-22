@@ -140,7 +140,7 @@ impl Driver for SqliteDriver {
             ObjectNode::folder("Tables", tables),
             ObjectNode::folder("Views", views),
             ObjectNode::folder("Indexes", indexes),
-            ObjectNode::folder("Triggers", triggers),
+            ObjectNode::folder("Table Triggers", triggers),
         ])
     }
 

@@ -23,6 +23,10 @@ Each screen exists as `light-NN-*.png` and `dark-NN-*.png`.
 | 11 | Preferences: Appearance | Theme: Light / Dark |
 | 12 | Preferences: Keys | DBeaver scheme, Command/Binding/When/Category table |
 | 13 | Grid pending edit | modified cell (`pending` token), Save/Cancel enabled |
+| menu-01…08 | Main menus (Light) | File, Edit, Navigate, Search, SQL Editor, Database, Window, Help: items, order, separators, shortcuts |
+
+Compare the app against these with `RBEAVER_SHOTS=<dir> cargo test -p rbeaver-app matches_the_dbeaver`, which renders the
+01 scenario (same data, same script, same selection) at 1920×1080 as `ref-light-01.png` / `ref-dark-01.png`.
 
 Do not copy DBeaver's logo, the AI Chat branding, or vendor logos in the driver grid; draw our own.
 
@@ -31,8 +35,8 @@ Do not copy DBeaver's logo, the AI Chat branding, or vendor logos in the driver 
 Needs `xorg-server-xvfb`, `xdotool`, ImageMagick. Each run gets its own `HOME`, `XDG_DATA_HOME`, Java `user.home`,
 workspace, Eclipse config area and a private D-Bus. **All of these are needed:** Java ignores `$HOME`, and the
 2026-12-22 capture (run before `user.home`/`XDG_DATA_HOME` were set) wrote window layout, caches and a driver jar into
-the real `~/.local/share/DBeaverData` (connections and passwords were not touched). The fixed script hasn't been run yet;
-after the first run, check that nothing under `~/.local/share/DBeaverData` changed.
+the real `~/.local/share/DBeaverData` (connections and passwords were not touched). The fixed script was verified on the menu capture run (0 files changed);
+keep checking with a marker file and `find ~/.local/share/DBeaverData -newer <marker>`.
 
 ```sh
 W=$(mktemp -d); cp design/reference/capture/*.sh "$W"/

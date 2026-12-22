@@ -41,13 +41,22 @@ DBeaver Community 26.3. The old claude.ai design canvas (Rowcraft look) is retir
       each; index + re-capture scripts in `design/reference/`)
 - [~] Verify the `≈` tokens against those screenshots (chrome, keylines, tabs, menus, tree selection, Light inputs and
       buttons measured; 9 `≈` left, mostly Dark controls)
-- [ ] FigCraft: redraw Workspace to DBeaver (main toolbar, Database Navigator + Projects tabs, editor tabs,
-      results panel with its side toolbar and bottom bar, status line); Typography/Density page (OS fonts, ~20px rows,
-      square tabs)
-- [ ] FigCraft: redraw Connection wizard, Preferences, Table editor, Data editor states, ER diagram, Welcome
-- [ ] Own 16px icon set in DBeaver's style (line icons in `icon` + one accent token)
-- [ ] Implement the workspace in egui to match the FigCraft file (then one item per remaining screen)
-- [ ] Wire the new tokens: typed grid values, cell new/deleted, SQL table/column/schema/delimiter colours
+- [x] FigCraft: Workspace page redrawn to DBeaver at measured pixel positions (`dbv_workspace` in the generator)
+- [x] Workspace implemented in egui: DBeaver menus (every item, unimplemented ones disabled), main toolbar, Connections |
+      Projects / Files / editor / AI Chat stacks with DBeaver headers (own `workbench.rs`, egui_dock removed), SQL editor
+      side toolbar + statement bars, semantic SQL colours, results panel (result tabs, additive filter row, vertical
+      Grid/Text/Record, Value panel, Panels strip, toolbar, fetch line), grid metrics/selection/number grouping, status line
+- [x] Scripts are files (`Script.sql`, `Script-1.sql` … in the data dir), listed under Files ▸ Scripts; old saved editors
+      migrated once
+- [~] Own 16px icon set in DBeaver's style (workbench, toolbar, results icons done; tree object icons still the old set)
+- [~] Wire the new tokens (selection, row numbers, cell new/deleted, SQL table/column/schema done; delimiter colour not)
+- [ ] FigCraft: Typography/Density page still describes the old Inter / 4px look
+- [ ] FigCraft + app: Table editor (Properties / Data / Diagram tabs, vertical section list) → refs 02–04
+- [ ] FigCraft + app: ER diagram → ref 05
+- [ ] FigCraft + app: Connection wizard ("Select a driver" step, Main / Advanced / Driver properties, "+ SSH, SSL, …") → refs 06–08
+- [ ] FigCraft + app: Preferences (General / Appearance / Keys pages) → refs 10–12
+- [ ] Workspace gaps: drag-and-drop docking of views, toolbar ▾ menu contents, "Execute in new tab", fetch-all, editor
+      horizontal scrollbar, Projects view (drawn without a reference shot), AI Chat is a shell only
 
 ## Phase 1 — Project skeleton
 - [x] `cargo new` workspace: crates `rbeaver-app`, `rbeaver-core`, `rbeaver-drivers`, `rbeaver-ui`
@@ -165,4 +174,11 @@ DBeaver Community 26.3. The old claude.ai design canvas (Rowcraft look) is retir
   `~/.local/share/DBeaverData` (22:46–22:56): re-saved `workbench.xmi` (window layout) and `settings/product-config.json`,
   added the SQLite driver jar, caches and logs. Connections and passwords were not modified. `design/reference/capture/launch.sh`
   now also sets `user.home` (JAVA_TOOL_OPTIONS) and `XDG_DATA_HOME`/`XDG_CONFIG_HOME`; not yet re-run.
+- 2026-12-22 — Workspace milestone. Captured the 8 main menus (isolation verified: 0 files changed in the real DBeaver
+  profile). Measured every region of the reference and rebuilt the main window to it: Noto Sans / Noto Sans Mono (the faces
+  DBeaver renders with on Linux), DBeaver menus item-for-item, toolbar, own workbench replacing egui_dock, Files ▸ Scripts
+  backed by real .sql files, side toolbar, statement bars instead of line numbers, semantic SQL colours (tables / aliases /
+  columns / derived names), results panel in DBeaver's structure, grid metrics and number grouping, filter ANDed with the
+  query's WHERE (script no longer rewritten), status line. FigCraft Workspace page redrawn at the same coordinates. New test
+  `matches_the_dbeaver_reference_scenario` renders the reference scenario at 1920×1080 for side-by-side checks. 77 tests pass.
 

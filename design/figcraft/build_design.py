@@ -28,9 +28,9 @@ COLL = "RBeaver"
 MODES = ["Light", "Dark"]
 FLATPAK = ["flatpak", "run", "--command=figcraft-cli", "ai.storyteller.figcraft"]
 
-SANS = "Inter"
-MONO = "JetBrains Mono"
-W_REG, W_MED, W_SEMI, W_BOLD = "Regular", "Medium", "Semi Bold", "Bold"
+SANS = "Noto Sans"
+MONO = "Noto Sans Mono"
+W_REG, W_MED, W_SEMI, W_BOLD = "Regular", "Regular", "Bold", "Bold"
 
 
 # ----------------------------------------------------------------------------- tokens
@@ -1323,6 +1323,401 @@ def design_system(b: B, tokens):
 
 
 # ----------------------------------------------------------------------------- main
+# ============================================================================ DBeaver workspace (exact copy)
+# Every coordinate below is measured from design/reference/dbeaver-26.3-linux/{light,dark}-01-sql-editor.png
+# (1920×1080). The app's layout code (workbench.rs, editor.rs, grid.rs) uses the same numbers.
+
+DBV_ICONS = {
+    "grip": "M8 2.5 H8.1 M8 6 H8.1 M8 9.5 H8.1 M8 13 H8.1",
+    "kebab": "M8 3.5 H8.1 M8 8 H8.1 M8 12.5 H8.1",
+    "plug": "M6 2 V5.5 M10 2 V5.5 M4 5.5 H12 V8 L10 11 H6 L4 8 Z M8 11 V14.5",
+    "disconnect": "M6 2 V5.5 M10 2 V5.5 M4 5.5 H12 V8 L10 11 H6 L4 8 Z M8 11 V14.5 M2 14 L14 2",
+    "reconnect": "M3 7 A5 5 0 0 1 12.3 5 M12.6 2.6 V5.4 H9.8 M13 9 A5 5 0 0 1 3.7 11 M3.4 13.4 V10.6 H6.2",
+    "ai": "M1.5 13 L5 3 L8.5 13 M2.9 9.5 H7.1 M12 3 V13 M10.5 3 H13.5 M10.5 13 H13.5",
+    "scroll": "M4 2 H12.5 V12 L10.5 14 H3 L4 12.5 Z M6.5 5.5 H10.5 M6.5 8 H10.5 M6.5 10.5 H9",
+    "commit": "M4.5 11.5 C2 11.5 1.5 8 3.8 7.2 C4.5 4.5 8 3.2 10.5 5 C13 5 14.5 8 13 10.5 M8 14 V8.5 M6 10.5 L8 8.5 L10 10.5",
+    "rollback": "M3.5 2 H9.5 L12.5 5 V14 H3.5 Z M6 8 H10 V11.5 M7.5 6.5 L6 8 L7.5 9.5",
+    "txmode": "M2 3 H10 M6 3 V13 M11 7 H14.5 M11 10 H14.5 M11 13 H14.5",
+    "gauge": "M2 11 A6 6 0 0 1 14 11 Z M8 11 L11 6.5",
+    "tasks": "M2.5 2.5 H7 V7 H2.5 Z M9 2.5 H13.5 V7 H9 Z M2.5 9 H13.5 V13.5 H2.5 Z",
+    "txlog": "M2.5 8 A5.5 5.5 0 1 1 4.2 12 M1.2 6.4 L2.5 8.2 L4.3 6.8 M8 5.2 V8.4 L10.4 9.8",
+    "minimize": "M3 7.5 H13",
+    "maximize": "M3 3.5 H13 V13 H3 Z M3 5.5 H13",
+    "link2": "M2.5 6 H12.5 M10 3.5 L12.5 6 L10 8.5 M13.5 10.5 H3.5 M6 8 L3.5 10.5 L6 13",
+    "collapse_all": "M2.5 6 H13.5 M2.5 9.5 H13.5 M4.5 12 H11.5",
+    "grid": "M2 2.5 H14 V13.5 H2 Z M2 6.2 H14 M2 9.8 H14 M6 2.5 V13.5 M10 2.5 V13.5",
+    "textview": "M5 2.5 H11 M8 2.5 V13.5 M5 13.5 H11",
+    "record": "M2 2.5 H14 V13.5 H2 Z M4 5.5 H7 M9 5.5 H12 M4 8 H7 M9 8 H12 M4 10.5 H7 M9 10.5 H12",
+    "panels": "M2 2.5 H14 V13.5 H2 Z M10 2.5 V13.5",
+    "row_edit": "M2 4 H10 M2 7.5 H7 M2 11 H5 M7.5 13.5 L8 11 L12.5 6.5 L14.5 8.5 L10 13 Z",
+    "row_add": "M2 4 H14 M2 7.5 H9 M12 8 V14 M9 11 H15",
+    "row_copy": "M2 2 H10 V7 H2 Z M6 9 H14 V14 H6 Z",
+    "row_del": "M2 4 H14 M2 7.5 H8 M9.5 8.5 L14.5 13.5 M14.5 8.5 L9.5 13.5",
+    "first": "M4 3.5 V12.5 M11.5 3.5 L7 8 L11.5 12.5",
+    "prev": "M10.5 3.5 L6 8 L10.5 12.5",
+    "next": "M5.5 3.5 L10 8 L5.5 12.5",
+    "last": "M12 3.5 V12.5 M4.5 3.5 L9 8 L4.5 12.5",
+    "export": "M8 11 V2.5 M5 5.5 L8 2.5 L11 5.5 M3 9 V13.5 H13 V9",
+    "fetch_all": "M3 2.5 H13 M8 5 V13.5 M4.5 10 L8 13.5 L11.5 10",
+    "expand": "M2.5 6 V2.5 H6 M10 2.5 H13.5 V6 M13.5 10 V13.5 H10 M6 13.5 H2.5 V10",
+    "attach": "M10.5 5 V11.5 A2.5 2.5 0 0 1 5.5 11.5 V3.8 A1.5 1.5 0 0 1 8.5 4 V11",
+    "send": "M2 2.5 L14.5 8 L2 13.5 L4.5 8 Z M4.5 8 H9",
+    "chat_new": "M2.5 2.5 H3.5 M5 2.5 H6 M7.5 2.5 H8.5 M10 2.5 H11 M12.5 2.5 H13.5 V3.5 M13.5 5 V6 M13.5 7.5 V8.5 M5.5 5.5 H10.5 V10.5 H5.5 Z",
+    "play_add": "M3 2.5 L10.5 7 L3 11.5 Z M12 10 V15 M9.5 12.5 H14.5",
+    "problems": "M3 2 H9 L12 5 V9.5 M3 2 V14 H8.5 M9.5 10 H14.5 V15 H9.5 Z",
+    "format": "M3.5 2 H9.5 L12.5 5 V14 H3.5 Z M6.5 7 L5.5 8.5 V10.5 L6.5 12 M9.5 7 L10.5 8.5 V10.5 L9.5 12",
+    "outline": "M2 2.5 H5.5 V6 H2 Z M7.5 4.2 H14 M2 9.5 H5.5 V13 H2 Z M7.5 9.5 H14 M7.5 12.5 H12",
+    "folder_f": "M1.5 3.5 H6 L7.5 5 H14.5 V13 H1.5 Z",
+    "bookmark": "M4 2 H12 V14 L8 10.5 L4 14 Z",
+    "target": "M8 3 A5 5 0 1 1 7.99 3 Z",
+}
+ICONS.update(DBV_ICONS)
+
+DBV_ROWS = [
+    (10421, 296, "cancelled", "0", "USD", "2026-11-01 06:50:42"), (10422, 372, "pending", "1,933.4", "GBP", "2026-11-01 06:16:53"),
+    (10423, 5, "refunded", "1,182.23", "EUR", "2026-11-01 12:56:32"), (10424, 250, "cancelled", "0", "USD", "2026-11-01 00:47:44"),
+    (10425, 381, "pending", "1,329.03", "EUR", "2026-11-01 05:34:22"), (10426, 81, "delivered", "2,203.84", "EUR", "2026-11-01 20:06:08"),
+    (10427, 107, "shipped", "630.96", "USD", "2026-11-01 05:56:44"), (10428, 54, "shipped", "1,251.93", "USD", "2026-11-01 13:24:33"),
+    (10429, 188, "shipped", "440.66", "USD", "2026-11-01 00:05:25"), (10430, 92, "shipped", "3,125.46", "USD", "2026-11-01 01:38:28"),
+    (10431, 247, "cancelled", "0", "EUR", "2026-11-01 23:19:29"), (10432, 385, "shipped", "532.44", "USD", "2026-11-01 00:24:12"),
+    (10433, 97, "pending", "602.58", "CAD", "2026-11-01 08:05:43"), (10434, 367, "cancelled", "0", "USD", "2026-11-01 04:23:38"),
+    (10435, 363, "shipped", "330.4", "USD", "2026-11-01 09:51:09"), (10436, 374, "pending", "361.07", "USD", "2026-11-01 10:01:19"),
+]
+
+# (text, role) runs per line; roles map to the semantic tokens the app uses (highlight.rs)
+DBV_SQL = [
+    [("-- Top customers by revenue", "syn_comment")],
+    [("SELECT ", "kw"), ("o", "alias"), (".", "op"), ("customer_id", "col"), (", ", "op"), ("c", "alias"), (".", "op"), ("email", "col"),
+     (", ", "op"), ("count", "fn"), ("(*) ", "op"), ("AS ", "kw"), ("orders", "derived"), (", ", "op"), ("round", "fn"), ("(", "op"),
+     ("sum", "fn"), ("(", "op"), ("o", "alias"), (".", "op"), ("total", "col"), ("), ", "op"), ("2", "num"), (") ", "op"), ("AS ", "kw"),
+     ("revenue", "derived")],
+    [("FROM ", "kw"), ("orders ", "table"), ("o ", "alias"), ("JOIN ", "kw"), ("customers ", "table"), ("c ", "alias"), ("ON ", "kw"),
+     ("c", "alias"), (".", "op"), ("id", "col"), (" = ", "op"), ("o", "alias"), (".", "op"), ("customer_id", "col")],
+    [("WHERE ", "kw"), ("o", "alias"), (".", "op"), ("status", "col"), (" <> ", "op"), ("'cancelled'", "str")],
+    [("GROUP BY ", "kw"), ("o", "alias"), (".", "op"), ("customer_id", "col"), (", ", "op"), ("c", "alias"), (".", "op"), ("email ", "col"),
+     ("ORDER BY ", "kw"), ("revenue ", "derived"), ("DESC LIMIT ", "kw"), ("200", "num"), (";", "op")],
+    [],
+    [("SELECT ", "kw"), ("* ", "op"), ("FROM ", "kw"), ("orders ", "table"), ("o ", "alias"), ("WHERE ", "kw"), ("o", "alias"), (".", "op"),
+     ("created_at", "col"), (" >= ", "op"), ("'2026-11-01' ", "str"), ("ORDER BY ", "kw"), ("o", "alias"), (".", "op"), ("id", "col"), (";", "op")],
+]
+DBV_ROLE = {"kw": ("syn_keyword", W_BOLD, False), "fn": ("syn_function", W_BOLD, False), "alias": ("syn_table", W_REG, True),
+            "table": ("syn_table", W_REG, False), "col": ("syn_column", W_REG, False), "derived": ("syn_column", W_REG, True),
+            "op": ("syn_ident", W_REG, False), "num": ("syn_number", W_REG, False), "str": ("syn_string", W_REG, False),
+            "syn_comment": ("syn_comment", W_REG, False)}
+
+UI = 13.33  # GTK "Sans 10"
+CHAR = 8.0  # Noto Sans Mono advance at 13.33 px
+
+
+def dbv_t(b, parent, s, x, y_center, size=UI, color="text", weight=W_REG, mono=False, italic=False, name=None):
+    """Text whose vertical centre sits at y_center (Noto's line box ≈ 1.36 × size)."""
+    return b.text(parent, s, size=size, color=color, weight=weight, mono=mono, italic=italic, x=x,
+                  y=round(y_center - size * 0.68), name=name)
+
+
+def dbv_icon(b, parent, name, x, y, color="accent", size=16, filled=False):
+    box = b.icon(parent, name, color=color, size=size, filled=filled)
+    b.cmd("node.set", {"ids": [{"$ref": box}], "props": {"x": x, "y": y}})
+    return box
+
+
+def dbv_box(b, parent, name, x, y, w, h, fill=None, stroke=None):
+    return b.frame(parent, name, w=w, h=h, x=x, y=y, fill=fill, stroke=stroke)
+
+
+def dbv_stack_header(b, parent, x, y, w, tabs, focused=False, editor=False, tools=()):
+    """DBeaver view/editor stack header: tabs (icon, title, ✕), view toolbar, minimise / maximise."""
+    hd = dbv_box(b, parent, "Stack header", x, y, w, 33, fill="app_bg")
+    b.rect(hd, w, 1, "border", x=0, y=32, name="keyline")
+    tx = 1
+    for i, (icon, title, close) in enumerate(tabs):
+        tw = 30 + len(title) * 7.6 + (22 if close else 10)
+        if i == 0:
+            tab = dbv_box(b, hd, f"Tab — {title}", tx, 1, round(tw), 31, fill="tab_active")
+            b.rect(tab, 1, 31, "border", x=round(tw) - 1, y=0)
+            hl = "focus" if focused else "tab_highlight_inactive"
+            b.rect(tab, round(tw), 2, hl, x=0, y=0 if editor else 29, name="selected highlight")
+        else:
+            tab = dbv_box(b, hd, f"Tab — {title}", tx, 1, round(tw), 31)
+        dbv_icon(b, tab, icon, 8, 8, "accent")
+        dbv_t(b, tab, title, 30, 15.5)
+        if close and i == 0:
+            if editor:
+                b.ellipse(tab, 7, "text", x=round(tw) - 16, y=12, name="unsaved dot")
+            else:
+                dbv_icon(b, tab, "close", round(tw) - 19, 9, "text", size=14)
+        tx += round(tw)
+    rx = w - 30
+    for icon in ("maximize", "minimize") + tuple(tools):
+        dbv_icon(b, hd, icon, rx, 9, "text" if icon in ("maximize", "minimize") else "accent", size=14)
+        rx -= 27
+    return hd
+
+
+def dbv_menu_bar(b, root):
+    mb = dbv_box(b, root, "Menu bar", 0, 0, 1920, 27, fill="menu_bg")
+    for label, x in (("File", 8), ("Edit", 50), ("Navigate", 93), ("Search", 171), ("SQL Editor", 235), ("Database", 325),
+                     ("Window", 407), ("Help", 480)):
+        dbv_t(b, mb, label, x, 13.5)
+        b.rect(mb, 8, 1, "text", x=x + (34 if label == "Search" else 0), y=21, name="mnemonic")
+
+
+def dbv_toolbar(b, root):
+    tb = dbv_box(b, root, "Main toolbar", 0, 27, 1920, 36, fill="toolbar_bg")
+    items = [("grip", 2, None, "text_muted"), ("plug", 11, None, "accent"), ("chev_d", 32, None, "text"), ("plug", 69, None, "icon_secondary"),
+             ("reconnect", 95, None, "accent"), ("disconnect", 121, None, "danger"), ("ai", 163, None, "accent"), ("chev_d", 186, None, "text"),
+             ("scroll", 218, "SQL", "accent"), ("chev_d", 284, None, "text"), ("commit", 308, "Commit", "icon_secondary"),
+             ("chev_d", 401, None, "text_muted"), ("rollback", 421, "Rollback", "icon_secondary"), ("chev_d", 517, None, "text_muted"),
+             ("txmode", 541, None, "icon_secondary"), ("chev_d", 563, None, "text"), ("gauge", 591, None, "accent"), ("chev_d", 613, None, "text"),
+             ("tasks", 635, None, "accent"), ("chev_d", 658, None, "text"), ("txlog", 774, None, "accent"), ("chev_d", 796, None, "text"),
+             ("lock", 818, None, "accent"), ("database", 846, "demo-shop.sqlite", "engine_sqlite"), ("chev_d", 1010, None, "text"),
+             ("search", 1038, None, "accent"), ("chev_d", 1060, None, "text"), ("search", 1774, None, "icon")]
+    for icon, x, label, color in items:
+        dbv_icon(b, tb, icon, x, 10, color, size=16 if icon != "chev_d" else 12)
+        if label:
+            dbv_t(b, tb, label, x + 28, 18, color="text_muted" if label in ("Commit", "Rollback") else "text")
+    auto = dbv_box(b, tb, "Commit mode", 680, 4, 88, 28, fill="input_bg", stroke="input_border")
+    dbv_t(b, auto, "Auto", 28, 14)
+
+
+def dbv_status_bar(b, root):
+    sb = dbv_box(b, root, "Status line", 0, 1048, 1920, 32, fill="status_bg")
+    b.rect(sb, 1920, 1, "border", x=0, y=0)
+    for label, x in (("IST", 1517), ("en_US", 1551), ("Writable", 1606), ("Smart Insert", 1726), ("7 : 73 : 336", 1866)):
+        pass
+    segs = [("IST", 1510, 34), ("en_US", 1544, 56), ("Writable", 1600, 120), ("Smart Insert", 1720, 140), ("7 : 73 : 336", 1860, 140)]
+    x0 = 780
+    for label, _, w in [("IST", 0, 34), ("en_US", 0, 56), ("Writable", 0, 150), ("Smart Insert", 0, 140), ("7 : 73 : 336", 0, 140),
+                        ("Sel: 0 | 0", 0, 140)]:
+        b.rect(sb, 1, 24, "border", x=x0, y=4)
+        dbv_t(b, sb, label, x0 + 10, 16, color="status_text")
+        x0 += w
+    b.rect(sb, 1, 24, "border", x=x0, y=4)
+
+
+def dbv_tree_row(b, parent, y, depth, label, icon, icon_color, chevron=None, selected=False, check=False):
+    row = dbv_box(b, parent, f"Row — {label}", 1, y, 477, 25, fill="tree_selection" if selected else None)
+    x = 3 + depth * 18
+    fg = "tree_selection_text" if selected else "text"
+    if chevron:
+        dbv_icon(b, row, "chev_d" if chevron == "open" else "chev_r", x + 2, 6, fg, size=12)
+    x += 18
+    dbv_icon(b, row, icon, x, 4, icon_color, filled=icon in ("folder_f",))
+    if check:
+        dbv_icon(b, row, "check", x + 7, 11, "success", size=10)
+    dbv_t(b, row, label, x + 18, 12.5, color=fg)
+
+
+def dbv_connections(b, root, mode):
+    st = dbv_box(b, root, "Connections | Projects", 0, 64, 480, 689, fill="panel", stroke="border")
+    dbv_stack_header(b, st, 0, 0, 480, [("database", "Connections", True), ("panels", "Projects", False)],
+                     tools=("kebab", "link2", "collapse_all"))
+    flt = dbv_box(b, st, "Filter", 2, 35, 398, 28, fill="input_bg", stroke="input_border")
+    dbv_t(b, flt, "Filter connections by name", 14, 14, color="text_muted")
+    dbv_icon(b, st, "plug", 412, 41, "accent")
+    dbv_icon(b, st, "filter", 438, 41, "accent")
+    dbv_icon(b, st, "chev_d", 460, 43, "text", size=12)
+    rows = [(0, "demo-shop.sqlite", "database", "engine_sqlite", "open", True, True)] + \
+           [(1, "Tables", "folder_f", "icon_folder", "open", False, False)] + \
+           [(2, n, "table", "icon_table", "closed", False, False) for n in ("categories", "customers", "order_items", "orders", "products")] + \
+           [(1, n, "folder_f", "icon_folder", "closed", False, False) for n in ("Views", "Indexes", "Sequences", "Table Triggers", "Data Types")]
+    for i, (depth, label, icon, color, chev, sel, check) in enumerate(rows):
+        dbv_tree_row(b, st, 65 + i * 25, depth, label, icon, color, chev, sel, check)
+
+
+def dbv_files(b, root):
+    st = dbv_box(b, root, "Files", 0, 757, 480, 291, fill="panel", stroke="border")
+    dbv_stack_header(b, st, 0, 0, 480, [("panels", "Files", True)], tools=("link2", "plus", "collapse_all", "gear"))
+    hdr = dbv_box(b, st, "Columns", 1, 33, 478, 32, fill="panel")
+    b.rect(hdr, 478, 1, "border", x=0, y=31)
+    b.rect(hdr, 1, 32, "border", x=211, y=0)
+    dbv_t(b, hdr, "Name", 4, 16, color="text_secondary")
+    dbv_t(b, hdr, "DataSource", 216, 16, color="text_secondary")
+    for i, label in enumerate(("Bookmarks", "Dashboards", "Diagrams", "Scripts")):
+        dbv_tree_row(b, st, 66 + i * 25, 0, label, "folder_f", "icon_folder", "closed")
+
+
+def dbv_editor(b, root):
+    st = dbv_box(b, root, "Editor stack", 484, 64, 1003, 984, fill="panel", stroke="border")
+    dbv_stack_header(b, st, 0, 0, 1003, [("scroll", "<demo-shop.sqlite> Script", True)], focused=True, editor=True)
+    side = dbv_box(b, st, "SQL editor side toolbar", 1, 33, 34, 478, fill="editor_chrome")
+    for i, (icon, color) in enumerate((("play", "icon_function"), ("play_add", "icon_function"), ("scroll", "accent"), ("plan", "icon_secondary"),
+                                       ("ai", "accent"), ("terminal", "accent"))):
+        dbv_icon(b, side, icon, 9, 10 + i * 27, color, filled=icon == "play")
+    for i, icon in enumerate(("outline", "format", "problems", "export")):
+        dbv_icon(b, side, icon, 9, 452 - i * 27, "accent")
+    dbv_icon(b, side, "gear", 9, 452 - 5 * 27, "accent")
+    ed = dbv_box(b, st, "SQL editor", 35, 33, 967, 478, fill="editor_bg")
+    b.rect(ed, 8, 5 * 19, "stmt_bar", x=12, y=6, name="statement bar")
+    b.rect(ed, 8, 19, "stmt_bar", x=12, y=6 + 6 * 19, name="statement bar")
+    dbv_icon(b, ed, "minimize", 31, 8, "fold_marker", size=12)
+    b.rect(ed, 967, 19, "current_line", x=0, y=6 + 6 * 19, name="current line")
+    for li, runs in enumerate(DBV_SQL):
+        x = 45
+        for text, role in runs:
+            color, weight, italic = DBV_ROLE[role]
+            b.text(ed, text.replace(" ", " "), size=UI, mono=True, color=color, weight=weight, italic=italic, x=round(x),
+                   y=6 + li * 19 + 1)
+            x += len(text) * CHAR
+    dbv_results(b, st, 1, 511)
+
+
+def dbv_results(b, parent, x, y):
+    w = 1001
+    res = dbv_box(b, parent, "Results", x, y, w, 472, fill="editor_chrome")
+    tabs = dbv_box(b, res, "Result tabs", 0, 0, w, 28, fill="editor_chrome")
+    t1 = dbv_box(b, tabs, "orders 1", 2, 1, 96, 27, fill="tab_active")
+    b.rect(t1, 96, 2, "tab_highlight_inactive", x=0, y=25)
+    dbv_icon(b, t1, "table", 6, 6, "accent", size=15)
+    dbv_t(b, t1, "orders 1", 25, 13.5)
+    dbv_icon(b, t1, "close", 78, 7, "text", size=13)
+    flt = dbv_box(b, res, "Filter row", 0, 28, w, 27, fill="editor_chrome")
+    b.rect(flt, w, 1, "border", x=0, y=0)
+    dbv_icon(b, flt, "filter", 6, 7, "filter_sql", size=14)
+    dbv_t(b, flt, "SELECT * FROM orders o WHERE o.cre…", 24, 13.5, size=12, color="filter_sql")
+    dbv_icon(b, flt, "expand", 254, 7, "text_secondary", size=13)
+    box = dbv_box(b, flt, "Filter expression", 270, 3, 500, 21, fill="filter_bg")
+    dbv_t(b, box, "Enter a SQL expression to filter results (use Ctrl+Space)", 6, 10.5, size=12, color="text_muted")
+    for i, (icon, color) in enumerate((("next", "text_secondary"), ("chev_d", "text_secondary"), ("close", "accent"), ("filter", "accent"),
+                                       ("prev", "icon_secondary"), ("next", "icon_secondary"))):
+        dbv_icon(b, flt, icon, 776 + i * 24, 6, color, size=14)
+    dbv_icon(b, flt, "search", w - 26, 6, "accent", size=14)
+    # vertical presentation tabs
+    vt = dbv_box(b, res, "Presentations", 0, 55, 22, 365, fill="editor_chrome")
+    g = dbv_box(b, vt, "Grid", 1, 4, 20, 58, fill="tab_active", stroke="border")
+    dbv_icon(b, g, "grid", 3, 38, "accent", size=14)
+    b.text(g, "Grid", size=UI, x=2, y=32, name="Grid (rotated)")
+    dbv_icon(b, vt, "textview", 4, 102, "accent", size=14)
+    dbv_icon(b, vt, "record", 4, 338, "accent", size=14)
+    # grid
+    grid = dbv_box(b, res, "Data grid", 22, 55, 640, 365, fill="editor_bg")
+    cols = [("", 0, 34), ("id", "123", 90), ("customer_id", "123", 152), ("status", "AZ", 105), ("total", "123", 100),
+            ("currency", "AZ", 95), ("created_at", "AZ", 64)]
+    cx = 0
+    hdr = dbv_box(b, grid, "Header", 0, 0, 640, 22, fill="grid_header")
+    b.rect(hdr, 640, 1, "grid_rownum_sep", x=0, y=21)
+    for i, (name, badge, cw) in enumerate(cols):
+        cell = dbv_box(b, hdr, f"Header — {name or 'corner'}", cx, 0, cw, 21, fill="grid_header_selected" if name == "id" else "grid_header")
+        b.rect(cell, 1, 21, "grid_rownum_sep" if i == 0 else "grid_line", x=cw - 1, y=0)
+        if i == 0:
+            dbv_icon(b, cell, "target", 12, 4, "success", size=12, filled=False)
+        else:
+            dbv_t(b, cell, badge, 6, 11, size=9, color="accent")
+            dbv_t(b, cell, name, 24 if badge == "123" else 20, 11, size=12)
+            dbv_icon(b, cell, "chev_d", cw - 18, 5, "accent", size=11)
+        cx += cw
+    for r, row in enumerate(DBV_ROWS):
+        ry = 22 + r * 19
+        sel = r == 0
+        fill = "grid_row_selected" if sel else ("grid_alt" if r % 2 == 0 and r > 0 else None)
+        rr = dbv_box(b, grid, f"Row {r + 1}", 0, ry, 640, 19, fill=fill)
+        num = dbv_box(b, rr, "row number", 0, 0, 34, 19, fill="grid_rownum_selected" if sel else "grid_header")
+        b.rect(num, 1, 19, "grid_rownum_sep", x=33, y=0)
+        dbv_t(b, num, str(r + 1), 4, 9.5, size=12)
+        values = [f"{row[0]:,}", str(row[1]), row[2], row[3], row[4], row[5]]
+        cx = 34
+        for ci, ((name, badge, cw), v) in enumerate(zip(cols[1:], values)):
+            if sel and ci == 0:
+                c = dbv_box(b, rr, "selected cell", cx, 0, cw, 19, fill="grid_cell_selected", stroke="text")
+            b.rect(rr, 1, 19, "grid_line", x=cx + cw - 1, y=0)
+            if name == "total":
+                dbv_t(b, rr, v, cx + cw - 6 - len(v) * 6.6, 9.5, size=12)
+            else:
+                dbv_t(b, rr, v, cx + 4, 9.5, size=12)
+            cx += cw
+    # value panel + panels strip
+    vp = dbv_box(b, res, "Value panel", 668, 55, 288, 365, fill="editor_chrome")
+    vtab = dbv_box(b, vp, "Value tab", 0, 4, 85, 30, fill="tab_active", stroke="border")
+    dbv_icon(b, vtab, "record", 6, 7, "accent", size=15)
+    dbv_t(b, vtab, "Value", 26, 15)
+    dbv_icon(b, vtab, "close", 66, 8, "text", size=13)
+    dbv_icon(b, vp, "minimize", 264, 11, "text", size=14)
+    dbv_icon(b, vp, "save", 6, 41, "success", size=15)
+    dbv_t(b, vp, "Save", 28, 48)
+    dbv_icon(b, vp, "chev_d", 68, 43, "text", size=11)
+    body = dbv_box(b, vp, "Value", 0, 62, 282, 303, fill="editor_bg")
+    dbv_t(b, body, "10421", 4, 10, size=12)
+    ps = dbv_box(b, res, "Panels strip", w - 23, 55, 22, 365, fill="editor_chrome")
+    pb = dbv_box(b, ps, "Panels", 1, 4, 20, 74, fill="tab_active", stroke="border")
+    dbv_icon(b, pb, "panels", 3, 4, "accent", size=14)
+    for i, icon in enumerate(("grid", "target", "gauge", "table", "record")):
+        dbv_icon(b, ps, icon, 4, 90 + i * 22, "accent", size=14)
+    # results toolbar + fetch status
+    tb = dbv_box(b, res, "Results toolbar", 0, 420, w, 30, fill="editor_chrome")
+    x = 4
+    for icon, label, color, dd in (("refresh", "Refresh", "accent", True), ("check", "Save", "icon_secondary", True), ("close", "Cancel", "icon_secondary", False)):
+        dbv_icon(b, tb, icon, x + 4, 7, color, size=15)
+        dbv_t(b, tb, label, x + 26, 15, color="text" if label == "Refresh" else "text_muted")
+        x += 26 + len(label) * 7.6 + (22 if dd else 6)
+        if dd:
+            dbv_icon(b, tb, "chev_d", x - 18, 9, "text", size=11)
+    x += 8
+    for icon in ("row_edit", "row_add", "row_copy", "row_del"):
+        dbv_icon(b, tb, icon, x + 5, 7, "accent", size=15)
+        x += 27
+    x += 8
+    for icon in ("first", "prev", "next", "last"):
+        dbv_icon(b, tb, icon, x + 5, 7, "accent", size=15)
+        x += 27
+    x += 8
+    dbv_icon(b, tb, "expand", x + 5, 7, "accent", size=15)
+    x += 35
+    dbv_icon(b, tb, "export", x + 4, 7, "accent", size=15)
+    dbv_t(b, tb, "Export data", x + 26, 15)
+    dbv_icon(b, tb, "chev_d", x + 110, 9, "text", size=11)
+    x += 135
+    dbv_icon(b, tb, "gear", x + 5, 7, "accent", size=15)
+    fs = dbv_box(b, tb, "Fetch size", x + 30, 3, 72, 24, fill="input_bg", stroke="input_border")
+    dbv_t(b, fs, "200", 8, 12)
+    dbv_icon(b, tb, "fetch_all", x + 110, 7, "accent", size=15)
+    dbv_t(b, tb, "200+", x + 132, 15)
+    stl = dbv_box(b, res, "Fetch status", 0, 450, w, 22, fill="editor_chrome")
+    dbv_t(b, stl, "···", 8, 11, color="text_muted")
+    dbv_t(b, stl, "200 row(s) fetched - 0.005s, on 2026-12-22 at 22:49:39", 32, 11, size=12)
+
+
+def dbv_ai_chat(b, root):
+    st = dbv_box(b, root, "AI Chat", 1490, 64, 430, 984, fill="panel", stroke="border")
+    dbv_stack_header(b, st, 0, 0, 430, [("ai", "Chat", True)])
+    c1 = dbv_box(b, st, "Connection", 6, 43, 358, 22)
+    dbv_icon(b, c1, "database", 6, 3, "accent")
+    dbv_t(b, c1, "demo-shop.sqlite", 30, 11, size=12)
+    dbv_icon(b, c1, "chev_d", 340, 5, "text_secondary", size=12)
+    for i, (icon, color) in enumerate((("kebab", "accent"), ("gear", "accent"))):
+        bx = dbv_box(b, st, "button", 370 + i * 28, 42, 24, 24, fill="button_bg", stroke="input_border")
+        dbv_icon(b, bx, icon, 5, 5, color, size=14)
+    c2 = dbv_box(b, st, "Conversation", 6, 81, 382, 22)
+    dbv_icon(b, c2, "chat_new", 6, 3, "accent")
+    dbv_t(b, c2, "New conversation", 30, 11, size=12)
+    dbv_icon(b, c2, "chev_d", 364, 5, "text_secondary", size=12)
+    plus = dbv_box(b, st, "New", 396, 79, 26, 26, fill="button_bg", stroke="input_border")
+    dbv_icon(b, plus, "plus", 6, 6, "success", size=14)
+    b.rect(st, 418, 1, "border", x=6, y=115)
+    b.rect(st, 418, 1, "border", x=6, y=910)
+    ab = dbv_box(b, st, "Attach", 6, 918, 26, 30, fill="button_bg", stroke="input_border")
+    dbv_icon(b, ab, "attach", 6, 7, "accent", size=14)
+    inp = dbv_box(b, st, "Prompt", 38, 916, 354, 34, fill="input_bg", stroke="input_border")
+    dbv_t(b, inp, "Press Ctrl+Enter to submit your query, press Enter to insert a new line", 8, 17, size=12, color="text_muted")
+    sb = dbv_box(b, st, "Send", 398, 918, 26, 30, fill="button_bg", stroke="input_border")
+    dbv_icon(b, sb, "send", 6, 7, "accent", size=14)
+    dbv_t(b, st, "Select AI profile", 6, 969, size=12)
+    dbv_t(b, st, "Select model", 130, 969, size=12, color="text_muted")
+
+
+def dbv_workspace(b, mode, x, y):
+    """The main window exactly as DBeaver 26.3 (reference: light-01 / dark-01)."""
+    root = b.frame(None, f"Workspace — {mode}", w=1920, h=1080, x=x, y=y, fill="app_bg")
+    b.set_mode(root, mode)
+    dbv_menu_bar(b, root)
+    dbv_toolbar(b, root)
+    dbv_connections(b, root, mode)
+    dbv_files(b, root)
+    dbv_editor(b, root)
+    dbv_ai_chat(b, root)
+    dbv_status_bar(b, root)
+    return root
+
+
 def build(tokens) -> list[dict]:
     b = B()
     b.cmd("variable.createCollection", {"name": COLL, "modes": MODES})
@@ -1354,7 +1749,7 @@ def build(tokens) -> list[dict]:
 
     page("Workspace")
     for i, m in enumerate(MODES):
-        workspace(b, m, i * STEP, 0)
+        dbv_workspace(b, m, i * STEP, 0)
     page("Connection dialog")
     connection_picker(b, "Light", 0, 0)
     connection_settings(b, "Light", STEP, 0, "Main")

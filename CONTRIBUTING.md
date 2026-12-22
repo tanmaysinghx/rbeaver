@@ -7,7 +7,9 @@
 ## Ground rules
 
 - **Pure Rust.** No web views, no Electron, no JVM.
-- **Familiar to DBeaver users.** Keep its layout and shortcuts (Ctrl+Enter, Alt+X, Ctrl+], …).
+- **DBeaver's UI, exactly.** Layout, menus, wording and shortcuts match DBeaver 26.3. The FigCraft file
+  (`design/figcraft/build_design.py`) is the spec: change it first, then the code, and check both against the
+  screenshots in `design/reference/`. Never copy DBeaver's logo, artwork or code.
 - **Colours come only from the token table** in `docs/VISION.md`. `crates/rbeaver-ui/build.rs`
   turns it into `Tokens` constants; widgets read `rbeaver_ui::theme::tokens(ctx)`. Never write a
   hex value in a widget — add a token row instead (and regenerate the FigCraft file).
