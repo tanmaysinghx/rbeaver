@@ -1,0 +1,222 @@
+//! Persisted state: `connections.toml` and `settings.toml` in the platform config dir
+//! (`~/.config/rbeaver` on Linux, `~/Library/Application Support/dev.ArtCraft.RBeaver` on macOS,
+//! `%APPDATA%\ArtCraft\RBeaver\config` on Windows).
+
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::connection::ConnectionConfig;
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("no home directory found")]
+    NoHome,
+    #[error("I/O error on {path}: {source}")]
+    Io { path: PathBuf, source: std::io::Error },
+    #[error("bad TOML in {path}: {source}")]
+    Parse { path: PathBuf, source: toml::de::Error },
+    #[error("can't serialise config: {0}")]
+    Serialize(#[from] toml::ser::Error),
+}
+
+/// Where RBeaver keeps its files.
+#[derive(Debug, Clone)]
+pub struct Paths {
+    pub config_dir: PathBuf,
+    pub data_dir: PathBuf,
+}
+
+impl Paths {
+    pub fn platform() -> Result<Self, ConfigError> {
+        let dirs = directories::ProjectDirs::from("dev", "ArtCraft", "RBeaver").ok_or(ConfigError::NoHome)?;
+        Ok(Self { config_dir: dirs.config_dir().to_path_buf(), data_dir: dirs.data_dir().to_path_buf() })
+    }
+
+    /// The project was called Rowcraft before it became RBeaver. Moves that config/data into the
+    /// RBeaver locations once, when RBeaver has none yet. Returns what was moved.
+    pub fn migrate_legacy() -> Vec<(PathBuf, PathBuf)> {
+        let (Some(old), Some(new)) =
+            (directories::ProjectDirs::from("dev", "ArtCraft", "Rowcraft"), directories::ProjectDirs::from("dev", "ArtCraft", "RBeaver"))
+        else {
+            return Vec::new();
+        };
+        [(old.config_dir(), new.config_dir()), (old.data_dir(), new.data_dir())]
+            .into_iter()
+            .filter(|(o, n)| o != n)
+            .filter(|&(o, n)| migrate_dir(o, n))
+            .map(|(o, n)| (o.to_path_buf(), n.to_path_buf()))
+            .collect()
+    }
+
+    /// Everything under one directory (tests, portable mode).
+    pub fn rooted(dir: &Path) -> Self {
+        Self { config_dir: dir.join("config"), data_dir: dir.join("data") }
+    }
+
+    pub fn connections_file(&self) -> PathBuf {
+        self.config_dir.join("connections.toml")
+    }
+
+    pub fn settings_file(&self) -> PathBuf {
+        self.config_dir.join("settings.toml")
+    }
+
+    pub fn history_file(&self) -> PathBuf {
+        self.data_dir.join("history.toml")
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ConnectionsFile {
+    #[serde(default, rename = "connection")]
+    pub connections: Vec<ConnectionConfig>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    /// "light" | "dark" (DBeaver's two themes; old "pro"/"studio"/"classic" keys are mapped on load)
+    pub theme: String,
+    pub ui_font_size: f32,
+    pub editor_font_size: f32,
+    /// Rows fetched per query before the grid stops (DBeaver's "result set fetch size").
+    pub fetch_size: usize,
+    pub show_null_as_text: bool,
+    /// Show the splash screen while the workspace loads.
+    pub show_splash: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: "light".into(),
+            ui_font_size: 13.33,
+            editor_font_size: 13.33,
+            fetch_size: 200,
+            show_null_as_text: true,
+            show_splash: true,
+        }
+    }
+}
+
+pub(crate) fn read_toml<T: for<'de> Deserialize<'de> + Default>(path: &Path) -> Result<T, ConfigError> {
+    match std::fs::read_to_string(path) {
+        Ok(s) => toml::from_str(&s).map_err(|source| ConfigError::Parse { path: path.into(), source }),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(T::default()),
+        Err(source) => Err(ConfigError::Io { path: path.into(), source }),
+    }
+}
+
+pub(crate) fn write_toml<T: Serialize>(path: &Path, value: &T) -> Result<(), ConfigError> {
+    let text = toml::to_string_pretty(value)?;
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|source| ConfigError::Io { path: dir.into(), source })?;
+    }
+    // write-then-rename so a crash never leaves a half-written file
+    let tmp = path.with_extension("toml.tmp");
+    std::fs::write(&tmp, text).map_err(|source| ConfigError::Io { path: tmp.clone(), source })?;
+    std::fs::rename(&tmp, path).map_err(|source| ConfigError::Io { path: path.into(), source })
+}
+
+/// Moves `old` to `new` if `old` exists and `new` doesn't. Never overwrites anything.
+pub fn migrate_dir(old: &Path, new: &Path) -> bool {
+    if !old.is_dir() || new.exists() {
+        return false;
+    }
+    if let Some(parent) = new.parent()
+        && std::fs::create_dir_all(parent).is_err()
+    {
+        return false;
+    }
+    match std::fs::rename(old, new) {
+        Ok(()) => true,
+        Err(e) => {
+            log::error!("can't move {} to {}: {e}", old.display(), new.display());
+            false
+        }
+    }
+}
+
+/// Moves an unreadable file aside (`connections.toml` → `connections.toml.corrupt-<unix secs>`) so the
+/// next save can't overwrite what the user had. Returns the backup path.
+pub fn quarantine(path: &Path) -> Option<PathBuf> {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let mut name = path.file_name()?.to_os_string();
+    name.push(format!(".corrupt-{secs}"));
+    let backup = path.with_file_name(name);
+    match std::fs::rename(path, &backup) {
+        Ok(()) => Some(backup),
+        Err(e) => {
+            log::error!("can't move {} aside: {e}", path.display());
+            None
+        }
+    }
+}
+
+pub fn load_connections(paths: &Paths) -> Result<Vec<ConnectionConfig>, ConfigError> {
+    read_toml::<ConnectionsFile>(&paths.connections_file()).map(|f| f.connections)
+}
+
+pub fn save_connections(paths: &Paths, connections: &[ConnectionConfig]) -> Result<(), ConfigError> {
+    write_toml(&paths.connections_file(), &ConnectionsFile { connections: connections.to_vec() })
+}
+
+pub fn load_settings(paths: &Paths) -> Result<Settings, ConfigError> {
+    read_toml(&paths.settings_file())
+}
+
+pub fn save_settings(paths: &Paths, settings: &Settings) -> Result<(), ConfigError> {
+    write_toml(&paths.settings_file(), settings)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::connection::Engine;
+
+    #[test]
+    fn connections_round_trip() {
+        let dir = std::env::temp_dir().join(format!("rbeaver-test-{}", std::process::id()));
+        let paths = Paths::rooted(&dir);
+        assert!(load_connections(&paths).unwrap().is_empty());
+        let mut c = ConnectionConfig::new("local", Engine::Sqlite);
+        c.path = "/tmp/x.db".into();
+        save_connections(&paths, std::slice::from_ref(&c)).unwrap();
+        assert_eq!(load_connections(&paths).unwrap(), vec![c]);
+        let s = Settings { theme: "dark".into(), ..Settings::default() };
+        save_settings(&paths, &s).unwrap();
+        assert_eq!(load_settings(&paths).unwrap(), s);
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn legacy_dir_migrates_once_and_never_overwrites() {
+        let dir = std::env::temp_dir().join(format!("rbeaver-migrate-{}", std::process::id()));
+        let (old, new) = (dir.join("rowcraft"), dir.join("rbeaver"));
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("connections.toml"), "x").unwrap();
+        assert!(migrate_dir(&old, &new));
+        assert_eq!(std::fs::read_to_string(new.join("connections.toml")).unwrap(), "x");
+        assert!(!old.exists());
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::write(old.join("connections.toml"), "stale").unwrap();
+        assert!(!migrate_dir(&old, &new));
+        assert_eq!(std::fs::read_to_string(new.join("connections.toml")).unwrap(), "x");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn corrupt_file_is_moved_aside_not_lost() {
+        let dir = std::env::temp_dir().join(format!("rbeaver-corrupt-{}", std::process::id()));
+        let paths = Paths::rooted(&dir);
+        std::fs::create_dir_all(&paths.config_dir).unwrap();
+        std::fs::write(paths.connections_file(), "[[connection]\nname = 'broken").unwrap();
+        let Err(ConfigError::Parse { path, .. }) = load_connections(&paths) else { panic!("expected a parse error") };
+        let backup = quarantine(&path).unwrap();
+        assert!(!paths.connections_file().exists());
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "[[connection]\nname = 'broken");
+        assert!(load_connections(&paths).unwrap().is_empty());
+        std::fs::remove_dir_all(dir).ok();
+    }
+}

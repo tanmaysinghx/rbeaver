@@ -1,0 +1,34 @@
+[workspace]
+resolver = "3"
+members = ["crates/rbeaver-app", "crates/rbeaver-core", "crates/rbeaver-drivers", "crates/rbeaver-ui"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/artcraft/rbeaver"
+rust-version = "1.88"
+
+[workspace.dependencies]
+rbeaver-core = { path = "crates/rbeaver-core" }
+rbeaver-drivers = { path = "crates/rbeaver-drivers" }
+rbeaver-ui = { path = "crates/rbeaver-ui" }
+eframe = { version = "0.36.2", default-features = false, features = ["default_fonts", "wgpu", "wayland", "x11", "persistence"] }
+egui = "0.36.2"
+egui_extras = "0.36.2"
+egui_dock = { version = "0.21.1", features = ["serde"] }
+rusqlite = { version = "0.37", features = ["bundled", "column_decltype"] }
+serde = { version = "1", features = ["derive"] }
+toml = "0.9"
+directories = "6"
+thiserror = "2"
+log = "0.4"
+env_logger = "0.11"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.dev.package."*"]
+opt-level = 2

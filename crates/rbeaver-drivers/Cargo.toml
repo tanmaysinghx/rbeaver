@@ -1,0 +1,14 @@
+[package]
+name = "rbeaver-drivers"
+description = "RBeaver database drivers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rbeaver-core.workspace = true
+rusqlite.workspace = true
+log.workspace = true
+postgres = "0.19"
+mysql = { version = "28", default-features = false, features = ["minimal-rust", "buffer-pool", "rustls-tls-ring"] }

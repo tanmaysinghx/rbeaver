@@ -1,0 +1,23 @@
+//! RBeaver core: the parts of the client that know nothing about the UI.
+//!
+//! * [`connection`] — connection definitions and the engines RBeaver knows about.
+//! * [`config`] — persisted connections and settings (TOML in the platform config dir).
+//! * [`driver`] — the [`Driver`](driver::Driver) trait every database engine implements.
+//! * [`result`] — values, columns and result sets returned by drivers.
+//! * [`sql`] — SQL tokenizer (for highlighting) and statement splitting (Ctrl+Enter / Alt+X).
+
+pub mod complete;
+pub mod config;
+pub mod connection;
+pub mod dbeaver;
+pub mod driver;
+pub mod edit;
+pub mod export;
+pub mod format;
+pub mod history;
+pub mod result;
+pub mod sql;
+
+pub use connection::{ConnectionConfig, Engine};
+pub use driver::{ColumnInfo, Driver, DriverError, ForeignKey, IndexInfo, ObjectKind, ObjectNode, RoutineInfo, RoutineParam, TableInfo};
+pub use result::{Column, QueryResult, Value};

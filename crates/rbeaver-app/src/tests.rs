@@ -1,0 +1,460 @@
+//! End-to-end tests: the real app (dock, worker threads, SQLite driver) driven headlessly
+//! through `egui_kittest`, rendered with wgpu. Screenshots go to `$RBEAVER_SHOTS`
+//! (default `target/test-shots`) so a human or an agent can look at what was drawn.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use egui::{Key, Modifiers};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use rbeaver_core::Value;
+use rbeaver_ui::Theme;
+
+use crate::app::RBeaverApp;
+use crate::dialogs::{AboutTab, Dialog};
+use crate::state::{Action, AppState, ResultView, Tab, TableView};
+
+type App<'a> = Harness<'a, RBeaverApp>;
+
+static N: AtomicUsize = AtomicUsize::new(0);
+
+fn temp_dir() -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("rbeaver-e2e-{}-{}", std::process::id(), N.fetch_add(1, Ordering::SeqCst)));
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn app_in(dir: &std::path::Path, splash: bool) -> App<'static> {
+    let mut state = AppState::rooted(dir);
+    state.show_splash = splash;
+    let mut h = Harness::builder()
+        .with_size([1440.0, 900.0])
+        .with_step_dt(1.0 / 30.0)
+        .wgpu()
+        .build_eframe(|cc| RBeaverApp::with_state(cc, state, false));
+    h.step();
+    h
+}
+
+fn app() -> App<'static> {
+    app_in(&temp_dir(), false)
+}
+
+fn st<'a>(h: &'a mut App<'_>) -> &'a mut AppState {
+    h.state_mut().state_mut()
+}
+
+/// Step frames until `done` holds (worker threads answer asynchronously).
+fn wait(h: &mut App<'_>, what: &str, mut done: impl FnMut(&mut AppState) -> bool) {
+    let start = Instant::now();
+    loop {
+        h.step();
+        if done(st(h)) {
+            h.step();
+            return;
+        }
+        assert!(start.elapsed() < Duration::from_secs(20), "timed out waiting for {what}");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+fn shot(h: &mut App<'_>, name: &str) {
+    h.step();
+    let dir = std::env::var_os("RBEAVER_SHOTS").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("../../target/test-shots"));
+    std::fs::create_dir_all(&dir).unwrap();
+    match h.render() {
+        Ok(img) => img.save(dir.join(format!("{name}.png"))).unwrap(),
+        Err(e) => eprintln!("no screenshot for {name}: {e}"),
+    }
+}
+
+/// Open the demo database and run its whole sample script (Alt+X).
+fn open_demo(h: &mut App<'_>) -> (u64, String) {
+    let ctx = h.ctx.clone();
+    st(h).open_demo(&ctx, false);
+    h.run_steps(2);
+    let id = *st(h).editors.keys().next().expect("demo script tab");
+    st(h).execute(id, crate::state::ExecMode::Script, &ctx);
+    wait(h, "demo results", |s| s.editors.get(&id).is_some_and(|d| !d.running && d.results.len() == 2));
+    let conn = st(h).editors[&id].conn.clone().unwrap();
+    (id, conn)
+}
+
+/// Open a new script with `sql`, run it and wait.
+fn run(h: &mut App<'_>, conn: &str, sql: &str) -> u64 {
+    let before: Vec<u64> = st(h).editors.keys().copied().collect();
+    st(h).actions.push(Action::OpenEditor { conn: Some(conn.into()), title: "t.sql".into(), sql: sql.into(), run: true });
+    h.step();
+    let id = *st(h).editors.keys().find(|k| !before.contains(k)).unwrap();
+    wait(h, sql, |s| s.editors.get(&id).is_some_and(|d| !d.running && (!d.results.is_empty() || d.error.is_some())));
+    id
+}
+
+fn rerun_done(h: &mut App<'_>, id: u64) {
+    wait(h, "re-run", |s| s.editors.get(&id).is_some_and(|d| !d.running && !d.results.is_empty()) && s.pending_rerun.is_empty());
+}
+
+#[test]
+fn demo_workspace_runs_queries_in_every_theme() {
+    let mut h = app();
+    let (id, conn) = open_demo(&mut h);
+    let s = st(&mut h);
+    assert!(s.is_connected(&conn));
+    let doc = &s.editors[&id];
+    assert_eq!(doc.results.len(), 2);
+    assert!(!doc.results[0].rows.is_empty() && !doc.results[1].rows.is_empty());
+    assert!(doc.error.is_none());
+    // the second statement is a plain single-table SELECT → editable, keyed by id
+    assert_eq!(doc.meta[1].source.as_ref().unwrap().pk, ["id"]);
+    assert!(doc.meta[0].source.is_none());
+    assert_eq!(s.history.entries.len(), 2);
+    doc_select_row(s, id, 2);
+    shot(&mut h, "01-workspace-light");
+    st(&mut h).set_theme(Theme::Dark);
+    h.run_steps(3);
+    shot(&mut h, "02-workspace-dark");
+}
+
+fn doc_select_row(s: &mut AppState, id: u64, row: usize) {
+    s.editors.get_mut(&id).unwrap().grid.selected = Some((row, 2));
+}
+
+#[test]
+fn splash_shows_then_gets_out_of_the_way() {
+    let mut h = app_in(&temp_dir(), true);
+    h.run_steps(6);
+    assert!(st(&mut h).show_splash);
+    shot(&mut h, "04-splash");
+    h.run_steps(60); // 2 s at 30 fps
+    assert!(!st(&mut h).show_splash, "splash must finish on its own");
+    shot(&mut h, "05-welcome");
+}
+
+#[test]
+fn about_dialog_opens_from_the_help_menu() {
+    let mut h = app();
+    h.get_by_label("Help").click();
+    h.run_steps(3);
+    h.get_by_label("About RBeaver").click();
+    h.run_steps(3);
+    assert!(matches!(st(&mut h).dialog, Some(Dialog::About(AboutTab::About))));
+    shot(&mut h, "06-about");
+    st(&mut h).dialog = Some(Dialog::About(AboutTab::Credits));
+    shot(&mut h, "07-about-credits");
+    h.get_by_label("System").click();
+    h.run_steps(3);
+    assert!(matches!(st(&mut h).dialog, Some(Dialog::About(AboutTab::System))));
+    shot(&mut h, "08-about-system");
+    let info = crate::dialogs::system_info(st(&mut h));
+    assert!(info.iter().any(|(k, v)| *k == "Drivers" && v.contains("PostgreSQL") && v.contains("SQLite") && v.contains("MySQL")));
+    st(&mut h).dialog = Some(Dialog::Shortcuts);
+    h.run_steps(3);
+    shot(&mut h, "23-shortcuts-dialog");
+}
+
+#[test]
+fn grid_edits_are_saved_and_reloaded() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    st(&mut h).settings.fetch_size = 100_000; // see every row, including the one inserted below
+    let id = run(&mut h, &conn, "SELECT * FROM order_items ORDER BY id");
+    let s = st(&mut h);
+    let doc = s.editors.get_mut(&id).unwrap();
+    let r = &doc.results[0];
+    let col = |name: &str| r.columns.iter().position(|c| c.name == name).unwrap();
+    let (qty, price) = (col("qty"), col("price"));
+    let before = r.rows.len();
+    let deleted_id = r.rows[3][0].clone();
+    let meta = &mut doc.meta[0];
+    assert_eq!(meta.source.as_ref().unwrap().table, "order_items");
+    meta.changes.set(r, 0, qty, Value::Int(4242));
+    meta.changes.toggle_delete(r, 3);
+    let new = meta.changes.add_row(r);
+    let (order_id, product_id) = (r.rows[0][col("order_id")].clone(), r.rows[0][col("product_id")].clone());
+    for (name, v) in [("order_id", order_id), ("product_id", product_id), ("qty", Value::Int(7)), ("price", Value::Float(123.25))] {
+        meta.changes.set(r, new, col(name), v);
+    }
+    meta.show_script = true;
+    assert_eq!(meta.changes.len(), 3);
+    doc.grid.selected = Some((0, qty + 1));
+    let script = s.change_script(id, 0).unwrap();
+    assert_eq!(script.len(), 3);
+    assert!(script[0].starts_with("DELETE FROM \"order_items\" WHERE \"id\" = "));
+    shot(&mut h, "09-grid-pending-changes");
+
+    st(&mut h).apply_changes(id, 0);
+    wait(&mut h, "save", |s| s.toast.as_ref().is_some_and(|t| t.0.starts_with("Saved")) || s.editors[&id].error.is_some());
+    assert_eq!(st(&mut h).editors[&id].error, None);
+    rerun_done(&mut h, id);
+    let doc = &st(&mut h).editors[&id];
+    let r = &doc.results[0];
+    assert_eq!(r.rows.len(), before, "one deleted, one inserted");
+    assert_eq!(r.rows[0][qty], Value::Int(4242));
+    assert!(r.rows.iter().all(|row| row[0] != deleted_id));
+    assert!(r.rows.iter().any(|row| row[price] == Value::Float(123.25) && row[qty] == Value::Int(7)));
+    assert!(doc.meta[0].changes.is_empty());
+    shot(&mut h, "10-grid-after-save");
+
+    // a change the database rejects (FK violation) saves nothing and says why
+    let id = run(&mut h, &conn, "SELECT * FROM customers ORDER BY id");
+    let s = st(&mut h);
+    let doc = s.editors.get_mut(&id).unwrap();
+    let rows = doc.results[0].rows.len();
+    doc.meta[0].changes.set(&doc.results[0], 0, 2, Value::Text("should not stick".into()));
+    doc.meta[0].changes.toggle_delete(&doc.results[0], 3);
+    s.apply_changes(id, 0);
+    wait(&mut h, "rejected save", |s| s.editors[&id].error.is_some());
+    assert!(st(&mut h).editors[&id].error.as_ref().unwrap().contains("FOREIGN KEY"));
+    let check = run(&mut h, &conn, "SELECT * FROM customers ORDER BY id");
+    let r = &st(&mut h).editors[&check].results[0];
+    assert_eq!(r.rows.len(), rows);
+    assert_ne!(r.rows[0][2], Value::Text("should not stick".into()), "the whole save was rolled back");
+}
+
+#[test]
+fn filter_bar_reruns_with_where() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    let id = run(&mut h, &conn, "SELECT * FROM customers;\n");
+    let all = st(&mut h).editors[&id].results[0].rows.len();
+    st(&mut h).editors.get_mut(&id).unwrap().meta[0].filter = "country = 'DE'".into();
+    let ctx = h.ctx.clone();
+    st(&mut h).apply_filter(id, 0, &ctx);
+    rerun_done(&mut h, id);
+    let doc = &st(&mut h).editors[&id];
+    let r = &doc.results[0];
+    let country = r.columns.iter().position(|c| c.name == "country").unwrap();
+    assert!(!r.rows.is_empty() && r.rows.len() < all);
+    assert!(r.rows.iter().all(|row| row[country] == Value::Text("DE".into())));
+    assert_eq!(doc.meta[0].filter, "country = 'DE'");
+    assert_eq!(doc.sql, "SELECT * FROM \"customers\" WHERE country = 'DE';\n", "editor text follows the filter");
+    shot(&mut h, "11-filter-bar");
+    // a broken filter reports the error instead of losing the tab
+    st(&mut h).editors.get_mut(&id).unwrap().meta[0].filter = "nope = ".into();
+    st(&mut h).apply_filter(id, 0, &ctx);
+    wait(&mut h, "filter error", |s| !s.editors[&id].running);
+    assert!(st(&mut h).editors[&id].error.is_some());
+}
+
+#[test]
+fn manual_transactions_commit_and_roll_back() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    let count = |h: &mut App<'_>| {
+        let id = run(h, &conn, "SELECT count(*) FROM order_items");
+        st(h).editors[&id].results[0].rows[0][0].clone()
+    };
+    let total = count(&mut h);
+    st(&mut h).set_manual(&conn, true);
+    wait(&mut h, "manual mode", |s| s.tx.get(&conn).is_some_and(|t| t.manual));
+    run(&mut h, &conn, "DELETE FROM order_items");
+    wait(&mut h, "pending", |s| s.tx[&conn].pending == 1);
+    assert_eq!(count(&mut h), Value::Int(0), "the session sees its own uncommitted delete");
+    shot(&mut h, "12-manual-transaction");
+    st(&mut h).rollback(&conn);
+    wait(&mut h, "rollback", |s| s.tx[&conn].pending == 0);
+    assert_eq!(count(&mut h), total, "rollback restored the rows");
+
+    run(&mut h, &conn, "DELETE FROM order_items WHERE id = 1");
+    st(&mut h).commit(&conn);
+    wait(&mut h, "commit", |s| s.tx[&conn].pending == 0 && s.toast.as_ref().is_some_and(|t| t.0.contains("committed")));
+    st(&mut h).set_manual(&conn, false);
+    wait(&mut h, "auto mode", |s| !s.tx[&conn].manual);
+    let Value::Int(n) = total else { panic!("count is an integer") };
+    assert_eq!(count(&mut h), Value::Int(n - 1));
+}
+
+#[test]
+fn table_editor_and_er_diagram_load() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    st(&mut h).actions.push(Action::OpenTable { conn: conn.clone(), schema: None, table: "orders".into() });
+    wait(&mut h, "table info", |s| s.tables.values().any(|t| t.info.is_some()));
+    let (tid, info) = {
+        let s = st(&mut h);
+        let (id, t) = s.tables.iter().next().unwrap();
+        (*id, t.info.clone().unwrap().unwrap())
+    };
+    assert!(h.state().has_tab(Tab::Table(tid)));
+    assert_eq!(info.columns.len(), 8);
+    assert!(info.columns[0].pk);
+    assert_eq!(info.foreign_keys[0].ref_table, "customers");
+    assert!(info.indexes.iter().any(|i| i.name == "orders_customer_idx"));
+    assert!(info.ddl.contains("CREATE TABLE orders"));
+    shot(&mut h, "13-table-columns");
+    for (view, name) in [(TableView::Keys, "14-table-keys"), (TableView::Indexes, "15-table-indexes"), (TableView::Ddl, "16-table-ddl")] {
+        st(&mut h).tables.get_mut(&tid).unwrap().view = view;
+        shot(&mut h, name);
+    }
+    // opening the same table again focuses the existing tab
+    st(&mut h).actions.push(Action::OpenTable { conn: conn.clone(), schema: None, table: "orders".into() });
+    h.run_steps(2);
+    assert_eq!(st(&mut h).tables.len(), 1);
+
+    st(&mut h).actions.push(Action::OpenEr { conn: conn.clone(), schema: None });
+    wait(&mut h, "foreign keys", |s| s.diagrams.values().any(|d| d.fks.is_some()));
+    h.run_steps(2);
+    let s = st(&mut h);
+    let d = s.diagrams.values_mut().next().unwrap();
+    assert_eq!(d.fks.as_ref().unwrap().as_ref().unwrap().len(), 5);
+    assert_eq!(d.pos.len(), 5, "every table is placed");
+    d.selected = Some("orders".into());
+    shot(&mut h, "17-er-diagram");
+}
+
+#[test]
+fn autocomplete_and_format() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    st(&mut h).actions.push(Action::OpenEditor {
+        conn: Some(conn.clone()),
+        title: "ac.sql".into(),
+        sql: "SELECT * FROM cu".into(),
+        run: false,
+    });
+    h.run_steps(3);
+    let id = *st(&mut h).editors.iter().find(|(_, d)| d.title == "ac.sql").unwrap().0;
+    assert_eq!(st(&mut h).active_editor, Some(id));
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Space);
+    h.run_steps(2);
+    let labels: Vec<String> =
+        st(&mut h).editors[&id].completion.as_ref().expect("popup opens").items.iter().map(|i| i.label.clone()).collect();
+    assert_eq!(labels, ["customers", "v_top_customers"]);
+    shot(&mut h, "18-autocomplete");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let doc = &st(&mut h).editors[&id];
+    assert_eq!(doc.sql, "SELECT * FROM customers");
+    assert!(doc.completion.is_none());
+    assert_eq!(doc.cursor(), doc.sql.len());
+
+    st(&mut h).editors.get_mut(&id).unwrap().sql = "select id,email from customers where country='DE' and id>3 order by id".into();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::F);
+    h.run_steps(2);
+    assert_eq!(st(&mut h).editors[&id].sql, "SELECT id,\n       email\nFROM customers\nWHERE country = 'DE'\n  AND id > 3\nORDER BY id\n");
+    // Ctrl+Enter runs it
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    wait(&mut h, "ctrl+enter", |s| s.editors[&id].results.len() == 1 && !s.editors[&id].running);
+    assert!(st(&mut h).editors[&id].error.is_none());
+    shot(&mut h, "19-formatted-query");
+}
+
+#[test]
+fn errors_history_and_persistence() {
+    let dir = temp_dir();
+    let mut h = app_in(&dir, false);
+    let (_, conn) = open_demo(&mut h);
+    let id = run(&mut h, &conn, "SELECT * FROM no_such_table");
+    let s = st(&mut h);
+    let doc = &s.editors[&id];
+    assert!(doc.error.as_ref().unwrap().contains("no such table"));
+    assert_eq!(doc.view, ResultView::Log);
+    assert!(!doc.log.last().unwrap().ok);
+    assert_eq!(s.history.entries.len(), 3);
+    assert!(!s.history.entries.last().unwrap().ok);
+    s.editors.get_mut(&id).unwrap().view = ResultView::History;
+    shot(&mut h, "20-history");
+    drop(h);
+    // a fresh start sees the saved connection and history
+    let again = AppState::rooted(&dir);
+    assert_eq!(again.connections.len(), 1);
+    assert_eq!(again.history.entries.len(), 3);
+}
+
+#[test]
+fn dbeaver_import_and_connection_passwords() {
+    let dir = temp_dir();
+    let file = dir.join("data-sources.json");
+    std::fs::write(
+        &file,
+        r#"{"connections": {
+            "pg-1": {"provider": "postgresql", "driver": "postgres-jdbc", "name": "prod", "configuration": {"host": "db", "port": "5432", "database": "shop"}},
+            "sq-1": {"provider": "generic", "driver": "sqlite_jdbc", "name": "local", "configuration": {"database": "/tmp/x.db"}},
+            "or-1": {"provider": "oracle", "driver": "oracle_thin", "name": "ora", "configuration": {}}}}"#,
+    )
+    .unwrap();
+    let mut h = app_in(&dir, false);
+    let s = st(&mut h);
+    s.import_dbeaver(Some(file.clone()));
+    assert_eq!(s.connections.len(), 2);
+    assert!(s.toast.as_ref().unwrap().0.contains("Imported 2 connections"));
+    s.import_dbeaver(Some(file));
+    assert_eq!(s.connections.len(), 2, "importing twice adds nothing");
+
+    // passwords go to the secret store, never to connections.toml
+    let mut cfg = s.connections.iter().find(|c| c.name == "prod").unwrap().clone();
+    cfg.password = "s3cret".into();
+    let id = cfg.id.clone();
+    s.add_connection(cfg);
+    assert_eq!(s.secrets.get(&id).as_deref(), Some("s3cret"));
+    let toml = std::fs::read_to_string(s.paths.as_ref().unwrap().connections_file()).unwrap();
+    assert!(!toml.contains("s3cret") && !toml.contains("password"));
+    s.delete_connection(&id);
+    assert_eq!(s.secrets.get(&id), None);
+    s.dialog = Some(Dialog::new_connection());
+    h.run_steps(3);
+    shot(&mut h, "21-connection-dialog");
+    // step 1: settings view
+    h.get_by_label("Next  ›").click();
+    h.run_steps(3);
+    shot(&mut h, "22-connection-settings");
+}
+
+#[test]
+fn routine_editor_loads_edits_and_saves_trigger() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    let create_sql =
+        "CREATE TRIGGER tr_order_note AFTER INSERT ON orders BEGIN UPDATE orders SET note = 'new' WHERE id = NEW.id AND note IS NULL; END";
+    let setup_id = st(&mut h).new_editor(Some(conn.clone()), "setup.sql".into(), String::new());
+    let ctx = h.ctx.clone();
+    st(&mut h).run_statements(setup_id, vec![create_sql.into()], &ctx);
+    wait(&mut h, "create trigger", |s| s.editors.get(&setup_id).is_some_and(|d| !d.running));
+    assert_eq!(st(&mut h).editors[&setup_id].error, None);
+
+    st(&mut h).actions.push(Action::OpenRoutine { conn: conn.clone(), schema: None, name: "tr_order_note".into() });
+    wait(&mut h, "routine info", |s| s.routines.values().any(|r| r.info.is_some()));
+    let rid = *st(&mut h).routines.keys().next().unwrap();
+    assert!(h.state().has_tab(Tab::Routine(rid)));
+    let r = st(&mut h).routines.get_mut(&rid).unwrap();
+    assert!(r.sql.contains("tr_order_note"), "unexpected routine sql: {:?} info: {:?}", r.sql, r.info);
+    assert!(!r.is_dirty());
+    // edit the trigger body and verify dirty flag + save
+    r.sql = r.sql.replace("'new'", "'created'");
+    assert!(r.is_dirty());
+    h.run_steps(3);
+    shot(&mut h, "24-routine-editor");
+
+    st(&mut h).save_routine(rid);
+    wait(&mut h, "routine saved", |s| s.routines.get(&rid).is_some_and(|r| !r.saving && !r.is_dirty()));
+    let r = &st(&mut h).routines[&rid];
+    assert_eq!(r.error, None);
+    assert!(r.original_sql.contains("'created'"));
+
+    // verify invalid SQL rolls back atomically and leaves the saved trigger intact
+    st(&mut h).routines.get_mut(&rid).unwrap().sql = "CREATE TRIGGER tr_order_note SYNTAX ERROR".into();
+    st(&mut h).save_routine(rid);
+    wait(&mut h, "routine save error", |s| s.routines.get(&rid).is_some_and(|r| !r.saving && r.error.is_some()));
+    assert!(st(&mut h).routines[&rid].error.is_some());
+    let check = run(&mut h, &conn, "SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = 'tr_order_note'");
+    let sql_text = st(&mut h).editors[&check].results[0].rows[0][0].to_string();
+    assert!(sql_text.contains("'created'"), "failed save must roll back atomically: {sql_text}");
+}
+
+#[test]
+fn crashed_worker_releases_waiting_editors() {
+    let dir = std::env::temp_dir().join(format!("rbeaver-crash-{}", std::process::id()));
+    let mut s = AppState::rooted(&dir);
+    let ed = s.new_editor(Some("c1".into()), "q".into(), "select 1".into());
+    s.editors.get_mut(&ed).unwrap().running = true;
+    s.events_tx.send(crate::worker::Event::Crashed { conn: "c1".into(), error: "boom".into() }).unwrap();
+    s.drain_events();
+    let doc = &s.editors[&ed];
+    assert!(!doc.running);
+    assert!(doc.error.as_deref().unwrap().contains("boom"));
+    assert!(matches!(s.conn_state.get("c1"), Some(crate::state::ConnState::Failed(e)) if e == "boom"));
+    std::fs::remove_dir_all(dir).ok();
+}

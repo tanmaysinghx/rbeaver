@@ -1,0 +1,30 @@
+[package]
+name = "rbeaver-app"
+description = "RBeaver — native database client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "rbeaver"
+path = "src/main.rs"
+
+[dependencies]
+rbeaver-core.workspace = true
+rbeaver-drivers.workspace = true
+rbeaver-ui.workspace = true
+eframe.workspace = true
+egui.workspace = true
+egui_dock.workspace = true
+egui_extras.workspace = true
+serde.workspace = true
+log.workspace = true
+env_logger.workspace = true
+rfd = "0.18"
+rust_xlsxwriter = "0.102"
+keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
+
+[dev-dependencies]
+egui_kittest = { version = "0.36", features = ["wgpu", "eframe", "snapshot"] }
+image = { version = "0.25", default-features = false, features = ["png"] }

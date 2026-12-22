@@ -1,0 +1,14 @@
+[package]
+name = "rbeaver-ui"
+description = "RBeaver UI: theme tokens, fonts and widgets for egui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+build = "build.rs"
+
+[dependencies]
+rbeaver-core.workspace = true
+egui.workspace = true
+egui_extras.workspace = true
+serde.workspace = true

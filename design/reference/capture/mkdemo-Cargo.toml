@@ -1,0 +1,7 @@
+[package]
+name = "mkdemo"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+rbeaver-drivers = { path = "/home/tanmaysinghx/Developer/Code/software/rowcraft/crates/rbeaver-drivers" }
+[workspace]
