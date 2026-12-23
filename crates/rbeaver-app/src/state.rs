@@ -284,7 +284,14 @@ pub struct AppState {
 impl AppState {
     /// The user's real config and the OS keychain.
     pub fn load() -> Self {
-        Self::with_paths(Paths::platform().ok(), Box::new(Keychain))
+        let mut s = Self::with_paths(Paths::platform().ok(), Box::new(Keychain));
+        // connections saved by Rowcraft may still point into its (moved) data folder
+        if let (Some(old), Some(p)) = (Paths::legacy_data_dir(), s.paths.clone())
+            && config::rebase_moved_paths(&mut s.connections, &old, &p.data_dir)
+        {
+            s.save_connections();
+        }
+        s
     }
 
     /// Everything under `dir`, passwords in memory, no splash (tests, portable mode).

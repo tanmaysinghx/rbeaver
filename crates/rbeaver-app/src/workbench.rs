@@ -150,7 +150,13 @@ pub fn show(ui: &mut egui::Ui, s: &mut AppState, wb: &mut Workbench) {
 
     if (!left_views.is_empty() || files) && show_stack(Stack::Left) | show_stack(Stack::Files) {
         let panel = egui::Panel::left("wb-left").resizable(true).frame(gap);
-        let panel = if wb.maximized.is_some() { panel.exact_size(ui.available_width()) } else { panel.default_size(480.0) };
+        // DBeaver's proportions (480 / 1920); never wider than a third of the window
+        let w = ui.available_width();
+        let panel = if wb.maximized.is_some() {
+            panel.exact_size(w)
+        } else {
+            panel.default_size((w * 0.25).clamp(220.0, 480.0)).size_range(180.0..=(w * 0.45).max(200.0))
+        };
         panel.show(ui, |ui| {
             if files && show_stack(Stack::Files) {
                 let fp = egui::Panel::bottom("wb-files")
@@ -159,7 +165,8 @@ pub fn show(ui: &mut egui::Ui, s: &mut AppState, wb: &mut Workbench) {
                 let fp = if wb.maximized == Some(Stack::Files) || left_views.is_empty() {
                     fp.exact_size(ui.available_height())
                 } else {
-                    fp.default_size(292.0)
+                    fp.default_size((ui.available_height() * 0.3).clamp(120.0, 292.0))
+                        .size_range(60.0..=(ui.available_height() * 0.8).max(80.0))
                 };
                 fp.show(ui, |ui| {
                     stack(ui, s, wb, t, Stack::Files, &[Tab::Files], Tab::Files);
@@ -175,7 +182,13 @@ pub fn show(ui: &mut egui::Ui, s: &mut AppState, wb: &mut Workbench) {
     }
     if right && show_stack(Stack::Right) {
         let panel = egui::Panel::right("wb-right").resizable(true).frame(gap);
-        let panel = if wb.maximized.is_some() { panel.exact_size(ui.available_width()) } else { panel.default_size(430.0) };
+        // DBeaver's proportions (430 / 1920)
+        let w = ui.available_width();
+        let panel = if wb.maximized.is_some() {
+            panel.exact_size(w)
+        } else {
+            panel.default_size((w * 0.22).clamp(240.0, 430.0)).size_range(220.0..=(w * 0.45).max(240.0))
+        };
         panel.show(ui, |ui| stack(ui, s, wb, t, Stack::Right, &[Tab::AiChat], Tab::AiChat));
     }
     if show_stack(Stack::Editors) {
@@ -191,6 +204,9 @@ pub fn show(ui: &mut egui::Ui, s: &mut AppState, wb: &mut Workbench) {
 
 fn stack(ui: &mut egui::Ui, s: &mut AppState, wb: &mut Workbench, t: &Tokens, which: Stack, tabs: &[Tab], active: Tab) {
     let outer = ui.available_rect_before_wrap();
+    // Claim the whole area. egui sizes a side panel from what its content allocates; painting without allocating
+    // made the panel remember itself ~1 px smaller every frame, so it crept narrower with each repaint.
+    ui.expand_to_include_rect(outer);
     ui.painter().rect_filled(outer, 0.0, t.panel);
     ui.painter().rect_stroke(outer, 0.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
     let focused = wb.focused == which;
@@ -355,6 +371,7 @@ fn header(
 /// DBeaver's empty editor area: key-assist hints in the centre.
 fn empty_editor_area(ui: &mut egui::Ui, t: &Tokens) {
     let r = ui.available_rect_before_wrap();
+    ui.expand_to_include_rect(r);
     let p = ui.painter();
     p.rect_filled(r, 0.0, t.app_bg);
     p.rect_stroke(r, 0.0, Stroke::new(1.0, t.border), egui::StrokeKind::Inside);

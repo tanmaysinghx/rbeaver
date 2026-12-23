@@ -31,7 +31,80 @@ DBeaver Community 26.3. The old claude.ai design canvas (Rowcraft look) is retir
 - [ ] Finish the remaining screens from the original brief (brief was cut off after
       "engine icons (Postgres, MySQL, SQLite," — get the rest from the owner)
 
-## Phase D — DBeaver-exact UI (current)
+## Roadmap — make RBeaver the best client (current: R1)
+Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked here and a dated Log line.
+
+### R1 — Usable against real databases (current)
+- [~] TLS for PostgreSQL and MySQL/MariaDB: SSL modes (default / disable / allow / prefer / require / verify-ca /
+      verify-full, libpq semantics), CA file or OS trust store, client certificate + key, TLS state shown in the server
+      version, DBeaver's SSL page in the connection dialog, readable certificate errors. **MySQL verified live** (MySQL 8.0.46
+      on freedb.tech: prefer → TLSv1.3, disable → plain, verify-full → refused, round trip OK). **PostgreSQL TLS not
+      yet run against a live server.**
+- [ ] Post-quantum TLS key exchange (rustls deprecated the ring provider for lacking it; needs aws-lc-rs → C toolchain,
+      or ring gaining ML-KEM)
+- [ ] SSH tunnel (password / private key, host-key check), DBeaver's SSH tab
+- [~] Live-server tests in CI: PostgreSQL (TLS on), MySQL 8.4, MariaDB 11.4 (`live` job in ci.yml; written, not run:
+      the repo has no remote yet)
+- [ ] Import SSL settings from DBeaver's data-sources.json (handler property names need a real DBeaver export to check)
+- [ ] Live-server tests runnable locally (scratch-dir servers, no system service)
+
+### R2 — Faster and lighter than DBeaver
+- [ ] Streaming grid: fetch in pages, scroll 10M+ rows smoothly, "fetch all" in the background
+- [ ] Performance budget met and published: cold start < 300 ms, idle RAM < 100 MB (measured: 193 MB)
+- [ ] Benchmarks in CI (start time, memory, rows/s rendered) with numbers in the README
+
+### R3 — Things DBeaver can't do
+- [ ] DuckDB driver
+- [ ] Query CSV / Parquet / JSON files and folders directly with SQL (via DuckDB)
+- [ ] Cross-database queries (join Postgres + MySQL + files in one query)
+- [ ] Visual query-plan view (EXPLAIN as a tree with costs, slow-node highlights, index hints)
+
+### R4 — Safety
+- [ ] Connection types Dev / Test / Prod with coloured toolbar; Prod read-only by default
+- [ ] Dangerous-query guard: UPDATE/DELETE without WHERE, DROP, TRUNCATE → confirm with affected-row estimate
+- [ ] Automatic row limit for unbounded SELECTs on Prod
+- [ ] Column masking (email, password, card numbers) in grid and exports
+
+### R5 — Modern workflow
+- [ ] Working AI assistant in the AI Chat panel (schema-aware; write / explain / fix queries; key in the OS keychain)
+- [ ] Command palette `Ctrl+3` (actions, tables, scripts)
+- [ ] Git for the Scripts folder (commit, diff, history)
+- [ ] Schema compare → generated ALTER migration
+- [ ] Data compare between two tables
+- [ ] Editable ER diagram → DDL
+- [ ] Test-data generator that respects foreign keys
+
+### R6 — More engines and platform
+- [ ] SQL Server driver
+- [ ] ClickHouse driver
+- [ ] Oracle driver
+- [ ] Installers (AppImage / .deb, .dmg, .msi) + update check
+- [ ] Plugin system (WebAssembly drivers / tools)
+- [ ] `rbeaver` CLI companion (query / export with saved connections)
+- [ ] Shared team connection profiles (no secrets) via a file in git
+
+## UI bug pass (paused 2026-12-23 — resume here)
+QA run of the real app at 1280×900 on Xvfb (`--portable` scratch profile). Fixed so far:
+- [x] Side panels crept ~1 px narrower every repaint (stack painted without allocating) → AI Chat got crushed;
+      now stable, test `side_panels_keep_their_width`
+- [x] Side panels default to DBeaver's proportions (25% / 22% of the window) instead of fixed 480 / 430 px
+- [x] Shift+Ctrl+N / Shift+Ctrl+S / Shift+Ctrl+O were swallowed by Ctrl+N / Ctrl+S / Ctrl+O (egui ignores an extra
+      Shift); shortcuts now match modifiers exactly, test `shift_shortcuts_are_not_swallowed_by_their_plain_versions`
+- [x] Menus were ~600 px wide; now DBeaver's measured widths
+- [x] Submenu rows misaligned, opened on top of their parent menu and clipped their items; now same row widget,
+      anchored at the menu's right edge
+Still to fix (in order):
+- [ ] Results grid crushed by the Value panel at normal window sizes → Value panel ~28% of the results width, hidden
+      automatically below ~560 px, grid keeps a minimum width
+- [ ] Filter row overlaps itself (query text over icons, filter box gets negative width) → responsive layout
+- [ ] Vertical "Grid" / "Text" / "Record" / "Panels" labels overdrawn by their icons
+- [ ] Results toolbar overflows past the right edge → hide groups that don't fit
+- [ ] Editor tabs overflow under the stack's minimise / maximise buttons → elide titles, DBeaver's » list
+- [ ] Double-clicking a table also expands its tree node (DBeaver only opens it)
+- [ ] AI Chat contents overlap when the panel is narrow
+- [ ] Re-run the QA pass on Xvfb after the fixes (remember `xdotool windowfocus` before sending keys: no WM)
+
+## Phase D — DBeaver-exact UI (in progress, interleaved with R1)
 - [x] Rename Rowcraft → RBeaver (crates, binary, app id, docs) with migration of the old config/data dirs and
       keychain entries
 - [x] Theme tokens taken from DBeaver's own theme sources: Light (default) + Dark; Pro/Studio/Classic dropped
@@ -181,4 +254,21 @@ DBeaver Community 26.3. The old claude.ai design canvas (Rowcraft look) is retir
   columns / derived names), results panel in DBeaver's structure, grid metrics and number grouping, filter ANDed with the
   query's WHERE (script no longer rewritten), status line. FigCraft Workspace page redrawn at the same coordinates. New test
   `matches_the_dbeaver_reference_scenario` renders the reference scenario at 1920×1080 for side-by-side checks. 77 tests pass.
+- 2026-12-23 — Roadmap R1–R6 added (top of this file). Captured DBeaver's SSL tab, SSL mode list, "+ SSH, SSL, Proxy" menu,
+  SSH tab and SSH auth methods (refs 14–18; isolation verified, 0 files changed). TLS: `SslConfig` on connections (older
+  files load as the driver default, prefer), rustls/ring client config with three certificate-check levels (encrypt-only,
+  chain = verify-ca, full = verify-full), CA file or OS trust store, client certificates; PostgreSQL connects per mode
+  (allow retries with TLS, cancel requests go over TLS) and MySQL/MariaDB via SslOpts (prefer falls back to plain only on
+  TlsNotSupported); both report "· TLSv1.3" / "· not encrypted". SSL page in the connection dialog. Live TLS tests +
+  CI `live` job written. 82 tests pass; the live ones have not run yet (no server on this machine, no CI remote).
+- 2026-12-23 — First live-server run: owner's MySQL 8.0.46 (freedb.tech) passed `live_server_tls_modes` (require and the
+  default negotiate TLSv1.3, disable stays plain, verify-full rejects the untrusted certificate) and `live_server_roundtrip`
+  (create / insert / fetch limit / errors / foreign keys / schema / cleanup). Certificate failures now read e.g. "SSL: the
+  server's certificate isn't signed by a CA you trust. Add the server's CA certificate … or use require". Credentials were
+  passed only as environment variables, never written to the repo.
+- 2026-12-23 — Bug fix: the Rowcraft → RBeaver migration moved the data folder but SQLite connections saved inside it
+  (the demo database) kept the old path and broke. `config::rebase_moved_paths` now re-points them on load and saves.
+  Added the owner's MySQL connection (freedb.tech) with the password in the OS keychain.
+- 2026-12-23 — UI QA pass (paused): ran the real app on Xvfb at 1280×900, found 13 issues, fixed 5 (panel creep, panel
+  proportions, shift-shortcut collisions, menu widths, submenus); the rest are listed under "UI bug pass". 86 tests pass.
 

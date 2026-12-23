@@ -103,7 +103,17 @@ impl RBeaverApp {
     fn shortcuts(&mut self, ctx: &egui::Context) {
         let cmd = Modifiers::COMMAND;
         let sc = |m: Modifiers, k: Key| KeyboardShortcut::new(m, k);
-        let pressed = |s: KeyboardShortcut| ctx.input_mut(|i| i.consume_shortcut(&s));
+        // exact modifier match: egui's consume_shortcut ignores an extra Shift, so Ctrl+N would also fire on
+        // Shift+Ctrl+N (New Database Connection), Ctrl+S on Shift+Ctrl+S (Save All), Ctrl+O on Shift+Ctrl+O …
+        let pressed = |s: KeyboardShortcut| {
+            ctx.input_mut(|i| {
+                let hit = i.events.iter().position(|e| {
+                    matches!(e, egui::Event::Key { key, pressed: true, modifiers, .. }
+                        if *key == s.logical_key && modifiers.matches_exact(s.modifiers))
+                });
+                hit.map(|p| i.events.remove(p)).is_some()
+            })
+        };
         let editor = self.state.active_editor;
         if let Some(id) = editor {
             if pressed(sc(cmd, Key::Enter)) {

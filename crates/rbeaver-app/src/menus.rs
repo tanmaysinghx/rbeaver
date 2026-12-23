@@ -12,18 +12,52 @@ use crate::{editor, navigator};
 
 const ROW_H: f32 = 27.0;
 
+/// Each menu's width in DBeaver 26.3 (measured from the reference shots); submenus use `SUB_W`.
+fn menu_width(title: &str) -> f32 {
+    match title {
+        "File" => 300.0,
+        "Edit" => 404.0,
+        "Navigate" => 342.0,
+        "Search" => 273.0,
+        "SQL Editor" => 424.0,
+        "Database" => 398.0,
+        "Window" => 260.0,
+        _ => 260.0,
+    }
+}
+const SUB_W: f32 = 280.0;
+
 /// One menu row: icon column, label, right-aligned shortcut, optional checkmark. Returns true when clicked.
 fn item(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, keys: &str, enabled: bool) -> bool {
-    row(ui, icon, None, label, keys, enabled, false)
+    let r = row(ui, icon, None, label, keys, enabled, false);
+    clicked(ui, r)
 }
 
 fn check(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, on: bool, enabled: bool) -> bool {
-    row(ui, icon, Some(on), label, "", enabled, false)
+    let r = row(ui, icon, Some(on), label, "", enabled, false);
+    clicked(ui, r)
 }
 
-fn row(ui: &mut egui::Ui, icon: Option<Icon>, checked: Option<bool>, label: &str, keys: &str, enabled: bool, submenu: bool) -> bool {
+fn clicked(ui: &mut egui::Ui, resp: egui::Response) -> bool {
+    let c = resp.clicked();
+    if c {
+        ui.close();
+    }
+    c
+}
+
+/// Draw one row at the menu's full width and return its response.
+fn row(
+    ui: &mut egui::Ui,
+    icon: Option<Icon>,
+    checked: Option<bool>,
+    label: &str,
+    keys: &str,
+    enabled: bool,
+    submenu: bool,
+) -> egui::Response {
     let t = theme::tokens(ui.ctx());
-    let w = ui.available_width().max(260.0);
+    let w = ui.available_width();
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, ROW_H), if enabled { Sense::click() } else { Sense::hover() });
     // expose the label to accessibility (screen readers, kittest)
     resp.widget_info(|| match checked {
@@ -42,6 +76,7 @@ fn row(ui: &mut egui::Ui, icon: Option<Icon>, checked: Option<bool>, label: &str
     } else {
         t.text
     };
+    // fixed columns: [check 16][icon 22][label …][shortcut / chevron]
     let mut x = rect.left() + 8.0;
     if let Some(on) = checked {
         let b = Rect::from_center_size(pos2(x + 6.0, rect.center().y), Vec2::splat(12.0));
@@ -66,29 +101,18 @@ fn row(ui: &mut egui::Ui, icon: Option<Icon>, checked: Option<bool>, label: &str
         let kc = if hovered { fg } else { t.text_muted };
         p.text(pos2(rect.right() - 10.0, rect.center().y), Align2::RIGHT_CENTER, keys, font, kc);
     }
-    let clicked = resp.clicked();
-    if clicked {
-        ui.close();
-    }
-    clicked
+    resp
 }
 
-/// A submenu row with DBeaver's right chevron.
+/// A submenu row: same columns as the other rows, DBeaver's chevron, and the submenu opening at the right edge.
 fn sub(ui: &mut egui::Ui, icon: Option<Icon>, label: &str, enabled: bool, add: impl FnOnce(&mut egui::Ui)) {
-    if !enabled {
-        row(ui, icon, None, label, "", false, true);
-        return;
-    }
-    let t = theme::tokens(ui.ctx());
-    // leave room for the icon column, like the other rows
-    let resp = ui.menu_button(format!("      {label}"), |ui| {
-        ui.set_min_width(240.0);
-        ui.spacing_mut().item_spacing.y = 0.0;
-        add(ui);
-    });
-    if let Some(ic) = icon {
-        let r = resp.response.rect;
-        icons::paint(ui.painter(), Rect::from_center_size(pos2(r.left() + 16.0, r.center().y), Vec2::splat(16.0)), ic, t.accent);
+    let resp = row(ui, icon, None, label, "", enabled, true);
+    if enabled {
+        egui::containers::menu::SubMenu::default().show(ui, &resp, |ui| {
+            ui.set_width(SUB_W);
+            ui.spacing_mut().item_spacing.y = 0.0;
+            add(ui);
+        });
     }
 }
 
@@ -101,7 +125,7 @@ fn sep(ui: &mut egui::Ui) {
 /// A top-level menu title with DBeaver's mnemonic underline under `mnemonic` (char index).
 fn top(ui: &mut egui::Ui, title: &str, mnemonic: usize, add: impl FnOnce(&mut egui::Ui)) {
     let resp = ui.menu_button(title, |ui| {
-        ui.set_min_width(280.0);
+        ui.set_width(menu_width(title));
         ui.spacing_mut().item_spacing.y = 0.0;
         add(ui);
     });
@@ -111,9 +135,8 @@ fn top(ui: &mut egui::Ui, title: &str, mnemonic: usize, add: impl FnOnce(&mut eg
     let pre: String = title.chars().take(mnemonic).collect();
     let ch: String = title.chars().skip(mnemonic).take(1).collect();
     let x0 = ui.painter().layout_no_wrap(pre, font.clone(), t.text).size().x;
-    let cw = ui.painter().layout_no_wrap(ch, font, t.text).size().x;
-    let left = r.center().x
-        - ui.painter().layout_no_wrap(title.into(), egui::FontId::proportional(rbeaver_ui::fonts::UI_SIZE), t.text).size().x / 2.0;
+    let cw = ui.painter().layout_no_wrap(ch, font.clone(), t.text).size().x;
+    let left = r.center().x - ui.painter().layout_no_wrap(title.into(), font, t.text).size().x / 2.0;
     let y = r.center().y + 8.0;
     ui.painter().hline((left + x0)..=(left + x0 + cw), y, egui::Stroke::new(1.0, t.text));
 }

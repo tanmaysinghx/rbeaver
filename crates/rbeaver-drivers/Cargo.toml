@@ -12,3 +12,7 @@ rusqlite.workspace = true
 log.workspace = true
 postgres = "0.19"
 mysql = { version = "28", default-features = false, features = ["minimal-rust", "buffer-pool", "rustls-tls-ring"] }
+tokio-postgres-rustls = "0.14.0"
+rustls-native-certs = "0.8.5"
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pki-types = { version = "1.16.0", features = ["std"] }

@@ -19,6 +19,6 @@ pub mod result;
 pub mod scripts;
 pub mod sql;
 
-pub use connection::{ConnectionConfig, Engine};
+pub use connection::{CertCheck, ConnectionConfig, Engine, SslConfig, SslMode};
 pub use driver::{ColumnInfo, Driver, DriverError, ForeignKey, IndexInfo, ObjectKind, ObjectNode, RoutineInfo, RoutineParam, TableInfo};
 pub use result::{Column, QueryResult, Value};

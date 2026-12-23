@@ -60,6 +60,26 @@ pub struct ConnForm {
     test: Option<Result<String, String>>,
     testing: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
     browsing: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
+    /// Which field the open file picker fills.
+    browse_target: BrowseTarget,
+    /// Settings page (DBeaver: Main, then handler tabs such as SSL).
+    page: SettingsPage,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum SettingsPage {
+    #[default]
+    Main,
+    Ssl,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum BrowseTarget {
+    #[default]
+    DatabaseFile,
+    CaCert,
+    ClientCert,
+    ClientKey,
 }
 
 pub enum Dialog {
@@ -83,6 +103,8 @@ impl Dialog {
             test: None,
             testing: None,
             browsing: None,
+            browse_target: BrowseTarget::DatabaseFile,
+            page: SettingsPage::Main,
         }))
     }
 
@@ -97,6 +119,8 @@ impl Dialog {
             test: None,
             testing: None,
             browsing: None,
+            browse_target: BrowseTarget::DatabaseFile,
+            page: SettingsPage::Main,
         }))
     }
 }
@@ -461,11 +485,19 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
     if let Some(rx) = &f.browsing {
         match rx.try_recv() {
             Ok(Some(path)) => {
-                f.cfg.path = path.to_string_lossy().into_owned();
-                if f.cfg.name.trim().is_empty()
-                    && let Some(name) = path.file_name().and_then(|n| n.to_str())
-                {
-                    f.cfg.name = name.to_string();
+                let text = path.to_string_lossy().into_owned();
+                match f.browse_target {
+                    BrowseTarget::DatabaseFile => {
+                        f.cfg.path = text;
+                        if f.cfg.name.trim().is_empty()
+                            && let Some(name) = path.file_name().and_then(|n| n.to_str())
+                        {
+                            f.cfg.name = name.to_string();
+                        }
+                    }
+                    BrowseTarget::CaCert => f.cfg.ssl.ca_cert = text,
+                    BrowseTarget::ClientCert => f.cfg.ssl.client_cert = text,
+                    BrowseTarget::ClientKey => f.cfg.ssl.client_key = text,
                 }
                 f.browsing = None;
             }
@@ -814,6 +846,14 @@ fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label:
             });
         ui.add_space(10.0);
     }
+    if !e.is_file_based() {
+        settings_tabs(ui, f, t);
+        if f.page == SettingsPage::Ssl {
+            ssl_page(ui, f, t, ctx);
+            test_result(ui, f, t);
+            return;
+        }
+    }
     let port_invalid = !e.is_file_based() && !f.port.trim().is_empty() && f.port.trim().parse::<u16>().is_err();
     egui::Grid::new("conn-form").num_columns(2).striped(false).spacing([16.0, 12.0]).min_col_width(130.0).show(ui, |ui| {
         ui.label(RichText::new("Connection name").color(t.text_secondary));
@@ -829,18 +869,7 @@ fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label:
                 ui.add(egui::TextEdit::singleline(&mut f.cfg.path).font(fonts::mono(12.5)).hint_text("~/dev/app.db").desired_width(470.0));
                 let browsing = f.browsing.is_some();
                 if ui.add_enabled(!browsing, egui::Button::new("Browse…")).clicked() {
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    let repaint = ctx.clone();
-                    f.browsing = Some(rx);
-                    let title = format!("Select {} database file", e.label());
-                    std::thread::Builder::new()
-                        .name("rbeaver-browse".into())
-                        .spawn(move || {
-                            let picked = rfd::FileDialog::new().set_title(title).pick_file();
-                            let _ = tx.send(picked);
-                            repaint.request_repaint();
-                        })
-                        .ok();
+                    browse(f, ctx, BrowseTarget::DatabaseFile, format!("Select {} database file", e.label()));
                 }
             });
             ui.end_row();
@@ -877,6 +906,10 @@ fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label:
         ui.checkbox(&mut f.cfg.read_only, "Read-only connection");
         ui.end_row();
     });
+    test_result(ui, f, t);
+}
+
+fn test_result(ui: &mut egui::Ui, f: &ConnForm, t: &Tokens) {
     if let Some(res) = &f.test {
         ui.add_space(10.0);
         let (ok, msg) = match res {
@@ -896,6 +929,118 @@ fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label:
                 });
             });
     }
+}
+
+/// Open a native file picker on a worker thread; the result lands in `target` (see `connection`).
+fn browse(f: &mut ConnForm, ctx: &egui::Context, target: BrowseTarget, title: String) {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let repaint = ctx.clone();
+    f.browsing = Some(rx);
+    f.browse_target = target;
+    std::thread::Builder::new()
+        .name("rbeaver-browse".into())
+        .spawn(move || {
+            let picked = rfd::FileDialog::new().set_title(title).pick_file();
+            let _ = tx.send(picked);
+            repaint.request_repaint();
+        })
+        .ok();
+}
+
+/// DBeaver's tab row above the connection settings: Main, then the network handlers (SSL).
+fn settings_tabs(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens) {
+    let font = egui::FontId::proportional(fonts::UI_SIZE);
+    let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::hover());
+    let p = ui.painter().clone();
+    p.hline(row.x_range(), row.bottom() - 0.5, egui::Stroke::new(1.0, t.border));
+    let mut x = row.left();
+    for (page, label) in [(SettingsPage::Main, "Main"), (SettingsPage::Ssl, "SSL")] {
+        let g = p.layout_no_wrap(label.to_owned(), font.clone(), t.text);
+        let r = egui::Rect::from_min_size(egui::pos2(x, row.top()), Vec2::new(g.size().x + 16.0, 30.0));
+        let resp = ui.interact(r, ui.id().with(("conn-page", page == SettingsPage::Ssl)), Sense::click());
+        let name = if page == SettingsPage::Ssl { "SSL" } else { "Main" };
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, f.page == page, name));
+        if f.page == page {
+            p.rect_filled(r, 0.0, t.tab_active);
+            p.rect_stroke(r, 0.0, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+            p.rect_filled(egui::Rect::from_min_size(r.min, Vec2::new(r.width(), 2.0)), 0.0, t.focus);
+        }
+        p.galley(egui::pos2(r.left() + 8.0, r.center().y - g.size().y / 2.0), g, t.text);
+        if resp.clicked() {
+            f.page = page;
+        }
+        x = r.right();
+    }
+    ui.add_space(8.0);
+}
+
+/// DBeaver's SSL tab (reference: `design/reference/dbeaver-26.3-linux/light-15-connect-ssl-tab.png`): Parameters
+/// (CA certificate, client certificate, client private key) and Advanced (SSL mode). DBeaver's "SSL Factory" is a
+/// Java class name with no meaning here, so it is left out.
+fn ssl_page(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, ctx: &egui::Context) {
+    let section = |ui: &mut egui::Ui, title: &str| {
+        ui.label(RichText::new(title).font(fonts::semibold(11.5)).color(t.text));
+        ui.add_space(4.0);
+    };
+    section(ui, "Parameters");
+    let browsing = f.browsing.is_some();
+    let mut pick = None;
+    egui::Grid::new("ssl-form").num_columns(2).spacing([16.0, 10.0]).min_col_width(130.0).show(ui, |ui| {
+        for (label, target) in [
+            ("CA Certificate:", BrowseTarget::CaCert),
+            ("Client Certificate:", BrowseTarget::ClientCert),
+            ("Client Private Key:", BrowseTarget::ClientKey),
+        ] {
+            ui.label(label);
+            ui.horizontal(|ui| {
+                let field = match target {
+                    BrowseTarget::CaCert => &mut f.cfg.ssl.ca_cert,
+                    BrowseTarget::ClientCert => &mut f.cfg.ssl.client_cert,
+                    _ => &mut f.cfg.ssl.client_key,
+                };
+                ui.add(
+                    egui::TextEdit::singleline(field)
+                        .font(fonts::mono(12.5))
+                        .hint_text("PEM file")
+                        .desired_width(ui.available_width() - 40.0),
+                );
+                if icons::tool_button(ui, Icon::Folder, t.accent, None, "Browse…", !browsing).clicked() {
+                    pick = Some((target, label.trim_end_matches(':').to_string()));
+                }
+            });
+            ui.end_row();
+        }
+    });
+    if let Some((target, what)) = pick {
+        browse(f, ctx, target, format!("Select {what}"));
+    }
+    ui.add_space(6.0);
+    ui.label(RichText::new("All SSL parameters are optional.").color(t.text));
+    ui.label(RichText::new("You must specify SSL certificates if they are required by your server configuration.").color(t.text));
+    ui.label(RichText::new("Without a CA certificate, the operating system's trusted certificates are used.").color(t.text));
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        icons::icon(ui, Icon::Info, t.accent, 14.0);
+        ui.vertical(|ui| {
+            ui.label("RBeaver checks certificates according to the SSL mode: verify-ca checks the certificate chain,");
+            ui.label("verify-full also the host name; prefer and require only encrypt (require with a CA file acts as verify-ca).");
+        });
+    });
+    ui.add_space(10.0);
+    section(ui, "Advanced");
+    ui.horizontal(|ui| {
+        ui.add_sized([130.0, 20.0], egui::Label::new("SSL mode:"));
+        let current = f.cfg.ssl.mode;
+        egui::ComboBox::from_id_salt("ssl-mode")
+            .width(140.0)
+            .selected_text(if current == rbeaver_core::SslMode::Default { "(driver default: prefer)" } else { current.label() })
+            .show_ui(ui, |ui| {
+                for m in rbeaver_core::SslMode::ALL {
+                    let text = if m == rbeaver_core::SslMode::Default { "\u{00a0}" } else { m.label() };
+                    ui.selectable_value(&mut f.cfg.ssl.mode, m, text);
+                }
+            });
+    });
 }
 
 fn test(cfg: &ConnectionConfig, port: &str) -> Result<String, String> {

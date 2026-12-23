@@ -66,6 +66,92 @@ impl Engine {
     }
 }
 
+/// DBeaver's SSL modes (the libpq set). `Default` is the empty entry in DBeaver's list: the driver default, which
+/// is `prefer` for both PostgreSQL (pgjdbc) and MySQL (Connector/J).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SslMode {
+    #[default]
+    Default,
+    /// Never use TLS.
+    Disable,
+    /// Plain first; TLS only if the server insists.
+    Allow,
+    /// TLS if the server supports it, without verifying the certificate.
+    Prefer,
+    /// TLS required, certificate not verified (verified against the CA file when one is given, like libpq).
+    Require,
+    /// TLS required, certificate chain verified, hostname not checked.
+    VerifyCa,
+    /// TLS required, certificate chain and hostname verified.
+    VerifyFull,
+}
+
+impl SslMode {
+    pub const ALL: [SslMode; 7] =
+        [SslMode::Default, SslMode::Disable, SslMode::Allow, SslMode::Prefer, SslMode::Require, SslMode::VerifyCa, SslMode::VerifyFull];
+
+    /// The text DBeaver shows in its "SSL mode" list (the default is an empty entry).
+    pub fn label(self) -> &'static str {
+        match self {
+            SslMode::Default => "",
+            SslMode::Disable => "disable",
+            SslMode::Allow => "allow",
+            SslMode::Prefer => "prefer",
+            SslMode::Require => "require",
+            SslMode::VerifyCa => "verify-ca",
+            SslMode::VerifyFull => "verify-full",
+        }
+    }
+}
+
+/// How the client checks the server certificate once TLS is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CertCheck {
+    /// Encrypt only (no protection against an active attacker).
+    None,
+    /// Chain must lead to a trusted CA; hostname not checked.
+    Chain,
+    /// Chain and hostname.
+    Full,
+}
+
+/// SSL settings of a connection (DBeaver's SSL tab). Certificate paths are PEM files.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SslConfig {
+    pub mode: SslMode,
+    /// CA certificate(s) to trust; empty = the operating system's trust store.
+    pub ca_cert: String,
+    pub client_cert: String,
+    pub client_key: String,
+}
+
+impl SslConfig {
+    /// The mode after resolving `Default` to the driver default (`prefer`).
+    pub fn effective_mode(&self) -> SslMode {
+        match self.mode {
+            SslMode::Default => SslMode::Prefer,
+            m => m,
+        }
+    }
+
+    /// Certificate checking for the effective mode. As in libpq, `require` with a CA file behaves as `verify-ca`.
+    pub fn cert_check(&self) -> CertCheck {
+        match self.effective_mode() {
+            SslMode::VerifyFull => CertCheck::Full,
+            SslMode::VerifyCa => CertCheck::Chain,
+            SslMode::Require if !self.ca_cert.trim().is_empty() => CertCheck::Chain,
+            _ => CertCheck::None,
+        }
+    }
+
+    /// Whether TLS is mandatory (no plain-text fallback).
+    pub fn tls_required(&self) -> bool {
+        matches!(self.effective_mode(), SslMode::Require | SslMode::VerifyCa | SslMode::VerifyFull)
+    }
+}
+
 /// A saved connection. Secrets are never stored here (they go to the OS keychain).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConnectionConfig {
@@ -85,6 +171,9 @@ pub struct ConnectionConfig {
     pub path: String,
     #[serde(default)]
     pub read_only: bool,
+    /// TLS settings (DBeaver's SSL tab). Absent in older files: the driver default (`prefer`).
+    #[serde(default)]
+    pub ssl: SslConfig,
     /// Kept in memory only for this session; never written to the TOML file.
     #[serde(skip)]
     pub password: String,
@@ -102,6 +191,7 @@ impl ConnectionConfig {
             user: String::new(),
             path: String::new(),
             read_only: false,
+            ssl: SslConfig::default(),
             password: String::new(),
         }
     }
@@ -134,6 +224,34 @@ fn new_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ssl_modes_follow_libpq_semantics() {
+        let mut s = SslConfig::default();
+        assert_eq!(s.effective_mode(), SslMode::Prefer);
+        assert_eq!(s.cert_check(), CertCheck::None);
+        assert!(!s.tls_required());
+        s.mode = SslMode::Require;
+        assert!(s.tls_required());
+        assert_eq!(s.cert_check(), CertCheck::None);
+        s.ca_cert = "/etc/ssl/ca.pem".into();
+        assert_eq!(s.cert_check(), CertCheck::Chain, "require + CA file verifies the chain, like libpq");
+        s.mode = SslMode::VerifyFull;
+        assert_eq!(s.cert_check(), CertCheck::Full);
+        assert_eq!(SslMode::VerifyCa.label(), "verify-ca");
+        assert_eq!(SslMode::Default.label(), "");
+    }
+
+    #[test]
+    fn older_config_files_without_ssl_still_load() {
+        let c: ConnectionConfig = toml::from_str("id = \"c1\"\nname = \"x\"\nengine = \"postgres\"\n").unwrap();
+        assert_eq!(c.ssl, SslConfig::default());
+        let mut c2 = c.clone();
+        c2.ssl.mode = SslMode::VerifyCa;
+        let back: ConnectionConfig = toml::from_str(&toml::to_string(&c2).unwrap()).unwrap();
+        assert_eq!(back.ssl.mode, SslMode::VerifyCa);
+        assert!(toml::to_string(&c2).unwrap().contains("mode = \"verify-ca\""));
+    }
 
     #[test]
     fn ids_are_unique_in_a_tight_loop() {

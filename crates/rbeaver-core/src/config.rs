@@ -49,6 +49,11 @@ impl Paths {
             .collect()
     }
 
+    /// Where Rowcraft kept its data before the rename (for repairing saved file paths).
+    pub fn legacy_data_dir() -> Option<PathBuf> {
+        directories::ProjectDirs::from("dev", "ArtCraft", "Rowcraft").map(|d| d.data_dir().to_path_buf())
+    }
+
     /// Everything under one directory (tests, portable mode).
     pub fn rooted(dir: &Path) -> Self {
         Self { config_dir: dir.join("config"), data_dir: dir.join("data") }
@@ -138,6 +143,28 @@ pub fn migrate_dir(old: &Path, new: &Path) -> bool {
     }
 }
 
+/// File-based connections saved before the Rowcraft → RBeaver rename point into the old data folder, which the
+/// migration moved. Re-point each one whose file is gone from `old_data` but present under `new_data`.
+/// Returns whether anything changed (the caller saves).
+pub fn rebase_moved_paths(connections: &mut [ConnectionConfig], old_data: &Path, new_data: &Path) -> bool {
+    let mut changed = false;
+    for c in connections.iter_mut().filter(|c| c.engine.is_file_based()) {
+        let current = PathBuf::from(&c.path);
+        if current.exists() {
+            continue;
+        }
+        if let Ok(rest) = current.strip_prefix(old_data) {
+            let moved = new_data.join(rest);
+            if moved.exists() {
+                log::info!("connection {}: {} moved to {}", c.name, current.display(), moved.display());
+                c.path = moved.to_string_lossy().into_owned();
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
 /// Moves an unreadable file aside (`connections.toml` → `connections.toml.corrupt-<unix secs>`) so the
 /// next save can't overwrite what the user had. Returns the backup path.
 pub fn quarantine(path: &Path) -> Option<PathBuf> {
@@ -203,6 +230,27 @@ mod tests {
         std::fs::write(old.join("connections.toml"), "stale").unwrap();
         assert!(!migrate_dir(&old, &new));
         assert_eq!(std::fs::read_to_string(new.join("connections.toml")).unwrap(), "x");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn file_connections_follow_the_moved_data_folder() {
+        let dir = std::env::temp_dir().join(format!("rbeaver-rebase-{}", std::process::id()));
+        let (old, new) = (dir.join("rowcraft"), dir.join("rbeaver"));
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(new.join("demo-shop.sqlite"), "x").unwrap();
+        let mut moved = ConnectionConfig::new("demo", Engine::Sqlite);
+        moved.path = old.join("demo-shop.sqlite").to_string_lossy().into_owned();
+        let mut elsewhere = ConnectionConfig::new("other", Engine::Sqlite);
+        elsewhere.path = "/srv/data/app.db".into();
+        let mut pg = ConnectionConfig::new("pg", Engine::Postgres);
+        pg.path = moved.path.clone();
+        let mut conns = vec![moved, elsewhere.clone(), pg.clone()];
+        assert!(rebase_moved_paths(&mut conns, &old, &new));
+        assert_eq!(conns[0].path, new.join("demo-shop.sqlite").to_string_lossy());
+        assert_eq!(conns[1], elsewhere, "paths outside the old folder are left alone");
+        assert_eq!(conns[2], pg, "network connections are left alone");
+        assert!(!rebase_moved_paths(&mut conns, &old, &new), "second run changes nothing");
         std::fs::remove_dir_all(dir).ok();
     }
 

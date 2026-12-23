@@ -504,3 +504,56 @@ fn matches_the_dbeaver_reference_scenario() {
     h.run_steps(3);
     shot(&mut h, "ref-dark-01");
 }
+
+/// DBeaver's SSL tab in the connection dialog: switch to it and set verify-full (reference: light-15-connect-ssl-tab).
+#[test]
+fn connection_dialog_has_dbeavers_ssl_page() {
+    let mut h = app();
+    let mut cfg = rbeaver_core::ConnectionConfig::new("prod-postgres", rbeaver_core::Engine::Postgres);
+    cfg.ssl.mode = rbeaver_core::SslMode::VerifyFull;
+    cfg.ssl.ca_cert = "/etc/ssl/certs/company-ca.pem".into();
+    st(&mut h).dialog = Some(Dialog::edit_connection(cfg));
+    h.run_steps(3);
+    h.get_by_label("SSL").click();
+    h.run_steps(3);
+    h.get_by_label("CA Certificate:");
+    shot(&mut h, "25-connection-ssl");
+}
+
+/// Shift+Ctrl+N opens New Database Connection; it must not also match Ctrl+N (new script).
+#[test]
+fn shift_shortcuts_are_not_swallowed_by_their_plain_versions() {
+    let mut h = app();
+    let before = st(&mut h).editors.len();
+    let key =
+        |m: egui::Modifiers, k: egui::Key| egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: m };
+    h.input_mut().events.push(key(egui::Modifiers::COMMAND | egui::Modifiers::SHIFT, egui::Key::N));
+    h.run_steps(2);
+    assert!(matches!(st(&mut h).dialog, Some(Dialog::Connection(_))), "Shift+Ctrl+N opens the connection wizard");
+    assert_eq!(st(&mut h).editors.len(), before, "…and does not create a script");
+    st(&mut h).dialog = None;
+    h.input_mut().events.push(key(egui::Modifiers::COMMAND, egui::Key::N));
+    h.run_steps(2);
+    assert_eq!(st(&mut h).editors.len(), before + 1, "Ctrl+N alone creates a script");
+}
+
+/// Side panels keep their width while the app repaints and tabs open (they used to creep ~1 px narrower every frame),
+/// and default to DBeaver's proportions at a typical 1280-px window.
+#[test]
+fn side_panels_keep_their_width() {
+    let mut h = app_sized(&temp_dir(), false, [1280.0, 900.0]);
+    let ctx = h.ctx.clone();
+    let w = |ctx: &egui::Context, id: &str| {
+        egui::containers::panel::PanelState::load(ctx, egui::Id::new(id)).map(|p| p.outer_rect.width()).unwrap()
+    };
+    h.run_steps(3);
+    let (left, right) = (w(&ctx, "wb-left"), w(&ctx, "wb-right"));
+    assert!((300.0..=340.0).contains(&left), "left panel ≈ 25% of the window, got {left}");
+    assert!((230.0..=300.0).contains(&right), "right panel ≈ 22%, got {right}");
+    st(&mut h).open_demo(&ctx, false);
+    for _ in 0..3 {
+        st(&mut h).open_new_script();
+        h.run_steps(10);
+    }
+    assert_eq!((w(&ctx, "wb-left"), w(&ctx, "wb-right")), (left, right), "panels must not shrink as the app repaints");
+}

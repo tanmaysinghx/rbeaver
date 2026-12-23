@@ -137,7 +137,8 @@ RBeaver is **pre-release (v0.1 in development)**. Not production-ready yet:
 
 - **SQLite** is tested end to end. The **PostgreSQL** and **MySQL/MariaDB** drivers are unit-tested but haven't yet been
   run against live servers in CI.
-- **No TLS or SSH tunnels yet**, so don't use it against databases you reach over an untrusted network.
+- **TLS** (PostgreSQL, MySQL, MariaDB: prefer / require / verify-ca / verify-full, client certificates) is implemented
+  but not yet verified against live servers. **No SSH tunnels yet.** Don't rely on it over untrusted networks yet.
 - The **main window** matches DBeaver. The table editor, ER diagram, connection wizard and Preferences are being
   rebuilt to match next.
 - Menu items for features that don't exist yet are shown disabled. The AI Chat panel is a placeholder.

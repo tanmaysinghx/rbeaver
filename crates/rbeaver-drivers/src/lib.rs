@@ -8,6 +8,7 @@ pub mod demo;
 pub mod mysql;
 pub mod postgres;
 pub mod sqlite;
+mod tls;
 
 /// Open a connection for `config`.
 pub fn connect(config: &ConnectionConfig) -> Result<Box<dyn Driver>, DriverError> {

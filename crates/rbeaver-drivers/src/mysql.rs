@@ -9,11 +9,11 @@ use std::time::{Duration, Instant};
 
 use mysql::consts::ColumnType;
 use mysql::prelude::Queryable;
-use mysql::{Conn, Opts, OptsBuilder};
+use mysql::{ClientIdentity, Conn, Opts, OptsBuilder, SslOpts};
 use rbeaver_core::driver::CancelHandle;
 use rbeaver_core::{
     Column, ColumnInfo, ConnectionConfig, Driver, DriverError, Engine, ForeignKey, IndexInfo, ObjectKind, ObjectNode, QueryResult,
-    RoutineInfo, RoutineParam, TableInfo, Value,
+    RoutineInfo, RoutineParam, SslConfig, SslMode, TableInfo, Value,
 };
 
 use crate::sqlite::compact_count;
@@ -25,14 +25,15 @@ pub struct MySqlDriver {
     database: String,
 }
 
-fn opts(cfg: &ConnectionConfig) -> Opts {
+fn opts(cfg: &ConnectionConfig, ssl: Option<SslOpts>) -> Opts {
     let host = if cfg.host.trim().is_empty() { "localhost" } else { cfg.host.trim() };
     let mut b = OptsBuilder::new()
         .ip_or_hostname(Some(host.to_string()))
         .tcp_port(cfg.port.unwrap_or(3306))
         .prefer_socket(false)
         .tcp_connect_timeout(Some(Duration::from_secs(10)))
-        .user(Some(if cfg.user.trim().is_empty() { "root".to_string() } else { cfg.user.trim().to_string() }));
+        .user(Some(if cfg.user.trim().is_empty() { "root".to_string() } else { cfg.user.trim().to_string() }))
+        .ssl_opts(ssl);
     if !cfg.password.is_empty() {
         b = b.pass(Some(cfg.password.clone()));
     }
@@ -42,14 +43,76 @@ fn opts(cfg: &ConnectionConfig) -> Opts {
     b.into()
 }
 
+/// rustls options for the mysql crate from DBeaver's SSL settings (certificate check per libpq-style mode).
+fn ssl_opts(ssl: &SslConfig) -> Result<SslOpts, String> {
+    use rbeaver_core::CertCheck;
+    let mut o = SslOpts::default();
+    let ca = ssl.ca_cert.trim();
+    if !ca.is_empty() {
+        let path = crate::tls::expand_home(ca);
+        if !std::path::Path::new(&path).is_file() {
+            return Err(format!("can't read CA certificate {ca}"));
+        }
+        o = o.with_root_cert_path(Some(std::path::PathBuf::from(path)));
+    }
+    let (cert, key) = (ssl.client_cert.trim(), ssl.client_key.trim());
+    match (cert.is_empty(), key.is_empty()) {
+        (true, true) => {}
+        (false, false) => {
+            o = o.with_client_identity(Some(ClientIdentity::new(
+                std::path::PathBuf::from(crate::tls::expand_home(cert)),
+                std::path::PathBuf::from(crate::tls::expand_home(key)),
+            )))
+        }
+        _ => return Err("a client certificate needs both the certificate and its private key".into()),
+    }
+    Ok(match ssl.cert_check() {
+        CertCheck::None => o.with_danger_accept_invalid_certs(true).with_danger_skip_domain_validation(true),
+        CertCheck::Chain => o.with_danger_skip_domain_validation(true),
+        CertCheck::Full => o,
+    })
+}
+
+/// Connect according to the SSL mode. `prefer` falls back to plain text only when the server has no TLS.
+fn connect(cfg: &ConnectionConfig) -> Result<(Conn, Opts), DriverError> {
+    let fail = |e: mysql::Error| DriverError::Connect(crate::tls::explain(e.to_string()));
+    let plain = || {
+        let o = opts(cfg, None);
+        Conn::new(o.clone()).map(|c| (c, o))
+    };
+    let mode = cfg.ssl.effective_mode();
+    if mode == SslMode::Disable {
+        return plain().map_err(fail);
+    }
+    let tls_opts = ssl_opts(&cfg.ssl).map_err(|e| DriverError::Connect(format!("SSL: {e}")))?;
+    let secure = || {
+        let o = opts(cfg, Some(tls_opts.clone()));
+        Conn::new(o.clone()).map(|c| (c, o))
+    };
+    match mode {
+        SslMode::Allow => plain().or_else(|first| secure().map_err(|_| first)).map_err(fail),
+        SslMode::Prefer | SslMode::Default => match secure() {
+            Err(mysql::Error::DriverError(mysql::DriverError::TlsNotSupported)) => plain().map_err(fail),
+            other => other.map_err(fail),
+        },
+        _ => secure().map_err(fail),
+    }
+}
+
 impl MySqlDriver {
     pub fn open(cfg: &ConnectionConfig) -> Result<Self, DriverError> {
-        let opts = opts(cfg);
-        let mut conn = Conn::new(opts.clone()).map_err(|e| DriverError::Connect(e.to_string()))?;
+        let (mut conn, opts) = connect(cfg)?;
         if cfg.read_only {
             conn.query_drop("SET SESSION TRANSACTION READ ONLY").map_err(|e| DriverError::Connect(e.to_string()))?;
         }
         Ok(Self { conn, opts, database: cfg.database.trim().to_string() })
+    }
+
+    /// "TLSv1.3" / "not encrypted" for this session.
+    fn tls_state(&mut self) -> Option<String> {
+        let rows = self.rows("SHOW SESSION STATUS LIKE 'Ssl_version'").ok()?;
+        let v = rows.into_iter().next()?.get(1).cloned().unwrap_or_default();
+        Some(if v.is_empty() { "not encrypted".into() } else { v })
     }
 
     /// Run a catalog query; every value as text, NULL as "".
@@ -223,7 +286,11 @@ impl Driver for MySqlDriver {
     fn server_version(&mut self) -> Result<String, DriverError> {
         let v = self.rows("SELECT VERSION()")?.into_iter().next().and_then(|r| r.into_iter().next()).unwrap_or_default();
         let number = v.split('-').next().unwrap_or("").to_string();
-        Ok(if v.to_lowercase().contains("mariadb") { format!("MariaDB {number}") } else { format!("MySQL {number}") })
+        let name = if v.to_lowercase().contains("mariadb") { format!("MariaDB {number}") } else { format!("MySQL {number}") };
+        Ok(match self.tls_state() {
+            Some(tls) => format!("{name} · {tls}"),
+            None => name,
+        })
     }
 
     fn list_objects(&mut self) -> Result<Vec<ObjectNode>, DriverError> {
@@ -478,17 +545,42 @@ mod tests {
 
     /// Runs against a real server when `RBEAVER_MYSQL_TEST` is set, e.g.
     /// `RBEAVER_MYSQL_TEST=mysql://root:secret@localhost:3306/test cargo test -p rbeaver-drivers -- --ignored`.
-    #[test]
-    #[ignore = "requires RBEAVER_MYSQL_TEST"]
-    fn live_server_roundtrip() {
-        let Ok(url) = std::env::var("RBEAVER_MYSQL_TEST") else { return };
-        let o = Opts::from_url(&url).expect("RBEAVER_MYSQL_TEST must be a mysql:// URL");
+    fn live_cfg(var: &str) -> Option<ConnectionConfig> {
+        let url = std::env::var(var).ok()?;
+        let o = Opts::from_url(&url).unwrap_or_else(|e| panic!("{var} must be a mysql:// URL: {e}"));
         let mut cfg = ConnectionConfig::new("test", Engine::MySql);
         cfg.host = o.get_ip_or_hostname().into_owned();
         cfg.port = Some(o.get_tcp_port());
         cfg.user = o.get_user().unwrap_or("root").into();
         cfg.password = o.get_pass().unwrap_or("").into();
         cfg.database = o.get_db_name().unwrap_or("").into();
+        Some(cfg)
+    }
+
+    /// TLS against a server that has it (MySQL 8 generates certificates itself; MariaDB 11.4+ too):
+    /// `RBEAVER_MYSQL_TLS_TEST=mysql://root:secret@localhost:3306/test cargo test -p rbeaver-drivers -- --ignored`.
+    #[test]
+    #[ignore = "requires RBEAVER_MYSQL_TLS_TEST"]
+    fn live_server_tls_modes() {
+        let Some(mut cfg) = live_cfg("RBEAVER_MYSQL_TLS_TEST") else { return };
+        cfg.ssl.mode = SslMode::Require;
+        let v = MySqlDriver::open(&cfg).unwrap().server_version().unwrap();
+        assert!(v.contains("TLSv1."), "require must encrypt: {v}");
+        cfg.ssl.mode = SslMode::Default;
+        let v = MySqlDriver::open(&cfg).unwrap().server_version().unwrap();
+        assert!(v.contains("TLSv1."), "the default (prefer) encrypts when the server can: {v}");
+        cfg.ssl.mode = SslMode::Disable;
+        let v = MySqlDriver::open(&cfg).unwrap().server_version().unwrap();
+        assert!(v.ends_with("not encrypted"), "disable must stay plain: {v}");
+        // the server's self-generated certificate is not trusted by the system store
+        cfg.ssl.mode = SslMode::VerifyFull;
+        assert!(MySqlDriver::open(&cfg).is_err(), "verify-full must reject an untrusted certificate");
+    }
+
+    #[test]
+    #[ignore = "requires RBEAVER_MYSQL_TEST"]
+    fn live_server_roundtrip() {
+        let Some(cfg) = live_cfg("RBEAVER_MYSQL_TEST") else { return };
         let mut d = MySqlDriver::open(&cfg).unwrap();
         assert!(!d.server_version().unwrap().is_empty());
         d.execute("drop table if exists rc_child, rc_parent", 10).unwrap();

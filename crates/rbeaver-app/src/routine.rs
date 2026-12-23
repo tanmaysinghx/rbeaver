@@ -56,7 +56,10 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
             };
             ui.label(RichText::new(full).font(fonts::semibold(15.0)).color(t.text));
             if dirty {
-                ui.label(RichText::new("●").size(11.0).color(t.warning)).on_hover_text("Unsaved changes");
+                // drawn, not a glyph: the UI font (Noto Sans) has no U+25CF
+                let (r, resp) = ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                ui.painter().circle_filled(r.center(), 3.5, t.warning);
+                resp.on_hover_text("Unsaved changes");
             }
             ui.add_space(4.0);
             badge(ui, t, &kind_label.to_ascii_uppercase(), t.accent);
