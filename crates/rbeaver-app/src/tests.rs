@@ -4,6 +4,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use egui::{Key, Modifiers};
@@ -30,7 +31,15 @@ fn app_in(dir: &std::path::Path, splash: bool) -> App<'static> {
     app_sized(dir, splash, [1440.0, 900.0])
 }
 
+/// Several wgpu devices living at once intermittently crash the test process inside the graphics driver (access
+/// violation on Windows), so GUI tests take turns: each test's thread holds this lock until it ends.
+static GPU: Mutex<()> = Mutex::new(());
+thread_local! {
+    static GPU_TURN: MutexGuard<'static, ()> = GPU.lock().unwrap_or_else(|e| e.into_inner());
+}
+
 fn app_sized(dir: &std::path::Path, splash: bool, size: [f32; 2]) -> App<'static> {
+    GPU_TURN.with(|_| {});
     let mut state = AppState::rooted(dir);
     state.show_splash = splash;
     let mut h =
@@ -127,6 +136,7 @@ fn splash_shows_then_gets_out_of_the_way() {
     let mut h = app_in(&temp_dir(), true);
     h.run_steps(6);
     assert!(st(&mut h).show_splash);
+    h.run_steps(18);
     shot(&mut h, "04-splash");
     h.run_steps(60); // 2 s at 30 fps
     assert!(!st(&mut h).show_splash, "splash must finish on its own");
@@ -556,4 +566,78 @@ fn side_panels_keep_their_width() {
         h.run_steps(10);
     }
     assert_eq!((w(&ctx, "wb-left"), w(&ctx, "wb-right")), (left, right), "panels must not shrink as the app repaints");
+}
+
+fn click_at(h: &mut App<'_>, pos: egui::Pos2, times: usize) {
+    h.input_mut().events.push(egui::Event::PointerMoved(pos));
+    for _ in 0..times {
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            h.step();
+        }
+    }
+}
+
+/// Double-clicking a table opens its data and leaves the tree alone; its chevron expands it (DBeaver).
+#[test]
+fn double_clicking_a_table_opens_it_without_expanding() {
+    let mut h = app();
+    let ctx = h.ctx.clone();
+    let (_, conn) = open_demo(&mut h);
+    let orders = format!("{conn}/Tables/orders");
+    st(&mut h).expanded.insert(conn.clone());
+    st(&mut h).expanded.insert(format!("{conn}/Tables"));
+    h.run_steps(3);
+    // rows are painted, not labelled: walk down the tree until `orders` gets selected
+    let y = (100..500)
+        .step_by(12)
+        .map(|y| y as f32)
+        .find(|y| {
+            click_at(&mut h, egui::pos2(150.0, *y), 1);
+            h.run_steps(15); // let the double-click window pass
+            st(&mut h).nav_selected.as_deref() == Some(orders.as_str())
+        })
+        .expect("orders is in the tree");
+    let editors = st(&mut h).editors.len();
+    click_at(&mut h, egui::pos2(150.0, y), 2);
+    h.run_steps(20);
+    assert_eq!(st(&mut h).editors.len(), editors + 1, "double-click opens the table");
+    assert!(!st(&mut h).expanded.contains(&orders), "…without expanding it");
+    let left = egui::containers::panel::PanelState::load(&ctx, egui::Id::new("wb-left")).unwrap().outer_rect.left();
+    // tables sit at depth 2: 3 px + 2 × 18 px indent, then the chevron
+    click_at(&mut h, egui::pos2(left + 3.0 + 3.0 + 36.0 + 8.0, y), 1);
+    h.run_steps(3);
+    assert!(st(&mut h).expanded.contains(&orders), "the chevron expands it");
+}
+
+/// The results panel at ordinary and at minimum window sizes, with more tabs than fit.
+#[test]
+fn narrow_windows_keep_the_results_usable() {
+    let value_w = |ctx: &egui::Context, id: u64| {
+        egui::containers::panel::PanelState::load(ctx, egui::Id::new(("value-panel", id))).map(|p| p.outer_rect.width())
+    };
+    for (size, name, shows_value) in [([1280.0, 900.0], "26-narrow-1280", true), ([900.0, 560.0], "27-narrow-900", false)] {
+        let mut h = app_sized(&temp_dir(), false, size);
+        let ctx = h.ctx.clone();
+        let (_, conn) = open_demo(&mut h);
+        for _ in 0..6 {
+            st(&mut h).open_new_script();
+            h.step();
+        }
+        let id = run(&mut h, &conn, "SELECT * FROM orders ORDER BY id");
+        st(&mut h).editors.get_mut(&id).unwrap().grid.selected = Some((0, 1));
+        h.run_steps(3);
+        shot(&mut h, name);
+        let w = value_w(&ctx, id);
+        assert_eq!(w.is_some(), shows_value, "{name}: value panel {w:?}");
+        if let Some(w) = w {
+            assert!(w < 220.0, "{name}: the Value panel leaves the grid most of the width, got {w}");
+        }
+        assert!(st(&mut h).editors[&id].value_panel, "{name}: hiding is automatic, the user's choice is kept");
+    }
 }

@@ -7,6 +7,7 @@ use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::{Tokens, fonts, theme};
 
 use crate::dialogs::Dialog;
+use crate::fit::elided;
 use crate::state::{Action, AppState, ConnState};
 
 /// DBeaver's tree metrics (measured from the 26.3 reference).
@@ -113,7 +114,7 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
             if let Some(ConnState::Failed(e)) = state {
                 resp.clone().on_hover_text(e);
             }
-            handle_row(&resp, &key, &mut actions);
+            handle_row(&resp, &key, 0, true, &mut actions);
             if resp.double_clicked() && state.is_none() {
                 actions.push(NavAction::Connect(key.clone()));
             }
@@ -179,21 +180,24 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
     }
 }
 
-fn handle_row(resp: &egui::Response, key: &str, actions: &mut Vec<NavAction>) {
+/// Select on click; toggle on the chevron, or on double-click when `dbl_toggles`.
+fn handle_row(resp: &egui::Response, key: &str, depth: usize, dbl_toggles: bool, actions: &mut Vec<NavAction>) {
+    let chevron = on_chevron(resp, depth);
     if resp.clicked() {
         actions.push(NavAction::Select(key.to_string()));
-        // clicking the chevron area toggles
-        if resp.interact_pointer_pos().is_some_and(|p| p.x < resp.rect.left() + chevron_x(key) + 18.0) {
+        if chevron {
             actions.push(NavAction::Toggle(key.to_string()));
         }
     }
-    if resp.double_clicked() {
+    if dbl_toggles && resp.double_clicked() && !chevron {
         actions.push(NavAction::Toggle(key.to_string()));
     }
 }
 
-fn chevron_x(key: &str) -> f32 {
-    6.0 + key.matches('/').count() as f32 * 16.0
+/// Whether the pointer interacting with the row is on its expand chevron (see `row` for the metrics).
+fn on_chevron(resp: &egui::Response, depth: usize) -> bool {
+    let x0 = resp.rect.left() + 3.0 + depth as f32 * INDENT;
+    resp.interact_pointer_pos().is_some_and(|p| (x0..x0 + 18.0).contains(&p.x))
 }
 
 fn conn_menu(resp: &egui::Response, c: &ConnectionConfig, connected: bool, actions: &mut Vec<NavAction>) {
@@ -269,10 +273,13 @@ fn node_rows(
     let selected = s.nav_selected.as_deref() == Some(&key);
     let resp =
         row(ui, t, &s.engine_icons, depth, has_children.then_some(open), Lead::Icon(ic, color), &node.name, &node.meta, false, selected);
-    handle_row(&resp, &key, actions);
+    // tables and routines open on double-click; only the chevron expands them (DBeaver)
+    let opens = matches!(node.kind, ObjectKind::Table | ObjectKind::View | ObjectKind::Function | ObjectKind::Trigger);
+    let opened = opens && resp.double_clicked() && !on_chevron(&resp, depth);
+    handle_row(&resp, &key, depth, !opens, actions);
     if matches!(node.kind, ObjectKind::Table | ObjectKind::View) {
         let open_data = || NavAction::OpenData { conn: c.id.clone(), schema: schema.map(str::to_string), table: node.name.clone() };
-        if resp.double_clicked() {
+        if opened {
             actions.push(open_data());
         }
         resp.context_menu(|ui| {
@@ -293,7 +300,7 @@ fn node_rows(
     }
     if matches!(node.kind, ObjectKind::Function | ObjectKind::Trigger) {
         let open_routine = || NavAction::OpenRoutine { conn: c.id.clone(), schema: schema.map(str::to_string), name: node.name.clone() };
-        if resp.double_clicked() {
+        if opened {
             actions.push(open_routine());
         }
         resp.context_menu(|ui| {
@@ -384,13 +391,6 @@ fn row(
     }
     p.galley(pos2(x, cy - label_g.size().y / 2.0), label_g, fg);
     if meta.is_empty() { resp } else { resp.on_hover_text(meta) }
-}
-
-/// Single-line text, cut with "…" to fit `max_w`.
-fn elided(p: &egui::Painter, text: &str, font: egui::FontId, color: Color32, max_w: f32) -> std::sync::Arc<egui::Galley> {
-    let mut job = egui::text::LayoutJob::simple_singleline(text.to_owned(), font, color);
-    job.wrap = egui::text::TextWrapping { max_width: max_w.max(12.0), max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-    p.layout_job(job)
 }
 
 pub fn open_selected(s: &mut AppState) {

@@ -1718,6 +1718,56 @@ def dbv_workspace(b, mode, x, y):
     return root
 
 
+def splash(b, tokens, x, y):
+    """The splash window (600×300, borderless): DBeaver 25's layout with RBeaver's own artwork. Same geometry as
+    crates/rbeaver-app/src/splash.rs."""
+    root = b.frame(None, "Splash", w=600, h=300, x=x, y=y, fill="splash_from")
+    rgb = lambda key: [int(tokens[key]["Light"][i:i + 2], 16) for i in (1, 3, 5)]
+    c0, c1 = rgb("splash_from"), rgb("splash_to")
+    for i in range(60):  # left → right gradient as strips
+        c = [round(a + (z - a) * (i + 0.5) / 60) for a, z in zip(c0, c1)]
+        b.rect(root, 10, 300, "#%02X%02X%02X" % tuple(c), x=i * 10, y=0, name="background")
+
+    def iso(px, py, z=0.0):
+        return 430 + (px - py) * 0.87, 30 + (px + py) * 0.5 - z
+
+    def shape(points, name, fill=None, stroke=None):
+        left, top = min(q[0] for q in points), min(q[1] for q in points)
+        path = "M" + " L".join(f"{q[0] - left:.2f} {q[1] - top:.2f}" for q in points) + (" Z" if fill else "")
+        props = {"fill": b.paint(fill), "stroke": b.paint(stroke)}
+        if stroke:
+            props["strokeWeight"] = 1.5
+        b.cmd("node.create", {"type": "vector", "name": name, "path": path, "x": left, "y": top, "select": False,
+                              "parent": {"$ref": root}, "props": props})
+
+    def quad(px, py, w, h, z, fill, name):
+        shape([iso(px, py, z), iso(px + w, py, z), iso(px + w, py + h, z), iso(px, py + h, z)], name, fill=fill)
+
+    for pts in (((70, 45), (125, 45), (125, 20)), ((35, 80), (35, 150), (60, 150))):
+        shape([iso(*q) for q in pts], "relation", stroke="splash_line")
+    thick, w, row = 7, 84, 16
+    for px, py, rows, head in ((0, 0, 4, "splash_title"), (120, -25, 3, "splash_line"), (60, 110, 4, "splash_title")):
+        h = row * (rows + 1)
+        shape([iso(px, py + h), iso(px + w, py + h), iso(px + w, py + h, thick), iso(px, py + h, thick)], "side", fill="splash_line")
+        shape([iso(px + w, py), iso(px + w, py + h), iso(px + w, py + h, thick), iso(px + w, py, thick)], "side", fill="splash_line")
+        quad(px, py, w, h, thick, "splash_card", "table")
+        quad(px, py, w, row, thick, head, "table header")
+        for k in range(1, rows + 1):
+            ry = py + k * row
+            quad(px + 7, ry + 6, 5, 5, thick, "splash_title" if k == 1 else "splash_line", "column key")
+            quad(px + 19, ry + 6.5, (44, 56, 36, 50)[k % 4], 3.5, thick, "splash_to", "column")
+
+    dbv_box(b, root, "Logo (assets/icon)", 57, 30, 46, 46)
+    dbv_t(b, root, "RBeaver", 112, 53, size=20, color="splash_text", weight=W_BOLD)
+    dbv_t(b, root, "0.1.0", 200, 58, size=11, color="splash_text")
+    dbv_t(b, root, "RBEAVER", 56, 197, size=68, color="splash_title", weight=W_BOLD)
+    dbv_t(b, root, "Universal Database Manager", 59, 247, size=16, color="splash_text")
+    dbv_t(b, root, "Reading connections…", 60, 280, size=11, color="splash_text")
+    b.rect(root, 600, 6, "splash_line", x=0, y=294, name="progress track")
+    b.rect(root, 300, 6, "splash_title", x=0, y=294, name="progress")
+    return root
+
+
 def build(tokens) -> list[dict]:
     b = B()
     b.cmd("variable.createCollection", {"name": COLL, "modes": MODES})
@@ -1772,6 +1822,8 @@ def build(tokens) -> list[dict]:
     page("Welcome")
     welcome(b, "Light", 0, 0)
     welcome(b, "Dark", STEP, 0)
+    page("Splash")
+    splash(b, tokens, 0, 0)
     return b.cmds
 
 

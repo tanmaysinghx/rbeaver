@@ -139,6 +139,12 @@ both parse it. Change a colour here and both pick it up. `#RRGGBBAA` = colour wi
 | Engine DuckDB mark | `engine_duckdb_fg` | `#F5D547` | `#F5D547` | vendor brand |
 | Engine badge text | `engine_fg` | `#FFFFFF` | `#FFFFFF` | — |
 | Engine text on yellow | `engine_ch_fg` | `#1E2327` | `#1E2327` | — |
+| Splash background, left | `splash_from` | `#3B302F` | `#3B302F` | own artwork, in the warm tone of DBeaver 25's splash |
+| Splash background, right | `splash_to` | `#A69488` | `#A69488` | own artwork |
+| Splash title / progress | `splash_title` | `#E8602C` | `#E8602C` | own artwork: the app icon's orange |
+| Splash text | `splash_text` | `#FFFFFF` | `#FFFFFF` | DBeaverSplashHandler draws in white |
+| Splash art: card | `splash_card` | `#EFE6DC` | `#EFE6DC` | own artwork |
+| Splash art: edge / lines | `splash_line` | `#54453F` | `#54453F` | own artwork |
 | Corner radius | `radius` | `3` | `3` | L measured in DBeaver 26.3 (Linux) screenshots (buttons/inputs; tabs stay square) · D ≈ |
 <!-- tokens:end -->
 

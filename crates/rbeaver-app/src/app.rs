@@ -56,6 +56,8 @@ impl RBeaverApp {
         if std::env::args().any(|a| a == "--no-splash") {
             state.show_splash = false;
         }
+        // the window is already the splash: run it, so that it becomes the main window again
+        state.show_splash |= splash::has_window();
         let demo = std::env::args().any(|a| a == "--demo");
         Self::with_state(cc, state, demo)
     }
@@ -64,6 +66,7 @@ impl RBeaverApp {
     pub fn with_state(cc: &eframe::CreationContext<'_>, mut state: AppState, demo: bool) -> Self {
         fonts::install(&cc.egui_ctx);
         state.logo = splash::load_logo(&cc.egui_ctx);
+        state.logo_small = splash::load_small_logo(&cc.egui_ctx);
         state.engine_icons = splash::load_engine_icons(&cc.egui_ctx);
         let mut wb = Workbench::default();
         if let Some(storage) = cc.storage {
@@ -266,6 +269,9 @@ impl eframe::App for RBeaverApp {
             ctx.request_repaint();
         }
         self.state.drain_events();
+        if splash::show_window(ui, &mut self.state) {
+            return;
+        }
         match self.wb.active() {
             Some(Tab::Editor(id)) => self.state.active_editor = Some(id),
             Some(_) | None => {
@@ -299,7 +305,9 @@ impl eframe::App for RBeaverApp {
         dialogs::show(&ctx, &mut self.state);
         toast(&ctx, &mut self.state);
         self.apply_actions(&ctx);
-        splash::show(&ctx, &mut self.state);
+        if !splash::has_window() {
+            splash::show_overlay(&ctx, &mut self.state);
+        }
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

@@ -83,7 +83,7 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
 - [ ] `rbeaver` CLI companion (query / export with saved connections)
 - [ ] Shared team connection profiles (no secrets) via a file in git
 
-## UI bug pass (paused 2026-12-23 — resume here)
+## UI bug pass (resume here)
 QA run of the real app at 1280×900 on Xvfb (`--portable` scratch profile). Fixed so far:
 - [x] Side panels crept ~1 px narrower every repaint (stack painted without allocating) → AI Chat got crushed;
       now stable, test `side_panels_keep_their_width`
@@ -93,16 +93,22 @@ QA run of the real app at 1280×900 on Xvfb (`--portable` scratch profile). Fixe
 - [x] Menus were ~600 px wide; now DBeaver's measured widths
 - [x] Submenu rows misaligned, opened on top of their parent menu and clipped their items; now same row widget,
       anchored at the menu's right edge
+- [x] Results grid crushed by the Value panel → Value panel ~29% of the results width (285 px at most, the reference width),
+      hidden automatically below 560 px unless opened by hand, grid keeps at least 200 px
+- [x] Filter row overlapped itself → query text shrinks first, then Filter settings / Back / Forward go
+- [x] Vertical "Grid" / "Text" / "Record" / "Panels" labels overdrawn by their icons (Panels now reads downwards, as in
+      DBeaver; icons only when the panel is too short)
+- [x] Results toolbar overflowed → groups that don't fit are hidden, least useful first
+- [x] Editor tabs overflowed under minimise / maximise → long titles elided, then DBeaver's » list; view toolbars drop their
+      greyed buttons first; side toolbar's bottom group no longer runs into the top one
+- [x] Double-clicking a table also expanded its tree node; the chevron hit area now matches where it is drawn
+- [x] AI Chat contents overlapped when narrow
 Still to fix (in order):
-- [ ] Results grid crushed by the Value panel at normal window sizes → Value panel ~28% of the results width, hidden
-      automatically below ~560 px, grid keeps a minimum width
-- [ ] Filter row overlaps itself (query text over icons, filter box gets negative width) → responsive layout
-- [ ] Vertical "Grid" / "Text" / "Record" / "Panels" labels overdrawn by their icons
-- [ ] Results toolbar overflows past the right edge → hide groups that don't fit
-- [ ] Editor tabs overflow under the stack's minimise / maximise buttons → elide titles, DBeaver's » list
-- [ ] Double-clicking a table also expands its tree node (DBeaver only opens it)
-- [ ] AI Chat contents overlap when the panel is narrow
-- [ ] Re-run the QA pass on Xvfb after the fixes (remember `xdotool windowfocus` before sending keys: no WM)
+- [ ] Main toolbar runs past the right edge below ~1060 px (connection name cut, Search / … buttons gone at 900 px)
+- [ ] Status line is cut at both ends at the minimum window size (900 px)
+- [~] Re-run the QA pass after the fixes (checked in headless renders at 900 / 1280 / 1440 / 1920 px; the interactive run on
+      Xvfb is still to do: remember `xdotool windowfocus` before sending keys, no WM)
+- [ ] FigCraft shows only the 1920 px workspace: add a narrow-window screen with the rules above (needs `figcraft-cli`)
 
 ## Phase D — DBeaver-exact UI (in progress, interleaved with R1)
 - [x] Rename Rowcraft → RBeaver (crates, binary, app id, docs) with migration of the old config/data dirs and
@@ -123,6 +129,9 @@ Still to fix (in order):
       migrated once
 - [~] Own 16px icon set in DBeaver's style (workbench, toolbar, results icons done; tree object icons still the old set)
 - [~] Wire the new tokens (selection, row numbers, cell new/deleted, SQL table/column/schema done; delimiter colour not)
+- [x] Splash as in DBeaver: its own 600×300 borderless window before the main one, same layout, own artwork
+- [ ] Regenerate the FigCraft file: the generator has a new "Splash" page (`splash()`), not run yet (no Python / figcraft-cli
+      on the Windows machine)
 - [ ] FigCraft: Typography/Density page still describes the old Inter / 4px look
 - [ ] FigCraft + app: Table editor (Properties / Data / Diagram tabs, vertical section list) → refs 02–04
 - [ ] FigCraft + app: ER diagram → ref 05
@@ -271,4 +280,13 @@ Still to fix (in order):
   Added the owner's MySQL connection (freedb.tech) with the password in the OS keychain.
 - 2026-12-23 — UI QA pass (paused): ran the real app on Xvfb at 1280×900, found 13 issues, fixed 5 (panel creep, panel
   proportions, shift-shortcut collisions, menu widths, submenus); the rest are listed under "UI bug pass". 86 tests pass.
-
+- 2026-12-23 — UI bug pass resumed (on Windows): the seven remaining layout / navigator bugs fixed. The fitting rules live in
+  `crates/rbeaver-app/src/fit.rs` as pure functions with unit tests; the 1920×1080 reference layout is unchanged. New GUI tests
+  `narrow_windows_keep_the_results_usable` (shots 26, 27) and `double_clicking_a_table_opens_it_without_expanding`. GUI tests now
+  take turns on the GPU: several wgpu devices at once intermittently crashed the test process on Windows. 92 tests pass, 4 live
+  ones ignored; clippy clean. Found two more overflow bugs at 900 px (main toolbar, status line).
+- 2026-12-23 — Splash rebuilt to DBeaver's (measured from the owner's DBeaver 25.0.3: 600×300, message at 60,273, 6 px progress
+  bar along the bottom, version at the name). The app's window opens as the splash and becomes the main window when it is done,
+  so nothing flashes first; checked in the real app on Windows (first start, restart, maximized restart, `--no-splash`). First
+  start now opens centred. Artwork is our own (icon + three related tables); colours are the `splash_*` tokens. The status
+  messages are timed (1.6 s), not tied to real loading steps. Not checked on Linux / macOS. 93 tests pass, clippy clean.

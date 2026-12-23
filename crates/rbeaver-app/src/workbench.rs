@@ -19,6 +19,7 @@ use egui::{Align2, Color32, Rect, Sense, Stroke, Vec2, pos2};
 use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::{Tokens, fonts, theme};
 
+use crate::fit;
 use crate::state::{AppState, Tab};
 
 pub const HEADER_H: f32 = 33.0;
@@ -274,11 +275,41 @@ fn header(
     p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, t.border));
     let font = egui::FontId::proportional(fonts::UI_SIZE);
     let mut x = r.left() + 1.0;
-    for &tab in tabs {
-        let (icon, title) = crate::app::tab_title(s, tab);
-        let g = p.layout_no_wrap(title, font.clone(), t.text);
-        let closable = editors || matches!(tab, Tab::Navigator | Tab::Files | Tab::AiChat);
-        let w = 8.0 + 16.0 + 6.0 + g.size().x + if closable { 22.0 } else { 10.0 };
+    let closable = |tab: Tab| editors || matches!(tab, Tab::Navigator | Tab::Files | Tab::AiChat);
+    let pad = |tab: Tab| 8.0 + 16.0 + 6.0 + if closable(tab) { 22.0 } else { 10.0 };
+    let titles: Vec<(Icon, String)> = tabs.iter().map(|tab| crate::app::tab_title(s, *tab)).collect();
+    let natural: Vec<f32> = tabs
+        .iter()
+        .zip(&titles)
+        .map(|(tab, (_, title))| pad(*tab) + p.layout_no_wrap(title.clone(), font.clone(), t.text).size().x)
+        .collect();
+    let at = tabs.iter().position(|tab| *tab == active).unwrap_or(0);
+    // the view's own toolbar: (all buttons, the ones that work); the greyed ones go first when space is short
+    let (all, working) = match which {
+        Stack::Left => (3.0, 1.0),
+        Stack::Files => (4.0, 1.0),
+        Stack::Editors | Stack::Right => (0.0, 0.0),
+    };
+    let room = |buttons: f32| r.width() - 12.0 - (2.0 + buttons) * 27.0;
+    let show_greyed = natural.iter().sum::<f32>() <= room(all);
+    let show_working = show_greyed || natural.get(at).is_some_and(|w| *w <= room(working));
+    let buttons = if show_greyed {
+        all
+    } else if show_working {
+        working
+    } else {
+        0.0
+    };
+    let (visible, widths) = fit::tabs(&natural, at, room(buttons));
+    for (i, w) in visible.clone().zip(widths) {
+        let tab = tabs[i];
+        let (icon, title) = (titles[i].0, &titles[i].1);
+        let closable = closable(tab);
+        let g = if w < natural[i] {
+            fit::elided(&p, title, font.clone(), t.text, w - pad(tab))
+        } else {
+            p.layout_no_wrap(title.clone(), font.clone(), t.text)
+        };
         let tr = Rect::from_min_size(pos2(x, r.top() + 1.0), Vec2::new(w, HEADER_H - 2.0));
         let resp = ui.interact(tr, ui.id().with(("tab", format!("{tab:?}"))), Sense::click());
         let selected = tab == active;
@@ -322,12 +353,35 @@ fn header(
                 ui.close();
             }
         });
+        if w < natural[i] {
+            resp.on_hover_text(title);
+        }
         x = tr.right();
+    }
+    // DBeaver's » list with the tabs that don't fit
+    if visible.len() < tabs.len() {
+        let hidden = tabs.len() - visible.len();
+        let br = Rect::from_min_size(pos2(x, r.top() + 1.0), Vec2::new(fit::TAB_MORE_W, HEADER_H - 2.0));
+        let resp = ui.interact(br, ui.id().with("tab-list"), Sense::click()).on_hover_text("Show List");
+        if resp.hovered() {
+            p.rect_filled(br.shrink(3.0), t.radius, t.elevated);
+        }
+        p.text(br.center(), Align2::CENTER_CENTER, format!("»{hidden}"), font.clone(), t.text);
+        egui::Popup::menu(&resp).show(|ui| {
+            for (i, tab) in tabs.iter().enumerate().filter(|(i, _)| !visible.contains(i)) {
+                if ui.push_id(i, |ui| ui.button(&titles[i].1)).inner.clicked() {
+                    out.select = Some(*tab);
+                }
+            }
+        });
     }
     // right side: minimise / maximise, then the view's own toolbar to their left
     let mut rx = r.right() - 6.0;
     // view toolbar buttons that RBeaver can't act on yet are drawn disabled, like DBeaver's greyed actions
     let mut btn = |icon: Icon, tip: &str, color: Color32, enabled: bool| -> bool {
+        if !(if enabled { show_working } else { show_greyed }) {
+            return false;
+        }
         let br = Rect::from_center_size(pos2(rx - 12.0, r.center().y), Vec2::splat(22.0));
         rx -= 27.0;
         let resp =

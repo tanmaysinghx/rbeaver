@@ -10,6 +10,7 @@ use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::{Tokens, fonts, grid, highlight, theme};
 
 use crate::export::{self, FileKind};
+use crate::fit;
 use crate::state::{AppState, Completion, EditorDoc, Presentation, ResultView};
 
 /// DBeaver's SQL editor gutter: statement bars and fold markers, no line numbers (DBeaver's default).
@@ -197,19 +198,28 @@ fn side_toolbar(ui: &mut egui::Ui, t: &Tokens, doc: &EditorDoc, connected: bool,
     }
     icon_button(ui, slot(4), Icon::Ai, t.accent, "AI assistant (Ctrl+I)", false);
     icon_button(ui, slot(5), Icon::Console, t.accent, "Open SQL console (Ctrl+Alt+Enter)", false);
-    // bottom group
+    // bottom group; in a short editor only the buttons clear of the top group are shown
+    let fits = |i: usize| r.bottom() - 18.0 - i as f32 * 27.0 >= r.top() + 18.0 + 6.0 * 27.0;
     let bslot = |i: usize| Rect::from_center_size(pos2(x, r.bottom() - 18.0 - i as f32 * 27.0), Vec2::splat(24.0));
-    icon_button(ui, bslot(0), Icon::Outline, t.accent, "Show outline", false);
-    if icon_button(ui, bslot(1), Icon::FormatSql, t.accent, "Format SQL (Shift+Ctrl+F)", true).clicked() {
+    if fits(0) {
+        icon_button(ui, bslot(0), Icon::Outline, t.accent, "Show outline", false);
+    }
+    if fits(1) && icon_button(ui, bslot(1), Icon::FormatSql, t.accent, "Format SQL (Shift+Ctrl+F)", true).clicked() {
         actions.push(ResAction::Format);
     }
-    icon_button(ui, bslot(2), Icon::Problems, t.accent, "Show problems", false);
-    icon_button(ui, bslot(3), Icon::Export, t.accent, "Export SQL script", false);
+    if fits(2) {
+        icon_button(ui, bslot(2), Icon::Problems, t.accent, "Show problems", false);
+    }
+    if fits(3) {
+        icon_button(ui, bslot(3), Icon::Export, t.accent, "Export SQL script", false);
+    }
     let dots = bslot(4);
-    for i in 0..4 {
+    for i in 0..if fits(4) { 4 } else { 0 } {
         ui.painter().circle_filled(pos2(dots.left() + 6.0 + i as f32 * 4.0, dots.center().y), 0.9, t.text_muted);
     }
-    icon_button(ui, bslot(5), Icon::Gear, t.accent, "SQL editor settings", false);
+    if fits(5) {
+        icon_button(ui, bslot(5), Icon::Gear, t.accent, "SQL editor settings", false);
+    }
 }
 
 /// Result `idx` rendered as text in display order, plus the row count.
@@ -555,15 +565,15 @@ fn results(
         p.hline(r.x_range(), r.top() + 0.5, egui::Stroke::new(1.0, t.border));
         icons::paint(&p, Rect::from_center_size(pos2(r.left() + 12.0, r.center().y), Vec2::splat(14.0)), Icon::Filter, t.filter_sql);
         let sql = doc.results[i].sql.split_whitespace().collect::<Vec<_>>().join(" ");
-        let mut job = egui::text::LayoutJob::simple_singleline(sql, egui::FontId::proportional(12.0), t.filter_sql);
-        job.wrap = egui::text::TextWrapping { max_width: 230.0, max_rows: 1, break_anywhere: true, overflow_character: Some('…') };
-        let g = p.layout_job(job);
-        p.galley(pos2(r.left() + 24.0, r.center().y - g.size().y / 2.0), g, t.filter_sql);
-        let box_left = r.left() + 270.0;
+        let fr = fit::filter_row(r.width());
+        if fr.query_w > 0.0 {
+            let g = fit::elided(&p, &sql, egui::FontId::proportional(12.0), t.filter_sql, fr.query_w);
+            p.galley(pos2(r.left() + 24.0, r.center().y - g.size().y / 2.0), g, t.filter_sql);
+        }
+        let box_left = r.left() + fr.box_left;
         p.vline(box_left - 22.0, (r.top() + 5.0)..=(r.bottom() - 5.0), egui::Stroke::new(1.0, t.border));
         icons::paint(&p, Rect::from_center_size(pos2(box_left - 10.0, r.center().y), Vec2::splat(13.0)), Icon::Expand, t.text_secondary);
-        let right_tools = 5.0 * 26.0 + 40.0;
-        let box_rect = Rect::from_min_max(pos2(box_left, r.top() + 3.0), pos2(r.right() - right_tools - 40.0, r.bottom() - 3.0));
+        let box_rect = Rect::from_min_max(pos2(box_left, r.top() + 3.0), pos2(r.left() + fr.box_right, r.bottom() - 3.0));
         p.rect_filled(box_rect, 0.0, t.filter_bg);
         let meta = &mut doc.meta[i];
         let has_filter = !meta.filter.trim().is_empty();
@@ -595,9 +605,11 @@ fn results(
             meta.filter.clear();
             actions.push(ResAction::ApplyFilter(i));
         }
-        icon_button(ui, slot(&mut bx, 22.0), Icon::Filter, t.accent, "Filter settings", false);
-        icon_button(ui, slot(&mut bx, 22.0), Icon::Prev, t.icon_secondary, "Back", false);
-        icon_button(ui, slot(&mut bx, 22.0), Icon::Next, t.icon_secondary, "Forward", false);
+        if fr.nav {
+            icon_button(ui, slot(&mut bx, 22.0), Icon::Filter, t.accent, "Filter settings", false);
+            icon_button(ui, slot(&mut bx, 22.0), Icon::Prev, t.icon_secondary, "Back", false);
+            icon_button(ui, slot(&mut bx, 22.0), Icon::Next, t.icon_secondary, "Forward", false);
+        }
         icon_button(
             ui,
             Rect::from_min_size(pos2(r.right() - 28.0, r.top() + 2.0), Vec2::new(24.0, FILTER_H - 4.0)),
@@ -631,7 +643,14 @@ fn results(
         },
     );
 
-    // ---- right: Panels strip and the Value panel
+    // ---- right: Panels strip and the Value panel (hidden while the results are too narrow, unless asked for)
+    let results_w = ui.available_width();
+    let roomy = results_w >= fit::VALUE_PANEL_MIN_RESULTS;
+    let show_value = doc.value_panel && (roomy || doc.value_panel_forced);
+    let toggle_value = |doc: &mut EditorDoc| {
+        doc.value_panel = !show_value;
+        doc.value_panel_forced = !show_value && !roomy;
+    };
     egui::Panel::right(egui::Id::new(("panels-strip", id)))
         .exact_size(PANELS_W)
         .resizable(false)
@@ -639,14 +658,15 @@ fn results(
         .show(ui, |ui| {
             let r = ui.max_rect();
             let p = ui.painter().clone();
-            let br = Rect::from_min_size(pos2(r.left() + 1.0, r.top() + 4.0), Vec2::new(r.width() - 2.0, 74.0));
-            if doc.value_panel {
+            let label_h = p.layout_no_wrap("Panels".into(), font.clone(), t.text).size().x;
+            let br = Rect::from_min_size(pos2(r.left() + 1.0, r.top() + 4.0), Vec2::new(r.width() - 2.0, 28.0 + label_h));
+            if show_value {
                 p.rect(br, 0.0, t.tab_active, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
             }
             icons::paint(&p, Rect::from_center_size(pos2(br.center().x, br.top() + 11.0), Vec2::splat(14.0)), Icon::Panels, t.accent);
-            vertical_text(&p, pos2(br.center().x, br.top() + 46.0), "Panels", t.text);
+            vertical_text(&p, pos2(br.center().x, br.top() + 22.0), "Panels", t.text, true);
             if ui.interact(br, ui.id().with("panels-toggle"), Sense::click()).on_hover_text("Show/hide panels").clicked() {
-                doc.value_panel = !doc.value_panel;
+                toggle_value(doc);
             }
             let icons_list = [
                 (Icon::Grid, "Metadata"),
@@ -657,19 +677,21 @@ fn results(
             ];
             for (k, (ic, tip)) in icons_list.into_iter().enumerate() {
                 let sr = Rect::from_center_size(pos2(r.center().x, br.bottom() + 16.0 + k as f32 * 22.0), Vec2::splat(20.0));
-                let on = k == 4 && doc.value_panel;
+                let on = k == 4 && show_value;
                 if on {
                     p.rect(sr, 0.0, t.tab_active, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
                 }
                 if icon_button(ui, sr, ic, t.accent, tip, k == 4).clicked() {
-                    doc.value_panel = !doc.value_panel;
+                    toggle_value(doc);
                 }
             }
         });
-    if doc.value_panel {
+    if show_value {
+        let (default_w, max_w) = fit::value_panel_width(results_w, VTABS_W + PANELS_W);
         egui::Panel::right(egui::Id::new(("value-panel", id)))
             .resizable(true)
-            .default_size(285.0)
+            .default_size(default_w)
+            .size_range(default_w.min(120.0)..=max_w)
             .frame(egui::Frame::new().fill(t.editor_chrome).inner_margin(Margin { left: 6, right: 2, top: 4, bottom: 0 }))
             .show(ui, |ui| value_panel(ui, doc, t, i));
     }
@@ -687,9 +709,12 @@ fn results(
                 (Presentation::Text, Icon::TextView, "Text", true),
                 (Presentation::Record, Icon::Record, "Record", false),
             ];
+            let label_h = |label: &str| p.layout_no_wrap(label.into(), font.clone(), t.text).size().x;
+            // too short for the labels: icons only
+            let labels = tabs.iter().map(|(_, _, l, _)| 26.0 + label_h(l)).sum::<f32>() + 8.0 <= r.height();
             let mut y = r.top() + 4.0;
             for (pres, icon, label, top) in tabs {
-                let h = 26.0 + p.layout_no_wrap(label.into(), font.clone(), t.text).size().x;
+                let h = if labels { 26.0 + label_h(label) } else { 22.0 };
                 let tr = if top {
                     let tr = Rect::from_min_size(pos2(r.left() + 1.0, y), Vec2::new(r.width() - 2.0, h));
                     y += h;
@@ -701,11 +726,13 @@ fn results(
                 if on {
                     p.rect(tr, 0.0, t.tab_active, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
                 }
-                let resp = ui.interact(tr, ui.id().with(("pres", label)), Sense::click());
+                let resp = ui.interact(tr, ui.id().with(("pres", label)), Sense::click()).on_hover_text(label);
                 if resp.clicked() {
                     doc.presentation = pres;
                 }
-                vertical_text(&p, pos2(tr.center().x, tr.top() + (h - 22.0) / 2.0 + 2.0), label, t.text);
+                if labels {
+                    vertical_text(&p, pos2(tr.center().x, tr.top() + 4.0), label, t.text, false);
+                }
                 icons::paint(&p, Rect::from_center_size(pos2(tr.center().x, tr.bottom() - 11.0), Vec2::splat(14.0)), icon, t.accent);
             }
         });
@@ -765,13 +792,18 @@ const STATUS_LINE_H: f32 = 22.0;
 const VTABS_W: f32 = 22.0;
 const PANELS_W: f32 = 22.0;
 
-/// Text drawn bottom-to-top (DBeaver's vertical tab labels), centred on `center.x`, starting at `top`.
-fn vertical_text(p: &egui::Painter, top_center: egui::Pos2, text: &str, color: egui::Color32) {
+/// DBeaver's vertical tab labels, occupying the text's width downwards from `top_center`. Grid / Text / Record read
+/// upwards, Panels reads downwards (`down`).
+fn vertical_text(p: &egui::Painter, top_center: egui::Pos2, text: &str, color: egui::Color32, down: bool) {
     let g = p.layout_no_wrap(text.to_owned(), egui::FontId::proportional(fonts::UI_SIZE), color);
     let (w, h) = (g.size().x, g.size().y);
-    // rotated −90°: the galley's left edge ends at the bottom
-    let pos = pos2(top_center.x - h / 2.0, top_center.y + w);
-    p.add(egui::Shape::Text(egui::epaint::TextShape::new(pos, g, color).with_angle(-std::f32::consts::FRAC_PI_2)));
+    // the galley rotates around its top-left corner: −90° puts that corner at the bottom left, +90° at the top right
+    let (pos, angle) = if down {
+        (pos2(top_center.x + h / 2.0, top_center.y), std::f32::consts::FRAC_PI_2)
+    } else {
+        (pos2(top_center.x - h / 2.0, top_center.y + w), -std::f32::consts::FRAC_PI_2)
+    };
+    p.add(egui::Shape::Text(egui::epaint::TextShape::new(pos, g, color).with_angle(angle)));
 }
 
 /// The results toolbar: Refresh ▾ │ Save ▾ Cancel │ edit / add / copy / delete row │ first prev next last │ ⤢ │
@@ -791,6 +823,22 @@ fn results_toolbar(
     let mut x = r.left() + 4.0;
     let pending = doc.meta[i].changes.len();
     let running = doc.running;
+    // Groups that don't fit are hidden, least useful first. Widths mirror the drawing code below.
+    let text_w = |s: &str| p.layout_no_wrap(s.to_owned(), font.clone(), t.text).size().x;
+    const SEP: f32 = 8.0;
+    let widths = [
+        text_w("Refresh") + 50.0,
+        SEP + text_w("Save") + 50.0 + text_w("Cancel") + 34.0,
+        SEP + 4.0 * 27.0,
+        SEP + 4.0 * 27.0,
+        SEP + 27.0,
+        SEP + text_w("Export data") + 52.0,
+        SEP + 30.0,
+        78.0,
+        70.0,
+    ];
+    let [_, _, show_rows, show_nav, show_max, show_export, show_gear, show_fetch, show_count] =
+        fit::visible_groups(widths, &[4, 6, 3, 8, 7, 5, 2], r.width() - 8.0);
     let labeled =
         |ui: &mut egui::Ui, x: &mut f32, icon: Icon, color: egui::Color32, label: &str, tip: &str, enabled: bool, dropdown: bool| -> bool {
             let g = p.layout_no_wrap(label.to_owned(), font.clone(), if enabled { t.text } else { t.text_muted });
@@ -834,7 +882,6 @@ fn results_toolbar(
         doc.meta[i].changes.clear();
         doc.grid.editing = None;
     }
-    sep(&mut x);
     let sel = doc.grid.selected_row();
     let total = doc.results[i].rows.len() + doc.meta[i].changes.inserts.len();
     let ib = |ui: &mut egui::Ui, x: &mut f32, icon: Icon, color: egui::Color32, tip: &str, enabled: bool| -> bool {
@@ -842,97 +889,112 @@ fn results_toolbar(
         *x += 27.0;
         icon_button(ui, br, icon, color, tip, enabled).clicked()
     };
-    if ib(ui, &mut x, Icon::RowEdit, t.accent, "Edit cell", editable && doc.grid.selected.is_some_and(|(_, c)| c > 0))
-        && let Some((row, c)) = doc.grid.selected
-    {
-        let ri = doc.grid.row_at(row);
-        let v = doc.meta[i].changes.get(&doc.results[i], ri, c - 1).clone();
-        doc.grid.editing = Some((ri, c - 1, if v.is_null() { String::new() } else { v.to_string() }, false));
-    }
-    if ib(ui, &mut x, Icon::RowAdd, t.accent, "Add row", editable) {
-        let row = doc.meta[i].changes.add_row(&doc.results[i]);
-        doc.grid.selected = Some((row, 1));
-    }
-    ib(ui, &mut x, Icon::RowCopy, t.accent, "Duplicate row", false);
-    if ib(ui, &mut x, Icon::RowDelete, t.danger, "Delete row", editable && sel.is_some())
-        && let Some(row) = sel
-    {
-        doc.meta[i].changes.toggle_delete(&doc.results[i], row);
-    }
-    sep(&mut x);
-    let cur = doc.grid.selected.map(|(r, _)| r);
-    let col = doc.grid.selected.map_or(1, |(_, c)| c.max(1));
-    let moves: [(Icon, &str, Option<usize>); 4] = [
-        (Icon::First, "First row", (total > 0).then_some(0)),
-        (Icon::Prev, "Previous row", cur.and_then(|c| c.checked_sub(1))),
-        (Icon::Next, "Next row", cur.map_or((total > 0).then_some(0), |c| (c + 1 < total).then_some(c + 1))),
-        (Icon::Last, "Last row", total.checked_sub(1)),
-    ];
-    for (icon, tip, target) in moves {
-        if ib(ui, &mut x, icon, t.accent, tip, target.is_some_and(|tg| Some(tg) != cur))
-            && let Some(tg) = target
+    if show_rows {
+        sep(&mut x);
+        if ib(ui, &mut x, Icon::RowEdit, t.accent, "Edit cell", editable && doc.grid.selected.is_some_and(|(_, c)| c > 0))
+            && let Some((row, c)) = doc.grid.selected
         {
-            doc.grid.selected = Some((tg, col));
+            let ri = doc.grid.row_at(row);
+            let v = doc.meta[i].changes.get(&doc.results[i], ri, c - 1).clone();
+            doc.grid.editing = Some((ri, c - 1, if v.is_null() { String::new() } else { v.to_string() }, false));
+        }
+        if ib(ui, &mut x, Icon::RowAdd, t.accent, "Add row", editable) {
+            let row = doc.meta[i].changes.add_row(&doc.results[i]);
+            doc.grid.selected = Some((row, 1));
+        }
+        ib(ui, &mut x, Icon::RowCopy, t.accent, "Duplicate row", false);
+        if ib(ui, &mut x, Icon::RowDelete, t.danger, "Delete row", editable && sel.is_some())
+            && let Some(row) = sel
+        {
+            doc.meta[i].changes.toggle_delete(&doc.results[i], row);
         }
     }
-    sep(&mut x);
-    ib(ui, &mut x, Icon::Expand, t.accent, "Maximize results panel", false);
-    sep(&mut x);
-    // Export data ▾ (copy as / save to file)
-    let g = p.layout_no_wrap("Export data".into(), font.clone(), t.text);
-    let er = Rect::from_min_size(pos2(x, r.top() + 3.0), Vec2::new(g.size().x + 50.0, RES_TOOLBAR_H - 6.0));
-    x += er.width() + 2.0;
-    let eresp = ui.interact(er, ui.id().with("export-data"), Sense::click()).on_hover_text("Export data");
-    if eresp.hovered() {
-        p.rect_filled(er, t.radius, t.elevated);
+    if show_nav {
+        sep(&mut x);
+        let cur = doc.grid.selected.map(|(r, _)| r);
+        let col = doc.grid.selected.map_or(1, |(_, c)| c.max(1));
+        let moves: [(Icon, &str, Option<usize>); 4] = [
+            (Icon::First, "First row", (total > 0).then_some(0)),
+            (Icon::Prev, "Previous row", cur.and_then(|c| c.checked_sub(1))),
+            (Icon::Next, "Next row", cur.map_or((total > 0).then_some(0), |c| (c + 1 < total).then_some(c + 1))),
+            (Icon::Last, "Last row", total.checked_sub(1)),
+        ];
+        for (icon, tip, target) in moves {
+            if ib(ui, &mut x, icon, t.accent, tip, target.is_some_and(|tg| Some(tg) != cur))
+                && let Some(tg) = target
+            {
+                doc.grid.selected = Some((tg, col));
+            }
+        }
     }
-    icons::paint(&p, Rect::from_center_size(pos2(er.left() + 12.0, er.center().y), Vec2::splat(15.0)), Icon::Export, t.accent);
-    p.galley(pos2(er.left() + 26.0, er.center().y - g.size().y / 2.0), g, t.text);
-    icons::paint(&p, Rect::from_center_size(pos2(er.right() - 10.0, er.center().y), Vec2::splat(11.0)), Icon::ChevronDown, t.text);
+    if show_max {
+        sep(&mut x);
+        ib(ui, &mut x, Icon::Expand, t.accent, "Maximize results panel", false);
+    }
     let truncated = doc.results[i].truncated;
     let fetched = doc.results[i].rows.len();
-    egui::Popup::menu(&eresp).show(|ui| {
-        ui.set_min_width(240.0);
-        if truncated {
-            ui.label(RichText::new(format!("Fetched rows only ({fetched} rows; fetch size reached)")).size(11.0).color(t.warning));
+    if show_export {
+        sep(&mut x);
+        // Export data ▾ (copy as / save to file)
+        let g = p.layout_no_wrap("Export data".into(), font.clone(), t.text);
+        let er = Rect::from_min_size(pos2(x, r.top() + 3.0), Vec2::new(g.size().x + 50.0, RES_TOOLBAR_H - 6.0));
+        x += er.width() + 2.0;
+        let eresp = ui.interact(er, ui.id().with("export-data"), Sense::click()).on_hover_text("Export data");
+        if eresp.hovered() {
+            p.rect_filled(er, t.radius, t.elevated);
+        }
+        icons::paint(&p, Rect::from_center_size(pos2(er.left() + 12.0, er.center().y), Vec2::splat(15.0)), Icon::Export, t.accent);
+        p.galley(pos2(er.left() + 26.0, er.center().y - g.size().y / 2.0), g, t.text);
+        icons::paint(&p, Rect::from_center_size(pos2(er.right() - 10.0, er.center().y), Vec2::splat(11.0)), Icon::ChevronDown, t.text);
+        egui::Popup::menu(&eresp).show(|ui| {
+            ui.set_min_width(240.0);
+            if truncated {
+                ui.label(RichText::new(format!("Fetched rows only ({fetched} rows; fetch size reached)")).size(11.0).color(t.warning));
+                ui.separator();
+            }
+            for f in Format::ALL {
+                if ui.button(format!("Copy as {}", f.label())).clicked() {
+                    actions.push(ResAction::Copy(i, f));
+                }
+            }
             ui.separator();
-        }
-        for f in Format::ALL {
-            if ui.button(format!("Copy as {}", f.label())).clicked() {
-                actions.push(ResAction::Copy(i, f));
+            for k in FileKind::ALL {
+                if ui.button(format!("{}…", k.label())).clicked() {
+                    actions.push(ResAction::SaveAs(i, k));
+                }
             }
-        }
-        ui.separator();
-        for k in FileKind::ALL {
-            if ui.button(format!("{}…", k.label())).clicked() {
-                actions.push(ResAction::SaveAs(i, k));
-            }
-        }
-    });
-    sep(&mut x);
-    let gr = Rect::from_min_size(pos2(x, r.top() + 3.0), Vec2::new(26.0, RES_TOOLBAR_H - 6.0));
-    x += 30.0;
-    icon_button(ui, gr, Icon::Gear, t.accent, "Results settings", false);
-    // fetch size box and fetch-all
-    let fr = Rect::from_min_size(pos2(x, r.top() + 3.0), Vec2::new(72.0, RES_TOOLBAR_H - 6.0));
-    x += 78.0;
-    ui.painter().rect(fr, 0.0, t.input_bg, egui::Stroke::new(1.0, t.input_border), egui::StrokeKind::Inside);
-    let mut text = fetch_size.to_string();
-    let resp = ui.put(
-        fr.shrink2(Vec2::new(6.0, 3.0)),
-        egui::TextEdit::singleline(&mut text).frame(egui::Frame::NONE).font(font.clone()).desired_width(f32::INFINITY),
-    );
-    if resp.changed()
-        && let Ok(n) = text.trim().parse::<usize>()
-        && n > 0
-    {
-        *fetch_size = n;
+        });
     }
-    let ar = Rect::from_min_size(pos2(x, r.top() + 3.0), Vec2::new(70.0, RES_TOOLBAR_H - 6.0));
-    icons::paint(&p, Rect::from_center_size(pos2(ar.left() + 10.0, ar.center().y), Vec2::splat(15.0)), Icon::FetchAll, t.accent);
-    let count = if truncated { format!("{fetched}+") } else { fetched.to_string() };
-    p.text(pos2(ar.left() + 24.0, ar.center().y), Align2::LEFT_CENTER, count, font, t.text);
-    ui.interact(ar, ui.id().with("fetch-all"), Sense::hover()).on_hover_text("Rows fetched (+ = more rows are available)");
+    if show_gear {
+        sep(&mut x);
+        let gr = Rect::from_min_size(pos2(x, r.top() + 3.0), Vec2::new(26.0, RES_TOOLBAR_H - 6.0));
+        x += 30.0;
+        icon_button(ui, gr, Icon::Gear, t.accent, "Results settings", false);
+    }
+    if show_fetch {
+        // fetch size box and fetch-all
+        let fr = Rect::from_min_size(pos2(x, r.top() + 3.0), Vec2::new(72.0, RES_TOOLBAR_H - 6.0));
+        x += 78.0;
+        ui.painter().rect(fr, 0.0, t.input_bg, egui::Stroke::new(1.0, t.input_border), egui::StrokeKind::Inside);
+        let mut text = fetch_size.to_string();
+        let resp = ui.put(
+            fr.shrink2(Vec2::new(6.0, 3.0)),
+            egui::TextEdit::singleline(&mut text).frame(egui::Frame::NONE).font(font.clone()).desired_width(f32::INFINITY),
+        );
+        if resp.changed()
+            && let Ok(n) = text.trim().parse::<usize>()
+            && n > 0
+        {
+            *fetch_size = n;
+        }
+    }
+    if show_count {
+        let ar = Rect::from_min_size(pos2(x, r.top() + 3.0), Vec2::new(70.0, RES_TOOLBAR_H - 6.0));
+        icons::paint(&p, Rect::from_center_size(pos2(ar.left() + 10.0, ar.center().y), Vec2::splat(15.0)), Icon::FetchAll, t.accent);
+        let count = if truncated { format!("{fetched}+") } else { fetched.to_string() };
+        p.text(pos2(ar.left() + 24.0, ar.center().y), Align2::LEFT_CENTER, count, font, t.text);
+        ui.interact(ar, ui.id().with("fetch-all"), Sense::hover()).on_hover_text("Rows fetched (+ = more rows are available)");
+    }
 }
 
 /// The Value panel: header tab, its toolbar, and the selected cell's full value.

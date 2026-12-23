@@ -9,6 +9,7 @@ mod editor;
 mod er;
 mod export;
 mod files_view;
+mod fit;
 mod menus;
 mod navigator;
 mod routine;
@@ -36,11 +37,11 @@ Options:
 Logs: RUST_LOG=debug for more detail. Without a terminal, logs and crash reports go to
 rbeaver.log / crash.log in the data directory.";
 
-/// Where logs and crash reports go: the portable folder, else the platform data dir.
-fn data_dir(args: &[String]) -> Option<std::path::PathBuf> {
+/// Config and data folders: inside the portable folder, else the platform's.
+fn paths(args: &[String]) -> Option<rbeaver_core::config::Paths> {
     match args.iter().position(|a| a == "--portable").and_then(|i| args.get(i + 1)) {
-        Some(dir) => Some(rbeaver_core::config::Paths::rooted(std::path::Path::new(dir)).data_dir),
-        None => rbeaver_core::config::Paths::platform().ok().map(|p| p.data_dir),
+        Some(dir) => Some(rbeaver_core::config::Paths::rooted(std::path::Path::new(dir))),
+        None => rbeaver_core::config::Paths::platform().ok(),
     }
 }
 
@@ -96,7 +97,8 @@ fn main() -> eframe::Result {
     }
     let portable = args.iter().any(|a| a == "--portable");
     let migrated = if portable { Vec::new() } else { rbeaver_core::config::Paths::migrate_legacy() };
-    let dir = data_dir(&args);
+    let paths = paths(&args);
+    let dir = paths.as_ref().map(|p| p.data_dir.clone());
     init_logging(dir.as_deref());
     for (from, to) in migrated {
         log::info!("moved {} to {}", from.display(), to.display());
@@ -116,6 +118,14 @@ fn main() -> eframe::Result {
     // `--portable <dir>`: keep the window/session state inside that folder too
     if let Some(dir) = args.iter().position(|a| a == "--portable").and_then(|i| args.get(i + 1)) {
         options.persistence_path = Some(std::path::Path::new(dir).join("data").join("app.ron"));
+    }
+    // first start: nothing saved yet, so open in the middle of the screen
+    let saved = options.persistence_path.clone().or_else(|| eframe::storage_dir("dev.artcraft.rbeaver").map(|d| d.join("app.ron")));
+    options.centered = !saved.is_some_and(|f| f.exists());
+    let splash = !args.iter().any(|a| a == "--no-splash")
+        && paths.is_none_or(|p| rbeaver_core::config::load_settings(&p).unwrap_or_default().show_splash);
+    if splash {
+        options.window_builder = Some(Box::new(splash::as_splash));
     }
     eframe::run_native("RBeaver", options, Box::new(|cc| Ok(Box::new(app::RBeaverApp::new(cc)))))
 }

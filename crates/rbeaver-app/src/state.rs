@@ -111,6 +111,8 @@ pub struct EditorDoc {
     pub presentation: Presentation,
     /// DBeaver's Value panel at the right of the results.
     pub value_panel: bool,
+    /// The user opened the Value panel although the results are too narrow to show it by default.
+    pub value_panel_forced: bool,
     /// (base WHERE, filter) of a filter re-run in flight, restored onto the result it produces.
     pub pending_filter: Option<(String, String)>,
 }
@@ -278,6 +280,9 @@ pub struct AppState {
     /// Schema names per connection for semantic SQL colours, keyed by the tree they were built from.
     semantics: HashMap<String, (usize, std::sync::Arc<rbeaver_ui::highlight::Semantics>)>,
     pub splash_started: Option<f64>,
+    /// Frames since the splash window started turning into the main window.
+    pub splash_closing: Option<u32>,
+    pub logo_small: Option<egui::TextureHandle>,
     pub show_splash: bool,
 }
 
@@ -366,6 +371,8 @@ impl AppState {
             focus_editor: None,
             semantics: HashMap::new(),
             splash_started: None,
+            splash_closing: None,
+            logo_small: None,
         }
     }
 
@@ -483,6 +490,7 @@ impl AppState {
                 saved: String::new(),
                 presentation: Presentation::Grid,
                 value_panel: true,
+                value_panel_forced: false,
                 pending_filter: None,
             },
         );

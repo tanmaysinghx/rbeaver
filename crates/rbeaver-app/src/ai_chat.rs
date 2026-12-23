@@ -6,6 +6,7 @@ use egui::{Align2, Rect, Sense, Stroke, Vec2, pos2};
 use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::{Tokens, fonts, theme};
 
+use crate::fit::elided;
 use crate::state::AppState;
 
 /// A DBeaver-style combo: leading icon, text, ▾ at the right edge.
@@ -20,8 +21,9 @@ fn combo(ui: &mut egui::Ui, t: &Tokens, rect: Rect, icon: Option<Icon>, text: &s
         icons::paint(p, Rect::from_center_size(pos2(x + 8.0, rect.center().y), Vec2::splat(16.0)), ic, t.accent);
         x += 24.0;
     }
-    p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, text, egui::FontId::proportional(12.0), t.text);
     let ax = rect.right() - 10.0;
+    let g = elided(p, text, egui::FontId::proportional(12.0), t.text, ax - 9.0 - x);
+    p.galley(pos2(x, rect.center().y - g.size().y / 2.0), g, t.text);
     p.add(egui::Shape::convex_polygon(
         vec![pos2(ax - 5.0, rect.center().y - 2.5), pos2(ax + 5.0, rect.center().y - 2.5), pos2(ax, rect.center().y + 2.5)],
         t.text_secondary,
@@ -97,7 +99,8 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
     let small = egui::FontId::proportional(12.0);
     let mut x = sel_row.left();
     for (label, enabled) in [("Select AI profile", true), ("Select model", false)] {
-        let g = ui.painter().layout_no_wrap(label.into(), small.clone(), if enabled { t.text } else { t.text_muted });
+        let room = sel_row.width() / 2.0 - 22.0;
+        let g = elided(ui.painter(), label, small.clone(), if enabled { t.text } else { t.text_muted }, room);
         ui.painter().galley(pos2(x, sel_row.center().y - g.size().y / 2.0), g.clone(), t.text);
         let ax = x + g.size().x + 8.0;
         ui.painter().add(egui::Shape::convex_polygon(
@@ -128,7 +131,8 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
     );
     let input = Rect::from_min_max(pos2(prompt.left() + 32.0, prompt.top() + 2.0), pos2(prompt.right() - 32.0, prompt.bottom()));
     ui.painter().rect(input, 0.0, t.input_bg, Stroke::new(1.0, t.input_border), egui::StrokeKind::Inside);
-    ui.painter().text(
+    // DBeaver cuts the hint at the edge of the box
+    ui.painter().with_clip_rect(input.shrink(2.0).intersect(ui.clip_rect())).text(
         pos2(input.left() + 8.0, input.center().y),
         Align2::LEFT_CENTER,
         "Press Ctrl+Enter to submit your query, press Enter to insert a new line",
@@ -139,12 +143,7 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
 
     // message area: nothing to show without an AI profile
     let body = Rect::from_min_max(pos2(inner.left(), sep_y + 1.0), pos2(inner.right(), prompt.top() - 5.0));
-    ui.painter().text(
-        body.center(),
-        Align2::CENTER_CENTER,
-        "No AI profile configured",
-        egui::FontId::proportional(fonts::UI_SIZE),
-        t.text_muted,
-    );
+    let g = elided(ui.painter(), "No AI profile configured", egui::FontId::proportional(fonts::UI_SIZE), t.text_muted, body.width());
+    ui.painter().galley(body.center() - g.size() / 2.0, g, t.text_muted);
     ui.allocate_rect(r, Sense::hover());
 }
