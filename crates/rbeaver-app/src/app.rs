@@ -9,6 +9,7 @@ use rbeaver_ui::{fonts, theme};
 use serde::{Deserialize, Serialize};
 
 use crate::dialogs::{self, Dialog};
+use crate::fit;
 use crate::state::{Action, AppState, ExecMode, Tab};
 use crate::workbench::Workbench;
 use crate::{ai_chat, editor, er, files_view, menus, navigator, routine, splash, table, workbench};
@@ -427,6 +428,14 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
         let target = current.clone().or_else(|| s.nav_selected.as_ref().and_then(|k| k.split('/').next().map(str::to_owned)));
         let target_connected = target.as_deref().is_some_and(|c| s.is_connected(c));
 
+        // Active connection's name, and which groups fit beside it. Buttons that don't work yet are hidden first, then
+        // the Commit / Rollback captions, then "Find database object"; what is left over goes to the name.
+        let font = egui::FontId::proportional(fonts::UI_SIZE);
+        let name = current.as_deref().and_then(|c| s.connection(c)).map(|c| c.name.clone()).unwrap_or_else(|| "N/A".into());
+        let text_w = |txt: &str| ui.painter().layout_no_wrap(txt.to_owned(), font.clone(), t.text).size().x;
+        let fit::MainToolbar { ai, dashboard, tx_tools, captions, find, name_w } =
+            fit::main_toolbar(ui.available_width(), text_w("SQL"), text_w("Commit") + text_w("Rollback"), text_w(&name));
+
         grip(ui);
         if tb(
             ui,
@@ -465,8 +474,10 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
             s.disconnect(c);
         }
         separator(ui);
-        tb(ui, Icon::Ai, t.accent, None, "AI assistant", false, Some(&mut |_ui: &mut egui::Ui| {}));
-        separator(ui);
+        if ai {
+            tb(ui, Icon::Ai, t.accent, None, "AI assistant", false, Some(&mut |_ui: &mut egui::Ui| {}));
+            separator(ui);
+        }
         if tb(
             ui,
             Icon::SqlScroll,
@@ -491,10 +502,14 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
         let tx = current.as_deref().and_then(|c| s.tx.get(c)).copied().unwrap_or_default();
         let can_tx = current.as_deref().is_some_and(|c| s.is_connected(c)) && tx.pending > 0;
         let conn = current.clone().unwrap_or_default();
-        if tb(ui, Icon::Commit, t.accent, Some("Commit"), "Commit (Ctrl+4)", can_tx, Some(&mut |_ui: &mut egui::Ui| {})).clicked() {
+        if tb(ui, Icon::Commit, t.accent, captions.then_some("Commit"), "Commit (Ctrl+4)", can_tx, Some(&mut |_ui: &mut egui::Ui| {}))
+            .clicked()
+        {
             s.commit(&conn);
         }
-        if tb(ui, Icon::Rollback, t.accent, Some("Rollback"), "Rollback (Ctrl+8)", can_tx, Some(&mut |_ui: &mut egui::Ui| {})).clicked() {
+        if tb(ui, Icon::Rollback, t.accent, captions.then_some("Rollback"), "Rollback (Ctrl+8)", can_tx, Some(&mut |_ui: &mut egui::Ui| {}))
+            .clicked()
+        {
             s.rollback(&conn);
         }
         let connected = current.as_deref().is_some_and(|c| s.is_connected(c));
@@ -515,9 +530,11 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
             }),
         );
         grip(ui);
-        tb(ui, Icon::Gauge, t.accent, None, "Open Dashboard", false, Some(&mut |_ui: &mut egui::Ui| {}));
-        tb(ui, Icon::Tasks, t.accent, None, "Database Tasks", false, Some(&mut |_ui: &mut egui::Ui| {}));
-        grip(ui);
+        if dashboard {
+            tb(ui, Icon::Gauge, t.accent, None, "Open Dashboard", false, Some(&mut |_ui: &mut egui::Ui| {}));
+            tb(ui, Icon::Tasks, t.accent, None, "Database Tasks", false, Some(&mut |_ui: &mut egui::Ui| {}));
+            grip(ui);
+        }
         // the commit-mode box: shows Auto / Manual and toggles on click, like DBeaver's
         let label = if !connected {
             String::new()
@@ -533,15 +550,15 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
         if bresp.on_hover_text("Switch between Auto-Commit and Manual Commit").clicked() {
             s.set_manual(&conn, !tx.manual);
         }
-        tb(ui, Icon::TxLog, t.accent, None, "Transaction log", false, Some(&mut |_ui: &mut egui::Ui| {}));
-        tb(ui, Icon::Lock, t.accent, None, "Read-only connection", false, None);
+        if tx_tools {
+            tb(ui, Icon::TxLog, t.accent, None, "Transaction log", false, Some(&mut |_ui: &mut egui::Ui| {}));
+            tb(ui, Icon::Lock, t.accent, None, "Read-only connection", false, None);
+        }
         grip(ui);
         // active connection of the current script
-        let name = current.as_deref().and_then(|c| s.connection(c)).map(|c| c.name.clone()).unwrap_or_else(|| "N/A".into());
         let mut chosen = None;
         let enabled = editor.is_some();
-        let font = egui::FontId::proportional(fonts::UI_SIZE);
-        let g = ui.painter().layout_no_wrap(name, font, if enabled { t.text } else { t.text_muted });
+        let g = fit::elided(ui.painter(), &name, font, if enabled { t.text } else { t.text_muted }, name_w);
         let (cr, cresp) = ui.allocate_exact_size(Vec2::new(g.size().x + 54.0, 30.0), if enabled { Sense::click() } else { Sense::hover() });
         if cresp.hovered() && enabled {
             ui.painter().rect_filled(cr, t.radius, t.elevated);
@@ -559,7 +576,7 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
             Icon::ChevronDown,
             t.text,
         );
-        let cresp = cresp.on_hover_text("Active datasource (connection) of this script");
+        let cresp = cresp.on_hover_text(format!("Active datasource (connection) of this script: {name}"));
         egui::Popup::menu(&cresp).show(|ui| {
             ui.set_min_width(260.0);
             for c in &s.connections {
@@ -576,7 +593,10 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
             s.connect(&c, &ctx);
         }
         grip(ui);
-        if tb(ui, Icon::Search, t.accent, None, "Find database object (Shift+Ctrl+D)", true, Some(&mut |_ui: &mut egui::Ui| {})).clicked() {
+        if find
+            && tb(ui, Icon::Search, t.accent, None, "Find database object (Shift+Ctrl+D)", true, Some(&mut |_ui: &mut egui::Ui| {}))
+                .clicked()
+        {
             ctx.memory_mut(|m| m.request_focus(egui::Id::new("nav-filter")));
         }
 
@@ -586,7 +606,7 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
             let edit = egui::TextEdit::singleline(&mut s.nav_filter)
                 .id(egui::Id::new("search-objects"))
                 .hint_text("Search")
-                .desired_width(if wide { 220.0 } else { 0.0 });
+                .desired_width(if wide { (ui.available_width() - 40.0).clamp(0.0, 220.0) } else { 0.0 });
             ui.add(edit);
             if tb(ui, Icon::Search, t.icon, None, "Search (Ctrl+H)", true, None).clicked() {
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new("search-objects")));
@@ -619,10 +639,11 @@ fn status_bar(ui: &mut egui::Ui, s: &AppState, wb: &Workbench, tz: &str, locale:
         segs.push((format!("Sel: {} | {sel_lines}", sel.chars().count()), 140.0));
     }
     // segments are right-aligned in DBeaver, each followed by a keyline; a grip closes the line
-    let mut x = r.right() - 330.0;
     let widths: Vec<f32> =
         segs.iter().map(|(txt, min)| (p.layout_no_wrap(txt.clone(), font.clone(), t.status_text).size().x + 20.0).max(*min)).collect();
-    x -= widths.iter().sum::<f32>();
+    // DBeaver leaves 330 px free at the right; a narrow window gives that up first
+    let total = widths.iter().sum::<f32>();
+    let mut x = r.right() - total - (r.width() - total).clamp(14.0, 330.0);
     for ((txt, _), w) in segs.iter().zip(widths) {
         p.vline(x, (r.top() + 4.0)..=(r.bottom() - 4.0), Stroke::new(1.0, t.border));
         p.text(pos2(x + 10.0, r.center().y), Align2::LEFT_CENTER, txt, font.clone(), t.status_text);

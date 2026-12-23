@@ -103,9 +103,11 @@ QA run of the real app at 1280×900 on Xvfb (`--portable` scratch profile). Fixe
       greyed buttons first; side toolbar's bottom group no longer runs into the top one
 - [x] Double-clicking a table also expanded its tree node; the chevron hit area now matches where it is drawn
 - [x] AI Chat contents overlapped when narrow
+- [x] Main toolbar ran past the right edge when narrow → buttons that don't work yet go first, then the connection name is cut
+- [x] Status line was cut at 900 px → it gives up DBeaver's free space at the right first
 Still to fix (in order):
-- [ ] Main toolbar runs past the right edge below ~1060 px (connection name cut, Search / … buttons gone at 900 px)
-- [ ] Status line is cut at both ends at the minimum window size (900 px)
+- [ ] On Windows the time zone comes from the Unix `date` command: without it the status line says UTC and "fetched … on"
+      shows UTC times
 - [~] Re-run the QA pass after the fixes (checked in headless renders at 900 / 1280 / 1440 / 1920 px; the interactive run on
       Xvfb is still to do: remember `xdotool windowfocus` before sending keys, no WM)
 - [ ] FigCraft shows only the 1920 px workspace: add a narrow-window screen with the rules above (needs `figcraft-cli`)
@@ -290,3 +292,5 @@ Still to fix (in order):
   so nothing flashes first; checked in the real app on Windows (first start, restart, maximized restart, `--no-splash`). First
   start now opens centred. Artwork is our own (icon + three related tables); colours are the `splash_*` tokens. The status
   messages are timed (1.6 s), not tied to real loading steps. Not checked on Linux / macOS. 93 tests pass, clippy clean.
+- 2026-12-23 — Main toolbar and status line fit the minimum window (900 px); unchanged at 1280 px and above. 94 tests pass,
+  clippy clean.

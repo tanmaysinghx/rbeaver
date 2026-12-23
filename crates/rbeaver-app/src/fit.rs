@@ -63,6 +63,42 @@ pub fn visible_groups<const N: usize>(widths: [f32; N], drop_order: &[usize], av
     on
 }
 
+/// What the main toolbar shows at a given width.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MainToolbar {
+    pub ai: bool,
+    pub dashboard: bool,
+    /// Transaction log and read-only lock.
+    pub tx_tools: bool,
+    /// "Commit" / "Rollback" next to their icons.
+    pub captions: bool,
+    pub find: bool,
+    /// Room for the active connection's name.
+    pub name_w: f32,
+}
+
+/// `sql`, `tx` and `name` are the text widths of "SQL", of "Commit" + "Rollback", and of the connection's name.
+pub fn main_toolbar(w: f32, sql: f32, tx: f32, name: f32) -> MainToolbar {
+    // metrics of `tb`, `grip` and `separator` in app.rs
+    const BTN: f32 = 26.0;
+    const DROP: f32 = 42.0;
+    const CAPTION: f32 = 8.0;
+    const GRIP: f32 = 8.0;
+    const SEP: f32 = 9.0;
+    const NAME_MIN: f32 = 60.0;
+    const SEARCH: f32 = 64.0; // the quick search at the right edge
+    let connections = GRIP + DROP + SEP + 3.0 * BTN + SEP;
+    let transactions = GRIP + 3.0 * DROP + GRIP + 150.0;
+    let base = connections + DROP + CAPTION + sql + transactions + GRIP + 54.0 + GRIP + SEARCH;
+    let name_min = name.min(NAME_MIN);
+    let widths = [base + name_min, DROP + SEP, 2.0 * DROP + GRIP, DROP + BTN, 2.0 * CAPTION + tx, DROP, name - name_min];
+    // a long name gives way before anything that works, but after the buttons that don't
+    let [_, ai, dashboard, tx_tools, captions, find, _] = visible_groups(widths, &[1, 2, 3, 6, 4, 5], w);
+    let used = widths[0] - name_min
+        + [(ai, 1), (dashboard, 2), (tx_tools, 3), (captions, 4), (find, 5)].iter().filter(|g| g.0).map(|g| widths[g.1]).sum::<f32>();
+    MainToolbar { ai, dashboard, tx_tools, captions, find, name_w: (w - used).clamp(12.0, name.max(12.0)) }
+}
+
 /// Narrowest a long title's tab gets before tabs start moving into the » list ("<connection> Script-1" stays readable).
 const TAB_MIN: f32 = 220.0;
 /// Room for the "»12" button.
@@ -139,6 +175,17 @@ mod tests {
             assert!(f.box_right - f.box_left >= 100.0, "{w}: {f:?}");
             assert!(f.box_right <= w as f32 - 108.0, "{w}: {f:?}");
         }
+    }
+
+    #[test]
+    fn main_toolbar_keeps_the_working_buttons() {
+        let all = main_toolbar(1920.0, 25.0, 105.0, 110.0);
+        assert_eq!(all, MainToolbar { ai: true, dashboard: true, tx_tools: true, captions: true, find: true, name_w: 110.0 });
+        let min = main_toolbar(900.0, 25.0, 105.0, 110.0);
+        assert!(!min.ai && !min.dashboard && !min.tx_tools && min.find, "{min:?}");
+        assert!(min.name_w >= 60.0, "{min:?}");
+        // a very long connection name is cut, whatever the window size
+        assert!(main_toolbar(900.0, 25.0, 105.0, 2000.0).name_w < 300.0);
     }
 
     #[test]
