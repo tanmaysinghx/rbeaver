@@ -11,11 +11,11 @@ use rbeaver_core::edit::{self, ChangeSet, TableSource};
 use rbeaver_core::history::{History, HistoryEntry};
 use rbeaver_core::scripts::ScriptStore;
 use rbeaver_core::sql;
-use rbeaver_core::{ConnectionConfig, DriverError, Engine, ForeignKey, ObjectNode, QueryResult, RoutineInfo, TableInfo};
+use rbeaver_core::{ConnectionConfig, DriverError, Engine, ForeignKey, HostKeyPrompt, ObjectNode, QueryResult, RoutineInfo, TableInfo};
 use rbeaver_ui::Theme;
 use rbeaver_ui::grid::GridState;
 
-use crate::secrets::{Keychain, Memory, SecretStore};
+use crate::secrets::{self, Keychain, Memory, SecretStore};
 use crate::worker::{self, Event, Request, Session};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -67,6 +67,10 @@ pub struct ResultMeta {
     pub show_script: bool,
     /// When the rows were fetched (unix seconds), for DBeaver's "… fetched - 0.005s, on <date> at <time>".
     pub fetched_at: u64,
+    /// The query may be run again to fetch further rows.
+    pub pageable: bool,
+    /// Fetching the next page failed: don't retry on every frame, only when the user asks.
+    pub page_failed: bool,
 }
 
 /// How the current result is shown: DBeaver's vertical Grid / Text / Record tabs.
@@ -258,6 +262,8 @@ pub struct AppState {
     pub events_rx: Receiver<Event>,
     /// Executions waiting for their connection to open.
     pub queued: HashMap<String, Vec<(u64, Vec<String>)>>,
+    /// Connections waiting for the user to confirm their SSH server's key.
+    pub host_keys: Vec<(String, HostKeyPrompt)>,
     pub expanded: HashSet<String>,
     pub nav_filter: String,
     pub nav_selected: Option<String>,
@@ -355,6 +361,7 @@ impl AppState {
             events_tx,
             events_rx,
             queued: HashMap::new(),
+            host_keys: Vec::new(),
             expanded: HashSet::new(),
             nav_filter: String::new(),
             nav_selected: None,
@@ -415,11 +422,19 @@ impl AppState {
         if cfg.password.is_empty() && !cfg.engine.is_file_based() {
             cfg.password = self.secrets.get(id).unwrap_or_default();
         }
+        self.fill_ssh_password(&mut cfg);
         self.conn_state.insert(id.to_string(), ConnState::Connecting);
         self.expanded.insert(id.to_string());
         let manual = self.tx.get(id).is_some_and(|t| t.manual);
         let session = worker::spawn(cfg, manual, self.events_tx.clone(), ctx.clone());
         self.sessions.insert(id.to_string(), session);
+    }
+
+    /// Take the saved SSH password or passphrase from the secret store, unless one was typed.
+    pub fn fill_ssh_password(&self, cfg: &mut ConnectionConfig) {
+        if cfg.ssh.enabled && cfg.ssh.save_credentials && cfg.ssh.password.is_empty() {
+            cfg.ssh.password = self.secrets.get(&secrets::ssh_key(&cfg.id)).unwrap_or_default();
+        }
     }
 
     pub fn disconnect(&mut self, id: &str) {
@@ -428,6 +443,7 @@ impl AppState {
         }
         self.conn_state.remove(id);
         self.queued.remove(id);
+        self.host_keys.retain(|(conn, _)| conn != id);
         if let Some(t) = self.tx.get_mut(id) {
             t.pending = 0;
         }
@@ -438,11 +454,45 @@ impl AppState {
         }
     }
 
+    fn connect_failed(&mut self, conn: String, error: String) {
+        for (editor, _) in self.queued.remove(&conn).unwrap_or_default() {
+            if let Some(d) = self.editors.get_mut(&editor) {
+                d.running = false;
+                d.error = Some(format!("Can't connect: {error}"));
+            }
+        }
+        self.toast = Some((format!("Connection failed: {error}"), false));
+        self.conn_state.insert(conn, ConnState::Failed(error));
+    }
+
+    /// The user's answer to the oldest unknown SSH host key: remember the key and connect again, or give up.
+    pub fn answer_host_key(&mut self, trust: bool, ctx: &egui::Context) {
+        if self.host_keys.is_empty() {
+            return;
+        }
+        let (conn, key) = self.host_keys.remove(0);
+        if !trust {
+            return self.connect_failed(conn, key.to_string());
+        }
+        match rbeaver_drivers::trust_host_key(&key) {
+            Ok(()) => self.connect(&conn, ctx),
+            Err(e) => self.connect_failed(conn, format!("SSH tunnel: {e}")),
+        }
+    }
+
     pub fn add_connection(&mut self, cfg: ConnectionConfig) {
         if !cfg.password.is_empty()
             && let Err(e) = self.secrets.set(&cfg.id, &cfg.password)
         {
             self.toast = Some((format!("Password not saved to the keychain ({e}); it is kept for this session only."), false));
+        }
+        let ssh_key = secrets::ssh_key(&cfg.id);
+        if !cfg.ssh.save_credentials {
+            self.secrets.delete(&ssh_key);
+        } else if !cfg.ssh.password.is_empty()
+            && let Err(e) = self.secrets.set(&ssh_key, &cfg.ssh.password)
+        {
+            self.toast = Some((format!("SSH password not saved to the keychain ({e}); it is kept for this session only."), false));
         }
         if let Some(existing) = self.connections.iter_mut().find(|c| c.id == cfg.id) {
             *existing = cfg;
@@ -455,6 +505,7 @@ impl AppState {
     pub fn delete_connection(&mut self, id: &str) {
         self.disconnect(id);
         self.secrets.delete(id);
+        self.secrets.delete(&secrets::ssh_key(id));
         self.connections.retain(|c| c.id != id);
         for doc in self.editors.values_mut() {
             if doc.conn.as_deref() == Some(id) {
@@ -615,23 +666,32 @@ impl AppState {
             doc.error = Some("Choose a connection for this script first (toolbar ▸ active connection).".into());
             return;
         };
+        let engine = self.connections.iter().find(|c| c.id == conn).map(|c| c.engine).unwrap_or(Engine::Sqlite);
         let selected = (!doc.selection.is_empty()).then(|| {
             let (a, b) = (doc.selection.start.min(doc.selection.end), doc.selection.start.max(doc.selection.end));
             doc.sql.get(a..b).unwrap_or("").to_string()
         });
         let mut statements: Vec<String> = match (mode, selected) {
-            (ExecMode::Script, _) => sql::split_statements(&doc.sql).into_iter().map(|r| doc.sql[r].to_string()).collect(),
+            (ExecMode::Script, _) => sql::split_statements_for(&doc.sql, engine).into_iter().map(|r| doc.sql[r].to_string()).collect(),
             (_, Some(sel)) if !sel.trim().is_empty() => vec![sel.trim().trim_end_matches(';').to_string()],
-            _ => sql::statement_at(&doc.sql, doc.cursor()).map(|r| vec![doc.sql[r].to_string()]).unwrap_or_default(),
+            _ => sql::statement_at_for(&doc.sql, doc.cursor(), engine).map(|r| vec![doc.sql[r].to_string()]).unwrap_or_default(),
         };
         if statements.is_empty() {
             doc.error = Some("Nothing to execute here.".into());
             return;
         }
         if mode == ExecMode::Explain {
-            let engine = self.connections.iter().find(|c| c.id == conn).map(|c| c.engine);
-            let prefix = if engine == Some(Engine::Sqlite) { "EXPLAIN QUERY PLAN " } else { "EXPLAIN " };
-            statements = statements.into_iter().take(1).map(|s| format!("{prefix}{s}")).collect();
+            statements.truncate(1);
+            let prefix = match engine {
+                Engine::Sqlite => "EXPLAIN QUERY PLAN ",
+                Engine::Oracle => "EXPLAIN PLAN FOR ",
+                _ => "EXPLAIN ",
+            };
+            statements[0].insert_str(0, prefix);
+            if engine == Engine::Oracle {
+                // EXPLAIN only stores the plan; this shows it
+                statements.push("SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY())".into());
+            }
         }
         self.run_statements(editor, statements, ctx);
     }
@@ -658,6 +718,20 @@ impl AppState {
             self.queued.entry(conn.clone()).or_default().push((editor, statements));
             self.connect(&conn, ctx);
         }
+    }
+
+    /// Fetch the next page of a result (`all`: every remaining row) by running its query again, as DBeaver does.
+    pub fn fetch_more(&mut self, editor: u64, idx: usize, all: bool) {
+        let fetch_size = if all { usize::MAX } else { self.settings.fetch_size };
+        let Some(doc) = self.editors.get_mut(&editor) else { return };
+        let (Some(conn), Some(r), Some(m)) = (&doc.conn, doc.results.get(idx), doc.meta.get_mut(idx)) else { return };
+        let Some(session) = self.sessions.get(conn) else { return };
+        if doc.running || !r.truncated || !m.pageable || !matches!(self.conn_state.get(conn), Some(ConnState::Connected { .. })) {
+            return;
+        }
+        m.page_failed = false;
+        doc.running = true;
+        session.send(Request::FetchMore { editor, idx, sql: r.sql.clone(), skip: r.rows.len(), fetch_size });
     }
 
     pub fn engine_of(&self, conn: &str) -> Engine {
@@ -827,6 +901,7 @@ impl AppState {
                 vec![format!("DROP TRIGGER IF EXISTS {}", engine.quote_ident(&r.name)), edited.to_string()]
             }
             Engine::Sqlite => vec![edited.to_string()],
+            Engine::Oracle => sql::split_statements_for(edited, engine).into_iter().map(|rg| edited[rg].to_string()).collect(),
             // MySQL/MariaDB bodies contain internal `;` inside BEGIN … END; only split a leading DROP from CREATE.
             Engine::MySql | Engine::MariaDb => {
                 let upper = edited.to_ascii_uppercase();
@@ -959,14 +1034,11 @@ impl AppState {
                 }
                 Event::ConnectFailed { conn, error } => {
                     self.sessions.remove(&conn);
-                    for (editor, _) in self.queued.remove(&conn).unwrap_or_default() {
-                        if let Some(d) = self.editors.get_mut(&editor) {
-                            d.running = false;
-                            d.error = Some(format!("Can't connect: {error}"));
-                        }
+                    match error {
+                        // queued statements wait for the answer
+                        DriverError::HostKey(key) => self.host_keys.push((conn, *key)),
+                        e => self.connect_failed(conn, e.to_string()),
                     }
-                    self.toast = Some((format!("Connection failed: {error}"), false));
-                    self.conn_state.insert(conn, ConnState::Failed(error));
                 }
                 Event::Tree { conn, tree } => match tree {
                     Ok(tree) => {
@@ -1003,7 +1075,16 @@ impl AppState {
                                         .duration_since(std::time::UNIX_EPOCH)
                                         .map(|d| d.as_secs())
                                         .unwrap_or(0);
-                                    doc.meta.push(ResultMeta { source, filter, base_where, tail, fetched_at, ..Default::default() });
+                                    let pageable = r.truncated && sql::can_run_again(&r.sql);
+                                    doc.meta.push(ResultMeta {
+                                        source,
+                                        filter,
+                                        base_where,
+                                        tail,
+                                        fetched_at,
+                                        pageable,
+                                        ..Default::default()
+                                    });
                                     doc.results.push(r);
                                     doc.view = ResultView::Result(doc.results.len() - 1);
                                 }
@@ -1017,6 +1098,32 @@ impl AppState {
                     }
                     if let Some(conn) = ddl {
                         self.refresh(&conn);
+                    }
+                }
+                Event::Fetched { editor, idx, sql, skip, result } => {
+                    let Some(doc) = self.editors.get_mut(&editor) else { continue };
+                    doc.running = false;
+                    let (Some(r), Some(m)) = (doc.results.get_mut(idx), doc.meta.get_mut(idx)) else { continue };
+                    if r.sql != sql || r.rows.len() != skip {
+                        continue; // the answer to a result that is gone
+                    }
+                    match result {
+                        Ok(mut page) => {
+                            if matches!(doc.view, ResultView::Result(i) if i == idx) {
+                                doc.grid.rows_added(skip, page.rows.len());
+                            }
+                            r.rows.append(&mut page.rows);
+                            r.truncated = page.truncated;
+                        }
+                        Err(e) => {
+                            m.page_failed = true;
+                            let text = if matches!(e, DriverError::Cancelled) {
+                                "Fetching cancelled.".into()
+                            } else {
+                                format!("Fetch failed: {e}")
+                            };
+                            self.toast = Some((text, false));
+                        }
                     }
                 }
                 Event::Finished { editor } => {

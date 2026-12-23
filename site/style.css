@@ -1,0 +1,100 @@
+@font-face{font-family:"Noto Sans";src:url(fonts/sans.woff2) format("woff2");font-weight:400;font-display:swap}
+@font-face{font-family:"Noto Sans";src:url(fonts/sans-bold.woff2) format("woff2");font-weight:700;font-display:swap}
+@font-face{font-family:"Noto Sans Mono";src:url(fonts/mono.woff2) format("woff2");font-display:swap}
+
+:root{color-scheme:light;--orange:#f07f2e;--navy:#17253a;--ink:#17253a;--soft:#4b5768;--line:#dfe2e7;--gutter:max(5vw,18px)}
+*{box-sizing:border-box;min-width:0}
+html{scroll-behavior:smooth;scroll-padding-top:80px}
+body{margin:0;background:#fff;color:var(--ink);font:17px/1.6 "Noto Sans",system-ui,sans-serif;overflow-x:clip}
+img{display:block;max-width:100%;height:auto}
+a{color:inherit;text-underline-offset:3px}
+h1,h2,p,ul,dl,dd,figure,pre{margin:0;padding:0}
+ul{list-style:none}
+h1{font-size:clamp(36px,5.2vw,64px);line-height:1.05;letter-spacing:-.02em;text-wrap:balance}
+h2{font-size:clamp(28px,3.3vw,42px);line-height:1.12;letter-spacing:-.015em;text-wrap:balance}
+:focus-visible{outline:3px solid #2160bb;outline-offset:3px}
+.skip{position:absolute;left:-999px}
+.skip:focus{left:12px;top:12px;z-index:9;background:#fff;padding:8px 14px}
+
+/* content is at most 1240px wide; backgrounds reach the edges */
+header,.hero,.band,footer{padding-inline:max(var(--gutter),calc((100vw - 1240px)/2))}
+
+header{position:sticky;top:0;z-index:5;background:#fff;display:flex;align-items:center;justify-content:space-between;gap:16px;height:64px}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:20px;text-decoration:none}
+nav{display:flex;align-items:center;gap:clamp(4px,1.6vw,18px)}
+nav a{text-decoration:none;font-size:16px;padding:10px 8px}
+nav a:hover{text-decoration:underline}
+
+.hero{background:linear-gradient(var(--orange) calc(100% - 220px),#fff 0);padding-top:clamp(36px,5vw,72px);padding-bottom:0}
+.intro{display:grid;grid-template-columns:1.15fr 1fr;gap:clamp(20px,4vw,64px);align-items:end}
+.intro p{font-size:19px;line-height:1.5}
+.actions{display:flex;flex-wrap:wrap;gap:12px;margin:22px 0 14px}
+.btn{display:inline-flex;align-items:center;min-height:48px;padding:0 22px;border-radius:6px;font-weight:700;font-size:17px;text-decoration:none;background:var(--navy);color:#fff;border:2px solid var(--navy)}
+.btn:hover{background:#0c1626}
+.btn.line{background:none;color:var(--navy)}
+.btn.line:hover{background:#17253a1f}
+.intro .note{font-size:16px}
+
+.compare{position:relative;margin-top:clamp(28px,4vw,52px);aspect-ratio:16/9;border-radius:10px;overflow:hidden;box-shadow:0 0 0 1px #17253a33,0 28px 60px -18px #17253a80;touch-action:pan-y}
+.compare img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object-position:left top}
+.compare .dark{clip-path:inset(0 0 0 var(--x))}
+.handle{position:absolute;inset:0 auto 0 var(--x);width:3px;margin-left:-1.5px;background:var(--orange)}
+.handle::after{content:"↔";position:absolute;top:50%;left:50%;width:48px;height:48px;margin:-24px;border-radius:50%;background:var(--orange);color:var(--navy);display:grid;place-items:center;font:700 22px/1 system-ui,sans-serif;box-shadow:0 2px 10px #0006}
+.compare input{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:ew-resize;touch-action:pan-y}
+.compare:focus-within{outline:3px solid #2160bb;outline-offset:3px}
+.caption{padding-block:18px 0;color:var(--soft);font-size:15px}
+
+.band{padding-block:clamp(56px,7vw,104px)}
+.lead{margin-top:14px;max-width:62ch;color:var(--soft);font-size:18px}
+
+dl{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:34px 40px;margin-top:40px}
+dd{margin-top:12px}
+kbd{display:inline-grid;place-items:center;min-width:48px;height:48px;padding:0 13px;margin:0 7px 0 0;font:700 16px/1 "Noto Sans",system-ui,sans-serif;background:#fff;border:2px solid var(--navy);border-bottom-width:5px;border-radius:8px}
+
+.features{background:#fff0e4}
+article{display:grid;grid-template-columns:5fr 8fr;gap:clamp(24px,4vw,60px);align-items:center;margin-bottom:clamp(44px,6vw,84px)}
+article:nth-child(2){grid-template-columns:8fr 5fr}
+article:nth-child(2) img{order:-1}
+article p{margin-top:16px}
+article img{width:100%;border-radius:8px;box-shadow:0 0 0 1px #17253a26,0 18px 40px -16px #17253a59}
+.features ul{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:30px 40px;border-top:2px solid var(--navy);padding-top:34px}
+.features b{display:block}
+
+.dbs ul{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:36px 28px;margin-top:42px}
+.dbs li{display:grid;justify-items:start;gap:3px}
+.dbs li>:first-child{margin-bottom:9px}
+.dbs b{font-size:20px}
+.dbs span{color:var(--soft);font-size:16px}
+.dbs .ok{color:#26701a;font-weight:700}
+.dbs .soon>:first-child{filter:grayscale(1);opacity:.55}
+
+.build{background:var(--navy);color:#fff;display:grid;grid-template-columns:4fr 7fr;gap:clamp(28px,5vw,80px);align-items:center}
+.build>img{width:100%}
+.build p{margin-top:16px;color:#dbe1ea}
+.code{position:relative;margin-top:24px;background:#0c1626;border-radius:8px}
+pre{overflow-x:auto;padding:22px 100px 22px 22px;font:15px/1.8 "Noto Sans Mono",ui-monospace,monospace}
+code{font:inherit}
+.code button{position:absolute;top:12px;right:12px;min-height:44px;padding:0 16px;border:0;border-radius:6px;background:var(--orange);color:var(--navy);font:700 15px "Noto Sans",system-ui,sans-serif;cursor:pointer}
+.code button:hover{background:#ff9a52}
+.build :focus-visible{outline-color:#fff}
+
+footer{padding-block:36px 48px;color:var(--soft);font-size:15px}
+footer p+p{margin-top:12px;max-width:90ch}
+footer a{display:inline-block;padding:8px 0;margin-right:22px;color:var(--ink)}
+
+@media(max-width:860px){
+  .intro,article,article:nth-child(2),.build{grid-template-columns:minmax(0,1fr)}
+  article:nth-child(2) img{order:0}
+  .build>img{width:180px}
+  dl,.features ul,.dbs ul{grid-template-columns:repeat(2,minmax(0,1fr))}
+}
+@media(max-width:560px){
+  body{font-size:16px}
+  nav a{padding:10px 6px;font-size:15px}
+  nav a:nth-child(-n+2){display:none}
+  dl,.features ul{grid-template-columns:minmax(0,1fr)}
+  .compare{aspect-ratio:4/5}
+  .compare img{object-position:36% top}
+  pre{padding:70px 18px 18px;font-size:14px}
+}
+@media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}

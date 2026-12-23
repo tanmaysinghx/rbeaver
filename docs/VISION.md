@@ -135,6 +135,7 @@ both parse it. Change a colour here and both pick it up. `#RRGGBBAA` = colour wi
 | Engine SQLite | `engine_sqlite` | `#0F5B8A` | `#0F5B8A` | vendor brand |
 | Engine ClickHouse | `engine_ch` | `#F2C94C` | `#F2C94C` | vendor brand |
 | Engine SQL Server | `engine_mssql` | `#CC2927` | `#CC2927` | vendor brand |
+| Engine Oracle | `engine_oracle` | `#C74634` | `#C74634` | vendor brand |
 | Engine DuckDB | `engine_duckdb` | `#1E2327` | `#1A1D21` | vendor brand |
 | Engine DuckDB mark | `engine_duckdb_fg` | `#F5D547` | `#F5D547` | vendor brand |
 | Engine badge text | `engine_fg` | `#FFFFFF` | `#FFFFFF` | — |

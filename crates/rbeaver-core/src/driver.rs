@@ -1,17 +1,44 @@
 use std::sync::Arc;
 
+use crate::connection::Engine;
 use crate::result::QueryResult;
 
 #[derive(Debug, Clone, thiserror::Error)]
 pub enum DriverError {
     #[error("{0}")]
     Connect(String),
+    /// The SSH server isn't known yet; the user decides whether to trust its key.
+    #[error("{0}")]
+    HostKey(Box<HostKeyPrompt>),
     #[error("{0}")]
     Query(String),
     #[error("query cancelled")]
     Cancelled,
     #[error("{0} is not supported yet")]
     Unsupported(String),
+}
+
+/// An SSH server key that isn't in `known_hosts`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostKeyPrompt {
+    pub host: String,
+    pub port: u16,
+    /// "ssh-ed25519", "ecdsa-sha2-nistp256", …
+    pub algorithm: String,
+    /// "SHA256:…", as `ssh-keygen -lf` prints it.
+    pub fingerprint: String,
+    /// The key itself in OpenSSH format.
+    pub key: String,
+}
+
+impl std::fmt::Display for HostKeyPrompt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "The authenticity of SSH host '{}:{}' can't be established. Its {} key fingerprint is {}.",
+            self.host, self.port, self.algorithm, self.fingerprint
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -111,7 +138,7 @@ pub struct RoutineInfo {
 
 impl RoutineInfo {
     /// Generate a ready-to-run `CALL` / `SELECT` stub for this procedure or function.
-    pub fn call_snippet(&self, engine: crate::connection::Engine) -> Option<String> {
+    pub fn call_snippet(&self, engine: Engine) -> Option<String> {
         let base_name = self.name.split('(').next().unwrap_or(&self.name).trim();
         let qualified = match &self.schema {
             Some(s) => format!("{}.{}", engine.quote_ident(s), engine.quote_ident(base_name)),
@@ -129,6 +156,8 @@ impl RoutineInfo {
             .collect::<Vec<_>>()
             .join(", ");
         match self.kind.to_ascii_lowercase().as_str() {
+            "procedure" if engine == Engine::Oracle => Some(format!("BEGIN\n  {qualified}({args});\nEND;\n")),
+            "function" if engine == Engine::Oracle => Some(format!("SELECT {qualified}({args}) FROM DUAL;\n")),
             "procedure" => Some(format!("CALL {qualified}({args});\n")),
             "function" => Some(format!("SELECT {qualified}({args});\n")),
             _ => None,
@@ -149,7 +178,14 @@ pub trait Driver: Send {
     fn list_objects(&mut self) -> Result<Vec<ObjectNode>, DriverError>;
 
     /// Run one statement and fetch at most `fetch_size` rows.
-    fn execute(&mut self, sql: &str, fetch_size: usize) -> Result<QueryResult, DriverError>;
+    fn execute(&mut self, sql: &str, fetch_size: usize) -> Result<QueryResult, DriverError> {
+        self.fetch_page(sql, 0, fetch_size)
+    }
+
+    /// Run one statement, pass over the first `skip` rows and fetch at most `fetch_size` of the following ones. Later
+    /// pages run the query again, as DBeaver does, so no cursor (or transaction) stays open between pages. Only ask for
+    /// them when [`crate::sql::can_run_again`] allows it.
+    fn fetch_page(&mut self, sql: &str, skip: usize, fetch_size: usize) -> Result<QueryResult, DriverError>;
 
     fn cancel_handle(&self) -> CancelHandle;
 

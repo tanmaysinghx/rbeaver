@@ -21,6 +21,7 @@ serde.workspace = true
 log.workspace = true
 env_logger.workspace = true
 rfd = "0.18"
+jiff = "0.2"
 rust_xlsxwriter = "0.102"
 keyring = { version = "3", default-features = false, features = ["apple-native", "windows-native", "async-secret-service", "tokio", "crypto-rust"] }
 

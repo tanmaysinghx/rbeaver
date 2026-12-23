@@ -24,6 +24,7 @@ use rbeaver_core::{
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::sqlite::compact_count;
+use crate::ssh::Tunnel;
 
 const CURSOR: &str = "rbeaver_fetch";
 
@@ -35,15 +36,17 @@ pub struct PostgresDriver {
     in_tx: bool,
     /// The TLS connector, when one is configured (the cancel request must use it too).
     tls: Option<MakeRustlsConnect>,
+    /// Declared last: the connection says goodbye before its tunnel closes.
+    tunnel: Option<Arc<Tunnel>>,
 }
 
 impl PostgresDriver {
-    pub fn open(cfg: &ConnectionConfig) -> Result<Self, DriverError> {
+    pub(crate) fn open(cfg: &ConnectionConfig, tunnel: Option<Arc<Tunnel>>) -> Result<Self, DriverError> {
         let user = if cfg.user.trim().is_empty() { default_user() } else { cfg.user.trim().to_string() };
         let database = if cfg.database.trim().is_empty() { user.clone() } else { cfg.database.trim().to_string() };
         let mut pg = Config::new();
         pg.host(if cfg.host.trim().is_empty() { "localhost" } else { cfg.host.trim() })
-            .port(cfg.port.unwrap_or(5432))
+            .port(tunnel.as_ref().map_or(cfg.port.unwrap_or(5432), |t| t.addr().port()))
             .user(&user)
             .dbname(&database)
             .application_name("RBeaver")
@@ -51,11 +54,15 @@ impl PostgresDriver {
         if !cfg.password.is_empty() {
             pg.password(&cfg.password);
         }
+        if let Some(t) = &tunnel {
+            // dial the tunnel, but keep the real host name for the TLS certificate check
+            pg.hostaddr(t.addr().ip());
+        }
         let (mut client, tls) = connect(&mut pg, cfg)?;
         if cfg.read_only {
             client.batch_execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY").map_err(|e| DriverError::Connect(describe(&e)))?;
         }
-        Ok(Self { client, database, in_tx: false, tls })
+        Ok(Self { client, database, in_tx: false, tls, tunnel })
     }
 
     /// "TLSv1.3" / "not encrypted" for this session (pg_stat_ssl, PostgreSQL 9.5+).
@@ -81,18 +88,22 @@ impl PostgresDriver {
             .collect())
     }
 
-    /// `DECLARE` a cursor for `sql` and fetch `fetch_size + 1` rows from it.
-    fn fetch_with_cursor(&mut self, sql: &str, fetch_size: usize, result: &mut QueryResult) -> Result<(), postgres::Error> {
+    /// `DECLARE` a cursor for `sql`, move over `skip` rows and fetch `fetch_size + 1` rows from it.
+    fn fetch_with_cursor(&mut self, sql: &str, skip: usize, fetch_size: usize, result: &mut QueryResult) -> Result<(), postgres::Error> {
         self.client.batch_execute("BEGIN")?;
         let run = |c: &mut Client| -> Result<Vec<SimpleQueryMessage>, postgres::Error> {
             c.batch_execute(&format!("DECLARE {CURSOR} NO SCROLL CURSOR FOR {sql}"))?;
-            let msgs = c.simple_query(&format!("FETCH FORWARD {} FROM {CURSOR}", fetch_size + 1))?;
+            if skip > 0 {
+                c.batch_execute(&format!("MOVE FORWARD {skip} FROM {CURSOR}"))?;
+            }
+            let count = if fetch_size == usize::MAX { "ALL".to_string() } else { (fetch_size + 1).to_string() };
+            let msgs = c.simple_query(&format!("FETCH FORWARD {count} FROM {CURSOR}"))?;
             c.batch_execute(&format!("CLOSE {CURSOR}; COMMIT"))?;
             Ok(msgs)
         };
         match run(&mut self.client) {
             Ok(msgs) => {
-                collect(msgs, fetch_size, result);
+                collect(msgs, 0, fetch_size, result);
                 Ok(())
             }
             Err(e) => {
@@ -218,12 +229,13 @@ fn decode_hex(h: &str) -> Option<Vec<u8>> {
 }
 
 /// Fill `result` from simple-query messages (rows, row description, command tag).
-fn collect(msgs: Vec<SimpleQueryMessage>, fetch_size: usize, result: &mut QueryResult) {
+fn collect(msgs: Vec<SimpleQueryMessage>, mut skip: usize, fetch_size: usize, result: &mut QueryResult) {
     for m in msgs {
         match m {
             SimpleQueryMessage::RowDescription(cols) if result.columns.is_empty() => {
                 result.columns = cols.iter().map(|c| Column { name: c.name().to_string(), type_name: String::new() }).collect();
             }
+            SimpleQueryMessage::Row(_) if skip > 0 => skip -= 1,
             SimpleQueryMessage::Row(r) => {
                 if result.rows.len() >= fetch_size {
                     result.truncated = true;
@@ -383,7 +395,7 @@ impl Driver for PostgresDriver {
         Ok(build_tree(&self.database, schemas, relations, columns, indexes, functions))
     }
 
-    fn execute(&mut self, sql: &str, fetch_size: usize) -> Result<QueryResult, DriverError> {
+    fn fetch_page(&mut self, sql: &str, skip: usize, fetch_size: usize) -> Result<QueryResult, DriverError> {
         let started = Instant::now();
         let sql = sql.trim().trim_end_matches(';').trim_end();
         let mut result = QueryResult { sql: sql.to_string(), ..Default::default() };
@@ -399,7 +411,7 @@ impl Driver for PostgresDriver {
         let use_cursor = !self.in_tx && described.as_ref().is_some_and(|s| !s.columns().is_empty()) && cursorable(sql);
         drop(described);
         if use_cursor {
-            match self.fetch_with_cursor(sql, fetch_size, &mut result) {
+            match self.fetch_with_cursor(sql, skip, fetch_size, &mut result) {
                 Ok(()) => {
                     result.elapsed = started.elapsed();
                     return Ok(result);
@@ -410,7 +422,7 @@ impl Driver for PostgresDriver {
             }
         }
         let msgs = self.client.simple_query(sql).map_err(err)?;
-        collect(msgs, fetch_size, &mut result);
+        collect(msgs, skip, fetch_size, &mut result);
         self.track_transaction(sql);
         result.elapsed = started.elapsed();
         Ok(result)
@@ -419,11 +431,14 @@ impl Driver for PostgresDriver {
     fn cancel_handle(&self) -> CancelHandle {
         let token = self.client.cancel_token();
         let tls = self.tls.clone();
+        let tunnel = self.tunnel.clone();
         Arc::new(move || {
             // the cancel request opens its own socket (over TLS when the session uses it); keep it off the UI thread
             let token = token.clone();
             let tls = tls.clone();
+            let tunnel = tunnel.clone();
             std::thread::spawn(move || {
+                let _open_until_sent = tunnel;
                 let res = match tls {
                     Some(t) => token.cancel_query(t),
                     None => token.cancel_query(NoTls),
@@ -709,20 +724,20 @@ mod tests {
     fn live_server_tls_modes() {
         let Some(mut cfg) = live_cfg("RBEAVER_PG_TLS_TEST") else { return };
         cfg.ssl.mode = SslMode::Require;
-        let mut d = PostgresDriver::open(&cfg).unwrap();
+        let mut d = PostgresDriver::open(&cfg, None).unwrap();
         let v = d.server_version().unwrap();
         assert!(v.contains("TLSv1."), "require must encrypt: {v}");
         // a query and a cancel request over the TLS session
         assert_eq!(d.execute("select 1", 1).unwrap().rows.len(), 1);
         (d.cancel_handle())();
         cfg.ssl.mode = SslMode::Default;
-        let v = PostgresDriver::open(&cfg).unwrap().server_version().unwrap();
+        let v = PostgresDriver::open(&cfg, None).unwrap().server_version().unwrap();
         assert!(v.contains("TLSv1."), "the default (prefer) encrypts when the server can: {v}");
         cfg.ssl.mode = SslMode::Disable;
-        let v = PostgresDriver::open(&cfg).unwrap().server_version().unwrap();
+        let v = PostgresDriver::open(&cfg, None).unwrap().server_version().unwrap();
         assert!(v.ends_with("not encrypted"), "disable must stay plain: {v}");
         cfg.ssl.mode = SslMode::VerifyFull;
-        let err = PostgresDriver::open(&cfg).err().expect("verify-full must reject a self-signed certificate").to_string();
+        let err = PostgresDriver::open(&cfg, None).err().expect("verify-full must reject a self-signed certificate").to_string();
         assert!(err.to_lowercase().contains("certificate") || err.to_lowercase().contains("tls"), "{err}");
     }
 
@@ -730,7 +745,7 @@ mod tests {
     #[ignore = "requires RBEAVER_PG_TEST"]
     fn live_server_roundtrip() {
         let Some(cfg) = live_cfg("RBEAVER_PG_TEST") else { return };
-        let mut d = PostgresDriver::open(&cfg).unwrap();
+        let mut d = PostgresDriver::open(&cfg, None).unwrap();
         assert!(d.server_version().unwrap().starts_with("PostgreSQL "));
         d.execute("create temp table rc_t (id int8 primary key, name text, ok bool)", 10).unwrap();
         let r = d.execute("insert into rc_t select g, 'n' || g, g % 2 = 0 from generate_series(1, 50) g", 10).unwrap();

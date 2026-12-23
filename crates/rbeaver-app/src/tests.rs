@@ -393,7 +393,7 @@ fn dbeaver_import_and_connection_passwords() {
         r#"{"connections": {
             "pg-1": {"provider": "postgresql", "driver": "postgres-jdbc", "name": "prod", "configuration": {"host": "db", "port": "5432", "database": "shop"}},
             "sq-1": {"provider": "generic", "driver": "sqlite_jdbc", "name": "local", "configuration": {"database": "/tmp/x.db"}},
-            "or-1": {"provider": "oracle", "driver": "oracle_thin", "name": "ora", "configuration": {}}}}"#,
+            "db2-1": {"provider": "db2", "driver": "db2", "name": "mainframe", "configuration": {}}}}"#,
     )
     .unwrap();
     let mut h = app_in(&dir, false);
@@ -411,7 +411,7 @@ fn dbeaver_import_and_connection_passwords() {
     s.add_connection(cfg);
     assert_eq!(s.secrets.get(&id).as_deref(), Some("s3cret"));
     let toml = std::fs::read_to_string(s.paths.as_ref().unwrap().connections_file()).unwrap();
-    assert!(!toml.contains("s3cret") && !toml.contains("password"));
+    assert!(!toml.contains("s3cret") && !toml.lines().any(|l| l.trim_start().starts_with("password")));
     s.delete_connection(&id);
     assert_eq!(s.secrets.get(&id), None);
     s.dialog = Some(Dialog::new_connection());
@@ -528,6 +528,108 @@ fn connection_dialog_has_dbeavers_ssl_page() {
     h.run_steps(3);
     h.get_by_label("CA Certificate:");
     shot(&mut h, "25-connection-ssl");
+}
+
+/// DBeaver's SSH tab: "+ SSH" adds it, the × removes it (references: light-17, light-18).
+#[test]
+fn connection_dialog_has_dbeavers_ssh_page() {
+    let mut h = app();
+    let cfg = rbeaver_core::ConnectionConfig::new("prod-postgres", rbeaver_core::Engine::Postgres);
+    st(&mut h).dialog = Some(Dialog::edit_connection(cfg.clone()));
+    h.run_steps(3);
+    assert!(h.query_by_label("SSH").is_none(), "no SSH tab until it is added");
+    h.get_by_label("Add SSH").click();
+    h.run_steps(3);
+    h.get_by_label("Password:");
+    h.get_by_label("Test tunnel configuration").click();
+    for _ in 0..200 {
+        if h.query_by_label_contains("host isn't set").is_some() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        h.run_steps(1);
+    }
+    h.run_steps(3); // the dialog grows and re-centres
+    h.get_by_label_contains("host isn't set");
+    h.get_by_label("Remove SSH").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("SSH").is_none());
+
+    let mut cfg = cfg;
+    cfg.ssh = rbeaver_core::SshConfig {
+        enabled: true,
+        host: "bastion.internal".into(),
+        user: "deploy".into(),
+        auth: rbeaver_core::SshAuth::PublicKey,
+        key_file: "~/.ssh/id_ed25519".into(),
+        ..Default::default()
+    };
+    st(&mut h).dialog = Some(Dialog::edit_connection(cfg));
+    h.run_steps(3);
+    h.get_by_label("SSH").click();
+    h.run_steps(3);
+    h.get_by_label("Private Key:");
+    h.get_by_label("Passphrase:");
+    shot(&mut h, "28-connection-ssh");
+}
+
+/// An unknown SSH server: the statement that needed the connection waits for the answer; "No" fails it.
+#[test]
+fn unknown_ssh_host_keys_are_confirmed_by_the_user() {
+    let mut h = app();
+    let mut cfg = rbeaver_core::ConnectionConfig::new("prod-postgres", rbeaver_core::Engine::Postgres);
+    cfg.ssh.enabled = true;
+    let id = cfg.id.clone();
+    let s = st(&mut h);
+    s.add_connection(cfg);
+    let editor = s.new_editor(Some(id.clone()), "q".into(), "select 1".into());
+    s.editors.get_mut(&editor).unwrap().running = true;
+    s.queued.insert(id.clone(), vec![(editor, vec!["select 1".into()])]);
+    let key = rbeaver_core::HostKeyPrompt {
+        host: "bastion.internal".into(),
+        port: 22,
+        algorithm: "ssh-ed25519".into(),
+        fingerprint: "SHA256:uNiVztksCsDhcc0u9e8BrDJkSvrSVLKfVgKmpGtA9zA".into(),
+        key: String::new(),
+    };
+    let error = rbeaver_core::DriverError::HostKey(Box::new(key));
+    s.events_tx.send(crate::worker::Event::ConnectFailed { conn: id.clone(), error }).unwrap();
+    h.run_steps(3);
+    h.get_by_label("SHA256:uNiVztksCsDhcc0u9e8BrDJkSvrSVLKfVgKmpGtA9zA");
+    assert!(st(&mut h).editors[&editor].running, "still waiting for the answer");
+    shot(&mut h, "29-ssh-host-key");
+    h.get_by_label("No").click();
+    h.run_steps(3);
+    let s = st(&mut h);
+    assert!(s.host_keys.is_empty());
+    assert!(!s.editors[&editor].running);
+    assert!(s.editors[&editor].error.as_ref().unwrap().contains("can't be established"));
+}
+
+/// The SSH password follows the same rule as the database password: secret store only, gone with the connection.
+#[test]
+fn ssh_passwords_stay_in_the_secret_store() {
+    let mut h = app();
+    let s = st(&mut h);
+    let mut cfg = rbeaver_core::ConnectionConfig::new("tunnelled", rbeaver_core::Engine::Postgres);
+    cfg.ssh = rbeaver_core::SshConfig { enabled: true, password: "tunnel-pw".into(), ..Default::default() };
+    let (id, key) = (cfg.id.clone(), crate::secrets::ssh_key(&cfg.id));
+    s.add_connection(cfg.clone());
+    assert_eq!(s.secrets.get(&key).as_deref(), Some("tunnel-pw"));
+    let toml = std::fs::read_to_string(s.paths.as_ref().unwrap().connections_file()).unwrap();
+    assert!(!toml.contains("tunnel-pw"));
+    let mut reloaded = cfg.clone();
+    reloaded.ssh.password.clear();
+    s.fill_ssh_password(&mut reloaded);
+    assert_eq!(reloaded.ssh.password, "tunnel-pw");
+
+    cfg.ssh.save_credentials = false;
+    s.add_connection(cfg.clone());
+    assert_eq!(s.secrets.get(&key), None, "unticking Save credentials forgets the saved one");
+    cfg.ssh.save_credentials = true;
+    s.add_connection(cfg);
+    s.delete_connection(&id);
+    assert_eq!(s.secrets.get(&key), None);
 }
 
 /// Shift+Ctrl+N opens New Database Connection; it must not also match Ctrl+N (new script).

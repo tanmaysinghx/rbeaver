@@ -9,7 +9,7 @@
 A native, GPU-rendered database client that looks and works like DBeaver Community, with the same layout, menus,
 colours and shortcuts, and no JVM.
 
-[Features](#features) · [Install](#build-and-run) · [Shortcuts](#keyboard-shortcuts) · [Status](#project-status) · [Contributing](#contributing)
+[Website](https://tanmaysinghx.github.io/rbeaver/) · [Features](#features) · [Install](#build-and-run) · [Shortcuts](#keyboard-shortcuts) · [Status](#project-status) · [Contributing](#contributing)
 
 </div>
 
@@ -35,9 +35,10 @@ keeps everything you already know, so there's nothing to relearn, and replaces w
 ## Features
 
 **Connections and navigation**
-- SQLite, PostgreSQL, MySQL and MariaDB drivers, each running on its own background thread so the UI never blocks.
+- SQLite, PostgreSQL, MySQL, MariaDB and Oracle drivers, each running on its own background thread so the UI never blocks.
 - Connections tree: databases → schemas → tables, views, indexes, functions, sequences and triggers, with a filter box
   and a "connected only" toggle.
+- TLS (PostgreSQL, MySQL, MariaDB) and SSH tunnels, set up on DBeaver's own connection tabs.
 - Passwords live in the OS keychain (Secret Service, macOS Keychain, Windows Credential Manager), never in config files.
 - Import your existing connections from DBeaver (File ▸ Import).
 
@@ -52,13 +53,15 @@ keeps everything you already know, so there's nothing to relearn, and replaces w
 **Results**
 - Virtualised grid with DBeaver's look: row numbers, type badges, thousands separators, sorting, resizable columns.
 - Grid / Text / Record presentations, Value panel, filter box that adds conditions on top of your query's own `WHERE`.
+- Results load page by page as you scroll, or all at once with **Fetch all data**.
 - Edit data in place: change cells, add or delete rows, preview the generated SQL, then **Save** in one transaction.
   Either every change is applied or none is.
 - Export to CSV, TSV, JSON, Markdown, SQL `INSERT` or XLSX, to the clipboard or a file.
 
 **Database work**
 - Auto-commit or manual transactions per connection, with Commit / Rollback and a pending-statement counter.
-- Table view (columns, keys, indexes, DDL), routine editor, and an ER diagram of a schema.
+- Table view (columns, keys, indexes, DDL) and an ER diagram of a schema.
+- Open the source of procedures, functions and triggers, edit it and save it back.
 
 **Look and feel**
 - DBeaver's **Light** and **Dark** themes (Window ▸ Appearance).
@@ -66,10 +69,11 @@ keeps everything you already know, so there's nothing to relearn, and replaces w
 
 ## Build and run
 
-You need a recent stable Rust toolchain (edition 2024, Rust 1.88 or newer).
+There are no installers yet, so you build it yourself. You need Rust 1.89 or newer and a C compiler (for the bundled
+SQLite and the Oracle driver's crypto library).
 
 ```sh
-git clone <this repository> rbeaver
+git clone https://github.com/tanmaysinghx/rbeaver
 cd rbeaver
 cargo run --release -p rbeaver-app
 ```
@@ -135,10 +139,16 @@ The full list is under **Help ▸ Show Active Keybindings**.
 
 RBeaver is **pre-release (v0.1 in development)**. Not production-ready yet:
 
-- **SQLite** is tested end to end. The **PostgreSQL** and **MySQL/MariaDB** drivers are unit-tested but haven't yet been
-  run against live servers in CI.
-- **TLS** (PostgreSQL, MySQL, MariaDB: prefer / require / verify-ca / verify-full, client certificates) is implemented
-  but not yet verified against live servers. **No SSH tunnels yet.** Don't rely on it over untrusted networks yet.
+- **Oracle** support is new and **completely untested**: it compiles, but hasn't been run against a server. It uses Oracle's
+  own `oracledb` crate (a beta; Oracle 12.1 and later, no Oracle client needed). Cancelling a running statement needs
+  Oracle 18c or later and the `ALTER SYSTEM` privilege; without them only the fetching of rows can be stopped.
+- **SQLite** is tested end to end. **MySQL** has been run against a live 8.0 server. **PostgreSQL** and **MariaDB** need
+  more testing on live servers. None of the server databases are tested in CI.
+- **TLS** (PostgreSQL, MySQL, MariaDB: prefer / require / verify-ca / verify-full, client certificates) is implemented.
+  On a live MySQL server the encrypted and unencrypted modes work and verify-full rejects an untrusted certificate;
+  PostgreSQL and MariaDB are not verified yet, so don't rely on TLS there over untrusted networks.
+- **SSH tunnels** (password or private key, host key checked against `~/.ssh/known_hosts`) are tested against an SSH
+  server inside the test suite, not yet against a real one. SSH agents and jump servers aren't supported yet.
 - The **main window** matches DBeaver. The table editor, ER diagram, connection wizard and Preferences are being
   rebuilt to match next.
 - Menu items for features that don't exist yet are shown disabled. The AI Chat panel is a placeholder.
@@ -151,12 +161,13 @@ RBeaver is **pre-release (v0.1 in development)**. Not production-ready yet:
 crates/
   rbeaver-core      connection model, config, Driver trait, SQL tokenizer/formatter, autocomplete,
                     grid edits → DML, export, history, script files, DBeaver import
-  rbeaver-drivers   SQLite, PostgreSQL and MySQL/MariaDB drivers, plus the sample database
+  rbeaver-drivers   SQLite, PostgreSQL, MySQL/MariaDB and Oracle drivers, plus the sample database
   rbeaver-ui        theme tokens, fonts, icons, SQL highlighting, the result grid
   rbeaver-app       the `rbeaver` binary: workbench, menus, navigator, editor, dialogs
 design/figcraft     generator for the FigCraft design file (the UI spec)
 design/reference    screenshots of DBeaver 26.3 that the design and the app are checked against
 docs/VISION.md      product vision and the colour-token table
+site                the website: plain HTML, CSS and JS, published to GitHub Pages from `main`
 ```
 
 - **Design first.** The UI spec is a FigCraft file generated by `design/figcraft/build_design.py`; the app is

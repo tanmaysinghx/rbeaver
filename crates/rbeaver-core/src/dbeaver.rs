@@ -22,6 +22,8 @@ fn engine_for(provider: &str, driver: &str) -> Option<Engine> {
         Engine::SqlServer
     } else if has("duckdb") {
         Engine::DuckDb
+    } else if has("oracle") {
+        Engine::Oracle
     } else {
         return None;
     })
@@ -99,11 +101,13 @@ mod tests {
             "sqlite_jdbc-2": {"provider": "generic", "driver": "sqlite_jdbc", "name": "local",
               "configuration": {"database": "/tmp/x.db", "url": "jdbc:sqlite:/tmp/x.db"}},
             "mysql8-3": {"provider": "mysql", "driver": "mysql8", "name": "my", "configuration": {"host": "h", "port": "3306"}},
-            "oracle-4": {"provider": "oracle", "driver": "oracle_thin", "name": "ora", "configuration": {}}
+            "oracle-4": {"provider": "oracle", "driver": "oracle_thin", "name": "ora", "configuration": {}},
+            "db2-5": {"provider": "db2", "driver": "db2", "name": "mainframe", "configuration": {}}
           }
         }"#;
         let (conns, skipped) = import(json).unwrap();
-        assert_eq!(skipped, ["ora"]);
+        assert_eq!(skipped, ["mainframe"]);
+        assert_eq!(conns.iter().find(|c| c.name == "ora").unwrap().engine, Engine::Oracle);
         let pg = conns.iter().find(|c| c.name == "prod").unwrap();
         assert_eq!(
             (pg.engine, pg.host.as_str(), pg.port, pg.database.as_str(), pg.user.as_str(), pg.read_only),

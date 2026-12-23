@@ -3,6 +3,8 @@
 
 use std::ops::Range;
 
+use crate::connection::Engine;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenKind {
     Keyword,
@@ -189,6 +191,9 @@ pub fn tokenize(src: &str) -> Vec<Token> {
                 i += 1;
             }
             if c == b'\'' { TokenKind::String } else { TokenKind::QuotedIdent }
+        } else if let Some(len) = q_quoted(&src[i..]) {
+            i += len;
+            TokenKind::String
         } else if let Some(tag_len) = dollar_tag(&b[i..]) {
             // Postgres dollar quoting: $tag$ … $tag$ (function bodies, DO blocks)
             let tag = &src[i..i + tag_len];
@@ -229,6 +234,23 @@ pub fn tokenize(src: &str) -> Vec<Token> {
         out.push(Token { kind, range: start..i });
     }
     out
+}
+
+/// Length of an Oracle alternative-quoted literal (`q'[it's]'`, `nq'!…!'`) at the start of `s`.
+fn q_quoted(s: &str) -> Option<usize> {
+    let after_n = s.strip_prefix(['n', 'N']).unwrap_or(s);
+    let body = after_n.strip_prefix(['q', 'Q'])?.strip_prefix('\'')?;
+    let open = body.chars().next().filter(|c| !c.is_whitespace())?;
+    let close = match open {
+        '[' => ']',
+        '(' => ')',
+        '{' => '}',
+        '<' => '>',
+        c => c,
+    };
+    let rest = &body[open.len_utf8()..];
+    let end = rest.find(&format!("{close}'"))?;
+    Some(s.len() - rest.len() + end + close.len_utf8() + 1)
 }
 
 /// Length of a dollar-quote opening tag (`$$`, `$body$`) at the start of `b`.
@@ -288,11 +310,212 @@ pub fn split_statements(src: &str) -> Vec<Range<usize>> {
     out
 }
 
+/// The words and punctuation of `sql`, upper-cased, without whitespace and comments. Quoted names and strings are kept
+/// as written, so they never look like a keyword.
+fn words(sql: &str) -> impl Iterator<Item = String> + '_ {
+    tokenize(sql).into_iter().filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment)).map(|t| match t.kind {
+        TokenKind::String | TokenKind::QuotedIdent => sql[t.range].to_string(),
+        _ => sql[t.range].to_ascii_uppercase(),
+    })
+}
+
+/// True for `BEGIN`, `BEGIN TRANSACTION`, `START TRANSACTION`, … but not for a PL/SQL block (`BEGIN proc; END;`).
+pub fn begins_transaction(sql: &str) -> bool {
+    let mut w = words(sql);
+    let first = w.next().unwrap_or_default();
+    let second = w.next().unwrap_or_default();
+    match first.as_str() {
+        "BEGIN" => matches!(
+            second.as_str(),
+            "" | ";"
+                | "TRAN"
+                | "TRANSACTION"
+                | "WORK"
+                | "ISOLATION"
+                | "READ"
+                | "NOT"
+                | "DEFERRABLE"
+                | "DEFERRED"
+                | "IMMEDIATE"
+                | "EXCLUSIVE"
+                | "CONCURRENT"
+        ),
+        "START" => second == "TRANSACTION",
+        _ => false,
+    }
+}
+
+/// Whether running `sql` a second time is harmless, so more of its rows can be fetched later: a plain query without
+/// `FOR UPDATE` and without data-changing parts (`WITH … DELETE … RETURNING`, `SELECT … INTO`, sequence steps).
+pub fn can_run_again(sql: &str) -> bool {
+    let mut w = words(sql);
+    let first = w.next().unwrap_or_default();
+    matches!(first.as_str(), "SELECT" | "WITH" | "VALUES" | "TABLE")
+        && !w.any(|x| matches!(x.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "INTO" | "NEXTVAL" | "SETVAL"))
+}
+
+/// True for Oracle statements that contain `;` themselves and must be sent with their last one: anonymous blocks and
+/// `CREATE` of procedures, functions, packages, triggers and type bodies.
+pub fn is_plsql(sql: &str) -> bool {
+    let w: Vec<String> = words(sql).take(9).collect();
+    plsql_start(&w.iter().map(String::as_str).collect::<Vec<_>>()).is_some()
+}
+
+/// If `w` (the first words of a statement) opens a PL/SQL unit: how many of them belong to its opening.
+fn plsql_start(w: &[&str]) -> Option<usize> {
+    match w.first().copied()? {
+        "DECLARE" => Some(1),
+        "BEGIN" if !matches!(w.get(1).copied(), None | Some(";")) => Some(0),
+        "CREATE" => {
+            let mut i = 1;
+            while matches!(w.get(i).copied(), Some("OR" | "REPLACE" | "EDITIONABLE" | "NONEDITIONABLE")) {
+                i += 1;
+            }
+            match w.get(i).copied()? {
+                "PROCEDURE" | "FUNCTION" | "PACKAGE" | "TRIGGER" => Some(i + 1),
+                "TYPE" if w.get(i + 1) == Some(&"BODY") => Some(i + 2),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// [`split_statements`] for `engine`. In Oracle a PL/SQL unit is one statement, including its last `;`; a line with
+/// only `/` always ends a statement, as in SQL*Plus.
+pub fn split_statements_for(src: &str, engine: Engine) -> Vec<Range<usize>> {
+    if engine != Engine::Oracle {
+        return split_statements(src);
+    }
+    let toks = tokenize(src);
+    let text = |i: usize| &src[toks[i].range.clone()];
+    let solid = |i: usize| !matches!(toks[i].kind, TokenKind::Whitespace | TokenKind::Comment);
+    let slash_line = |i: usize| {
+        let r = &toks[i].range;
+        text(i) == "/"
+            && src[..r.start].rsplit('\n').next().is_none_or(|l| l.trim().is_empty())
+            && src[r.end..].split('\n').next().is_none_or(|l| l.trim().is_empty())
+    };
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < toks.len() {
+        if !solid(i) || text(i) == ";" || slash_line(i) {
+            i += 1;
+            continue;
+        }
+        let start = toks[i].range.start;
+        let first: Vec<(usize, String)> =
+            (i..toks.len()).filter(|&k| solid(k)).take(9).map(|k| (k, text(k).to_ascii_uppercase())).collect();
+        let mut end = toks[i].range.end;
+        if let Some(opening) = plsql_start(&first.iter().map(|(_, w)| w.as_str()).collect::<Vec<_>>()) {
+            i = first.get(opening).map_or(toks.len(), |(k, _)| *k);
+            let mut unit = PlsqlUnit::default();
+            while i < toks.len() && !slash_line(i) {
+                if solid(i) {
+                    end = toks[i].range.end;
+                    if unit.ends_with(&toks[i].kind, text(i)) {
+                        i += 1;
+                        break;
+                    }
+                }
+                i += 1;
+            }
+        } else {
+            while i < toks.len() && text(i) != ";" && !slash_line(i) {
+                if toks[i].kind == TokenKind::Whitespace && text(i).matches('\n').count() >= 2 {
+                    break;
+                }
+                if toks[i].kind != TokenKind::Whitespace {
+                    end = toks[i].range.end;
+                }
+                i += 1;
+            }
+        }
+        out.push(start..end);
+    }
+    out
+}
+
+/// Follows the nesting of a PL/SQL unit to find the `;` that ends it.
+#[derive(Default)]
+struct PlsqlUnit {
+    /// Open BEGIN / IF / LOOP / CASE.
+    depth: usize,
+    /// Subprograms declared inside the unit whose body hasn't ended yet.
+    inner: usize,
+    /// Between PROCEDURE / FUNCTION and its IS / AS; a `;` instead makes it a mere declaration.
+    header: bool,
+    /// The previous word was END: the next one may be the IF / LOOP / CASE it closes.
+    after_end: bool,
+    /// An END that closed the outermost open block; the following `;` ends the unit or an inner subprogram.
+    closed: bool,
+    /// A CASE expression outside any block (a default value in the declarations): its END ends nothing.
+    outer_case: bool,
+    compound_trigger: bool,
+}
+
+impl PlsqlUnit {
+    /// Feed the next token; true when it is the `;` that ends the unit.
+    fn ends_with(&mut self, kind: &TokenKind, text: &str) -> bool {
+        if matches!(kind, TokenKind::String | TokenKind::QuotedIdent) {
+            self.after_end = false;
+            return false;
+        }
+        let word = text.to_ascii_uppercase();
+        let after_end = std::mem::take(&mut self.after_end);
+        match word.as_str() {
+            "IF" | "LOOP" | "CASE" if after_end => {}
+            "BEGIN" | "LOOP" | "CASE" => {
+                self.outer_case = self.depth == 0 && word == "CASE" || self.outer_case;
+                self.depth += 1;
+                self.closed = false;
+            }
+            "IF" if self.depth > 0 => self.depth += 1,
+            "END" => {
+                self.after_end = true;
+                if self.depth == 0 {
+                    // the END of a package or type body, which has no BEGIN of its own
+                    self.inner = 0;
+                }
+                self.depth = self.depth.saturating_sub(1);
+                if self.depth == 0 {
+                    self.closed = !std::mem::take(&mut self.outer_case);
+                }
+            }
+            "COMPOUND" => self.compound_trigger = true,
+            "PROCEDURE" | "FUNCTION" if self.depth == 0 => self.header = true,
+            "IS" | "AS" if self.header => {
+                self.header = false;
+                self.inner += 1;
+            }
+            ";" => {
+                self.header = false;
+                if std::mem::take(&mut self.closed) && !self.compound_trigger {
+                    if self.inner == 0 {
+                        return true;
+                    }
+                    self.inner -= 1;
+                }
+            }
+            _ => {}
+        }
+        false
+    }
+}
+
 /// The statement Ctrl+Enter should run for a caret at byte offset `cursor`:
 /// the one containing the caret, else the one ending earlier on the caret's line,
 /// else the next one below, else the last one above.
 pub fn statement_at(src: &str, cursor: usize) -> Option<Range<usize>> {
-    let stmts = split_statements(src);
+    nearest(src, cursor, split_statements(src))
+}
+
+/// [`statement_at`] with `engine`'s idea of a statement (see [`split_statements_for`]).
+pub fn statement_at_for(src: &str, cursor: usize, engine: Engine) -> Option<Range<usize>> {
+    nearest(src, cursor, split_statements_for(src, engine))
+}
+
+fn nearest(src: &str, cursor: usize, stmts: Vec<Range<usize>>) -> Option<Range<usize>> {
     let cursor = cursor.min(src.len());
     if let Some(s) = stmts.iter().find(|r| r.start <= cursor && cursor <= r.end) {
         return Some(s.clone());

@@ -4,7 +4,7 @@ use egui::text::{CCursor, CCursorRange};
 use egui::{Align, Align2, Key, Layout, Margin, Modifiers, Rect, RichText, Sense, TextBuffer, Vec2, pos2};
 use rbeaver_core::complete::{self, Catalog, SuggestKind};
 use rbeaver_core::export::Format;
-use rbeaver_core::history::{self, History};
+use rbeaver_core::history::History;
 use rbeaver_core::{Engine, format, sql};
 use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::{Tokens, fonts, grid, highlight, theme};
@@ -57,6 +57,8 @@ enum ResAction {
     ApplyFilter(usize),
     SaveChanges(usize),
     Rerun(usize),
+    /// Fetch further rows of a result: the next page, or (`true`) all of them.
+    FetchMore(usize, bool),
     Copy(usize, Format),
     SaveAs(usize, FileKind),
     InsertSql(String),
@@ -131,6 +133,7 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
                     s.run_statements(id, vec![sql], &ctx);
                 }
             }
+            ResAction::FetchMore(i, all) => s.fetch_more(id, i, all),
             ResAction::Copy(i, fmt) => {
                 if let Some((text, n)) = export_text(s, id, i, fmt, engine) {
                     ctx.copy_text(text);
@@ -770,6 +773,12 @@ fn results(
                 if let Some(text) = resp.copy {
                     ui.ctx().copy_text(text);
                 }
+                // DBeaver loads the next page when the last row scrolls into view. Not while sorted here: the new rows would
+                // land in between the ones being read.
+                let more = doc.results[i].truncated && doc.meta[i].pageable && !doc.meta[i].page_failed;
+                if resp.at_end && more && !doc.running && doc.grid.sort.is_none() {
+                    actions.push(ResAction::FetchMore(i, false));
+                }
             }
             Presentation::Text => {
                 let order = doc.grid.display_order(r);
@@ -990,10 +999,20 @@ fn results_toolbar(
     }
     if show_count {
         let ar = Rect::from_min_size(pos2(x, r.top() + 3.0), Vec2::new(70.0, RES_TOOLBAR_H - 6.0));
-        icons::paint(&p, Rect::from_center_size(pos2(ar.left() + 10.0, ar.center().y), Vec2::splat(15.0)), Icon::FetchAll, t.accent);
+        let can_fetch = truncated && doc.meta[i].pageable && !running;
+        let resp = ui.interact(ar, ui.id().with("fetch-all"), if can_fetch { Sense::click() } else { Sense::hover() });
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, can_fetch, "Fetch all data"));
+        if resp.hovered() && can_fetch {
+            p.rect_filled(ar, t.radius, t.elevated);
+        }
+        let color = if can_fetch { t.accent } else { t.text_muted };
+        icons::paint(&p, Rect::from_center_size(pos2(ar.left() + 10.0, ar.center().y), Vec2::splat(15.0)), Icon::FetchAll, color);
         let count = if truncated { format!("{fetched}+") } else { fetched.to_string() };
         p.text(pos2(ar.left() + 24.0, ar.center().y), Align2::LEFT_CENTER, count, font, t.text);
-        ui.interact(ar, ui.id().with("fetch-all"), Sense::hover()).on_hover_text("Rows fetched (+ = more rows are available)");
+        let tip = if can_fetch { "Fetch all data" } else { "Rows fetched (+ = more rows are available)" };
+        if resp.on_hover_text(tip).clicked() {
+            actions.push(ResAction::FetchMore(i, true));
+        }
     }
 }
 
@@ -1128,29 +1147,9 @@ fn statistics(ui: &mut egui::Ui, t: &Tokens, r: &rbeaver_core::QueryResult, fetc
     }
 }
 
-/// "2026-12-22 at 22:49:39" in local time (offset read once from `date +%z`).
+/// "2026-12-22 at 22:49:39" in local time.
 fn format_local(secs: u64) -> String {
-    static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
-    let off = *OFFSET.get_or_init(|| {
-        std::process::Command::new("date")
-            .arg("+%z")
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .and_then(|s| {
-                let s = s.trim();
-                let sign = if s.starts_with('-') { -1 } else { 1 };
-                let d = s.trim_start_matches(['+', '-']);
-                let h: i64 = d.get(..2)?.parse().ok()?;
-                let m: i64 = d.get(2..4)?.parse().ok()?;
-                Some(sign * (h * 3600 + m * 60))
-            })
-            .unwrap_or(0)
-    });
-    let local = (secs as i64 + off).max(0) as u64;
-    let stamp = history::format_time(local);
-    let (date, hm) = stamp.split_once(' ').unwrap_or((&stamp, ""));
-    format!("{date} at {hm}:{:02}", local % 60)
+    crate::clock::format(secs, "%Y-%m-%d at %H:%M:%S")
 }
 
 fn history_view(ui: &mut egui::Ui, t: &Tokens, history: &History, filter: &mut String, actions: &mut Vec<ResAction>) {
@@ -1184,7 +1183,7 @@ fn history_view(ui: &mut egui::Ui, t: &Tokens, history: &History, filter: &mut S
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         icons::icon(ui, if e.ok { Icon::Check } else { Icon::Close }, if e.ok { t.success } else { t.danger }, 14.0);
-                        ui.label(RichText::new(history::format_time(e.at)).font(fonts::mono(11.5)).color(t.text_muted));
+                        ui.label(RichText::new(crate::clock::format(e.at, "%Y-%m-%d %H:%M")).font(fonts::mono(11.5)).color(t.text_muted));
                         ui.label(RichText::new(&e.connection).size(11.5).color(t.text_secondary));
                         ui.label(RichText::new(&e.summary).size(11.5).color(if e.ok { t.text_muted } else { t.danger }));
                     });

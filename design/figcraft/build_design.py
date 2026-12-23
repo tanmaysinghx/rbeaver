@@ -251,7 +251,7 @@ ICONS = {
 
 # engine badge: (abbr, token)
 ENGINES = {"pg": ("Pg", "engine_pg"), "my": ("My", "engine_mysql"),
-           "sl": ("Sl", "engine_sqlite"), "ch": ("Ch", "engine_ch")}
+           "sl": ("Sl", "engine_sqlite"), "ch": ("Ch", "engine_ch"), "or": ("Or", "engine_oracle")}
 
 
 def engine_badge(b: B, parent, kind, size=16):
@@ -828,7 +828,7 @@ def dialog_footer(b: B, dlg, left=("Test Connection…",), right=(("< Back", Fal
 ENGINE_TILES = [("PostgreSQL", "pg", "SQL", True), ("MySQL", "my", "SQL", False), ("MariaDB", "my", "SQL", False),
                 ("SQLite", "sl", "Embedded", False), ("ClickHouse", "ch", "Analytical", False),
                 ("SQL Server", "pg", "SQL", False), ("DuckDB", "ch", "Embedded", False),
-                ("Oracle", "my", "SQL", False)]
+                ("Oracle", "or", "SQL", False)]
 
 
 def connection_picker(b: B, mode, x, y):
@@ -883,6 +883,50 @@ def checkbox(b: B, parent, label, on=True):
     return r
 
 
+def host_key_dialog(b: B, mode, x, y):
+    """Asked once per SSH server, with ssh's own wording; "No" is the default."""
+    outer, dlg = scrim_dialog(b, mode, x, y, f"SSH host key — {mode}", 560, 270)
+    dialog_header(b, dlg, "Unknown SSH host key", "bastion.internal:22")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=8)
+    b.text(body, "The authenticity of host 'bastion.internal:22' can't be established.", size=12.5)
+    b.text(body, "ssh-ed25519 key fingerprint is", size=12.5)
+    b.text(body, "SHA256:uNiVztksCsDhcc0u9e8BrDJkSvrSVLKfVgKmpGtA9zA", size=12, mono=True)
+    b.text(body, "Are you sure you want to continue connecting?", size=12.5)
+    r = b.frame(body, "buttons", sh="fill", sv="hug", layout="horizontal", gap=8, main="max")
+    button(b, r, "No")
+    button(b, r, "Yes", primary=True)
+
+
+def oracle_settings(b: B, mode, x, y, kind="Basic"):
+    """DBeaver's Oracle page: Connection Type (Basic / TNS / Custom) decides the fields above the sign-in block.
+    No SSL tab: TLS is chosen in the TNS entry or the custom connect string (tcps). SSH is offered for Basic only."""
+    outer, dlg = scrim_dialog(b, mode, x, y, f"New connection 2 · Oracle {kind} — {mode}", 920, 640)
+    dialog_header(b, dlg, "Connection settings — Oracle", "prod-oracle · 10.0.4.20")
+    tabs_strip(b, dlg, [("Main", True)], h=34, name="settings tabs", fill="panel")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=16)
+    field(b, body, "Connection name", "prod-oracle")
+    field(b, body, "Connection Type", f"{kind}  ▾", w=180)
+    if kind == "Basic":
+        r = b.frame(body, "r1", sh="fill", sv="hug", layout="horizontal", gap=12)
+        field(b, r, "Host", "10.0.4.20", mono=True)
+        field(b, r, "Port", "1521", w=110, mono=True)
+        r = b.frame(body, "r2", sh="fill", sv="hug", layout="horizontal", gap=12)
+        field(b, r, "Database", "FREEPDB1", mono=True)
+        field(b, r, "", "Service Name  ▾", w=140)
+    elif kind == "TNS":
+        field(b, body, "Network Alias", "PROD_HIGH", mono=True)
+        field(b, body, "TNS Path", "~/oracle/network/admin", mono=True)
+    else:
+        field(b, body, "Connect string", "tcps://db.example.com:2484/prod.example.com", mono=True)
+    r = b.frame(body, "r3", sh="fill", sv="hug", layout="horizontal", gap=12)
+    field(b, r, "Username", "app_readonly", mono=True)
+    field(b, r, "Role", "Normal  ▾", w=140)
+    field(b, body, "Password", "••••••••••••")
+    checkbox(b, body, "Read-only connection", True)
+    dialog_footer(b, dlg)
+    return outer
+
+
 def connection_settings(b: B, mode, x, y, tab="Main"):
     outer, dlg = scrim_dialog(b, mode, x, y, f"New connection 2 · {tab} — {mode}", 920, 640)
     dialog_header(b, dlg, "Connection settings — PostgreSQL", "prod-postgres · 10.0.4.12")
@@ -911,16 +955,20 @@ def connection_settings(b: B, mode, x, y, tab="Main"):
         b.text(url, "postgres://app_readonly@10.0.4.12:5432/shop?sslmode=verify-full", size=12, mono=True,
                color="text_secondary")
     elif tab == "SSH":
-        checkbox(b, body, "Use SSH tunnel", True)
+        # reference: light-17-connect-ssh-tab, light-18-connect-ssh-auth-methods. "+ SSH" at the right of the tab row
+        # adds this tab, the x on the tab removes it. Password shows one "Password" field instead of the key fields.
+        # Not built yet: Agent, "Jump servers", "Advanced settings", variables, the documentation link.
+        b.text(body, "Settings", size=12, weight=W_SEMI)
         r = b.frame(body, "r1", sh="fill", sv="hug", layout="horizontal", gap=12)
-        field(b, r, "Jump host", "bastion.internal", mono=True)
-        field(b, r, "Port", "22", w=110, mono=True)
-        r = b.frame(body, "r2", sh="fill", sv="hug", layout="horizontal", gap=12)
-        field(b, r, "User", "deploy", mono=True)
-        field(b, r, "Auth method", "Public key  ▾")
-        field(b, body, "Private key", "~/.ssh/id_ed25519", mono=True)
-        field(b, body, "Passphrase", "Stored in OS keychain", placeholder=True)
-        checkbox(b, body, "Keep-alive every 30 s", True)
+        field(b, r, "Host/IP:", "bastion.internal", mono=True)
+        field(b, r, "Port:", "22", w=110, mono=True)
+        field(b, body, "User Name:", "deploy", mono=True)
+        field(b, body, "Authentication Method:", "Public Key  ▾", w=180)
+        field(b, body, "Private Key:", "~/.ssh/id_ed25519", mono=True)
+        r = b.frame(body, "r2", sh="fill", sv="hug", layout="horizontal", gap=12, cross="center")
+        field(b, r, "Passphrase:", "••••••••")
+        checkbox(b, r, "Save credentials", True)
+        button(b, body, "Test tunnel configuration")
     else:  # SSL
         checkbox(b, body, "Use SSL", True)
         field(b, body, "SSL mode", "verify-full  ▾")
@@ -1669,6 +1717,7 @@ def dbv_results(b, parent, x, y):
     dbv_icon(b, tb, "gear", x + 5, 7, "accent", size=15)
     fs = dbv_box(b, tb, "Fetch size", x + 30, 3, 72, 24, fill="input_bg", stroke="input_border")
     dbv_t(b, fs, "200", 8, 12)
+    # a button ("Fetch all data"); greyed out once everything is fetched. Scrolling to the last row fetches the next page.
     dbv_icon(b, tb, "fetch_all", x + 110, 7, "accent", size=15)
     dbv_t(b, tb, "200+", x + 132, 15)
     stl = dbv_box(b, res, "Fetch status", 0, 450, w, 22, fill="editor_chrome")
@@ -1806,6 +1855,9 @@ def build(tokens) -> list[dict]:
     connection_settings(b, "Light", 2 * STEP, 0, "SSH")
     connection_settings(b, "Dark", 0, 1080 + GAP, "Main")
     connection_settings(b, "Dark", STEP, 1080 + GAP, "SSL")
+    host_key_dialog(b, "Light", 2 * STEP, 1080 + GAP)
+    for i, kind in enumerate(("Basic", "TNS", "Custom")):
+        oracle_settings(b, "Light", i * STEP, 2 * (1080 + GAP), kind)
     page("Table editor")
     table_editor(b, "Light", 0, 0)
     table_editor(b, "Dark", STEP, 0)

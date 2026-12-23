@@ -4,6 +4,7 @@
 
 mod ai_chat;
 mod app;
+mod clock;
 mod dialogs;
 mod editor;
 mod er;
@@ -85,6 +86,28 @@ fn install_crash_log(dir: Option<std::path::PathBuf>) {
     }));
 }
 
+/// A database tool draws little: ask for small GPU memory blocks instead of the big ones wgpu reserves for games, and for
+/// the integrated GPU where there are two. `WGPU_POWER_PREF` and `WGPU_BACKEND` still override the choice.
+fn gpu_options() -> eframe::egui_wgpu::WgpuConfiguration {
+    use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup};
+    use eframe::wgpu;
+    let mut options = WgpuConfiguration::default();
+    if let WgpuSetup::CreateNew(setup) = &mut options.wgpu_setup {
+        setup.power_preference = wgpu::PowerPreference::from_env().unwrap_or(wgpu::PowerPreference::LowPower);
+        // by default wgpu loads the Direct3D, Vulkan and OpenGL drivers just to pick one; Windows always has Direct3D 12
+        // (in software if need be)
+        if cfg!(windows) && wgpu::Backends::from_env().is_none() {
+            setup.instance_descriptor.backends = wgpu::Backends::DX12;
+        }
+        let describe = setup.device_descriptor.clone();
+        setup.device_descriptor = std::sync::Arc::new(move |adapter| wgpu::DeviceDescriptor {
+            memory_hints: wgpu::MemoryHints::MemoryUsage,
+            ..describe(adapter)
+        });
+    }
+    options
+}
+
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "-V" || a == "--version") {
@@ -114,7 +137,7 @@ fn main() -> eframe::Result {
     if let Some(icon) = icon {
         viewport = viewport.with_icon(icon);
     }
-    let mut options = eframe::NativeOptions { viewport, ..Default::default() };
+    let mut options = eframe::NativeOptions { viewport, wgpu_options: gpu_options(), ..Default::default() };
     // `--portable <dir>`: keep the window/session state inside that folder too
     if let Some(dir) = args.iter().position(|a| a == "--portable").and_then(|i| args.get(i + 1)) {
         options.persistence_path = Some(std::path::Path::new(dir).join("data").join("app.ron"));

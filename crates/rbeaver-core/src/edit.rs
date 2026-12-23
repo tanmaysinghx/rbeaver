@@ -134,6 +134,11 @@ pub fn find_table<'a>(tree: &'a [ObjectNode], schema: Option<&str>, table: &str)
     walk(tree, None, schema, table)
 }
 
+fn schema_name(tree: &[ObjectNode], name: &str) -> Option<String> {
+    let schemas = || tree.iter().chain(tree.iter().flat_map(|n| n.children.iter().flatten())).filter(|n| n.kind == ObjectKind::Schema);
+    schemas().find(|n| n.name == name).or_else(|| schemas().find(|n| n.name.eq_ignore_ascii_case(name))).map(|n| n.name.clone())
+}
+
 /// The editable source of `sql`, resolved against the navigator tree.
 pub fn table_source(sql: &str, tree: &[ObjectNode]) -> Option<TableSource> {
     let sel = parse_simple_select(sql)?;
@@ -143,7 +148,9 @@ pub fn table_source(sql: &str, tree: &[ObjectNode]) -> Option<TableSource> {
     } else {
         Vec::new()
     };
-    Some(TableSource { schema: sel.schema, table: node.name.clone(), alias: sel.alias, pk })
+    // as the catalog spells it: the generated SQL quotes it, which makes the case matter
+    let schema = sel.schema.map(|s| schema_name(tree, &s).unwrap_or(s));
+    Some(TableSource { schema, table: node.name.clone(), alias: sel.alias, pk })
 }
 
 /// A SQL literal for `v`.
@@ -151,7 +158,8 @@ pub fn sql_literal(v: &Value, engine: Engine) -> String {
     match v {
         Value::Null => "NULL".into(),
         Value::Bool(b) => match engine {
-            Engine::Sqlite | Engine::SqlServer => if *b { "1" } else { "0" }.into(),
+            // Oracle has BOOLEAN columns only since 23ai; 1 / 0 converts to them and suits NUMBER(1) flags
+            Engine::Sqlite | Engine::SqlServer | Engine::Oracle => if *b { "1" } else { "0" }.into(),
             _ => if *b { "TRUE" } else { "FALSE" }.into(),
         },
         Value::Int(i) => i.to_string(),
@@ -162,6 +170,7 @@ pub fn sql_literal(v: &Value, engine: Engine) -> String {
             let hex: String = b.iter().map(|x| format!("{x:02X}")).collect();
             match engine {
                 Engine::Postgres => format!("'\\x{hex}'"),
+                Engine::Oracle => format!("HEXTORAW('{hex}')"),
                 _ => format!("X'{hex}'"),
             }
         }
@@ -303,6 +312,11 @@ impl ChangeSet {
             if cells.is_empty() {
                 out.push(match engine {
                     Engine::MySql | Engine::MariaDb => format!("INSERT INTO {table} () VALUES ()"),
+                    // no DEFAULT VALUES in Oracle: name one column and let it take its default
+                    Engine::Oracle => match result.columns.first() {
+                        Some(c) => format!("INSERT INTO {table} ({}) VALUES (DEFAULT)", engine.quote_ident(&c.name)),
+                        None => continue,
+                    },
                     _ => format!("INSERT INTO {table} DEFAULT VALUES"),
                 });
             } else {

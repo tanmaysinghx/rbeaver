@@ -40,17 +40,29 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
       version, DBeaver's SSL page in the connection dialog, readable certificate errors. **MySQL verified live** (MySQL 8.0.46
       on freedb.tech: prefer → TLSv1.3, disable → plain, verify-full → refused, round trip OK). **PostgreSQL TLS not
       yet run against a live server.**
-- [ ] Post-quantum TLS key exchange (rustls deprecated the ring provider for lacking it; needs aws-lc-rs → C toolchain,
-      or ring gaining ML-KEM)
-- [ ] SSH tunnel (password / private key, host-key check), DBeaver's SSH tab
+- [ ] Post-quantum TLS key exchange (rustls deprecated the ring provider for lacking it; aws-lc-rs has it and is part of
+      the build since the Oracle driver, so switching is now possible)
+- [~] Oracle driver (`oracledb`, Oracle's own thin driver, beta 26.0.0-beta.7): Basic / TNS / Custom connections, SID or
+      service name, roles, SSH tunnel, navigator, table and PL/SQL source viewers, auto and manual commit, explain plan.
+      **Compiles only: no tests written, never run against a server**
+- [ ] Oracle: DBMS_OUTPUT, packages' own members, synonyms, database links, wallet password, bind variables, cancel
+      without the ALTER SYSTEM privilege (the crate has no break call)
+- [~] SSH tunnel (password / private key, host-key check), DBeaver's SSH tab. Tested against an in-process SSH server;
+      **not yet run against a real one**
+- [ ] SSH: Agent sign-in, jump servers, DBeaver's "Advanced settings", variables, server host certificates, one-time codes
+- [ ] MySQL / MariaDB verify-full through a tunnel (the `mysql` crate checks the name it dials; refused with a hint for now)
 - [~] Live-server tests in CI: PostgreSQL (TLS on), MySQL 8.4, MariaDB 11.4 (`live` job in ci.yml; written, not run:
       the repo has no remote yet)
-- [ ] Import SSL settings from DBeaver's data-sources.json (handler property names need a real DBeaver export to check)
+- [ ] Import SSL and SSH settings from DBeaver's data-sources.json (handler property names need a real DBeaver export to check)
 - [ ] Live-server tests runnable locally (scratch-dir servers, no system service)
 
 ### R2 — Faster and lighter than DBeaver
-- [ ] Streaming grid: fetch in pages, scroll 10M+ rows smoothly, "fetch all" in the background
-- [ ] Performance budget met and published: cold start < 300 ms, idle RAM < 100 MB (measured: 193 MB)
+- [~] Streaming grid: fetch in pages, scroll 10M+ rows smoothly, "fetch all" in the background. Done: the next page loads at
+      the last row, "Fetch all data" in the results toolbar (the query runs again with an offset, like DBeaver).
+      **Not tested yet.** Open: past roughly 800,000 rows the scroll position (32-bit float) gets too coarse
+- [ ] Performance budget met and published: cold start < 300 ms, idle RAM < 100 MB (measured 2026-12-23 on Windows 11 with
+      an NVIDIA card, development build, empty workspace: about 105–130 MB working set / 140 MB private with Direct3D 12 and
+      small GPU memory blocks; before: 155–200 / 350 MB)
 - [ ] Benchmarks in CI (start time, memory, rows/s rendered) with numbers in the README
 
 ### R3 — Things DBeaver can't do
@@ -103,9 +115,11 @@ QA run of the real app at 1280×900 on Xvfb (`--portable` scratch profile). Fixe
       greyed buttons first; side toolbar's bottom group no longer runs into the top one
 - [x] Double-clicking a table also expanded its tree node; the chevron hit area now matches where it is drawn
 - [x] AI Chat contents overlapped when narrow
+- [x] Main toolbar ran past the right edge when narrow → buttons that don't work yet go first, then the connection name is cut
+- [x] Status line was cut at 900 px → it gives up DBeaver's free space at the right first
 Still to fix (in order):
-- [ ] Main toolbar runs past the right edge below ~1060 px (connection name cut, Search / … buttons gone at 900 px)
-- [ ] Status line is cut at both ends at the minimum window size (900 px)
+- [x] On Windows the time zone came from the Unix `date` command: without it the status line said UTC and "fetched … on"
+      showed UTC times → `clock.rs` (`jiff`) on every platform; the Query history view, always UTC until now, is local too
 - [~] Re-run the QA pass after the fixes (checked in headless renders at 900 / 1280 / 1440 / 1920 px; the interactive run on
       Xvfb is still to do: remember `xdotool windowfocus` before sending keys, no WM)
 - [ ] FigCraft shows only the 1920 px workspace: add a narrow-window screen with the rules above (needs `figcraft-cli`)
@@ -156,9 +170,9 @@ Still to fix (in order):
 - [x] SQLite driver
 - [x] MySQL/MariaDB driver (`mysql` crate; unit-tested, live test `RBEAVER_MYSQL_TEST` not run yet)
 - [~] Database Navigator tree with lazy loading, filter, engine icons, context menus (all but per-node lazy loading)
-- [~] New Connection dialog (engine picker + main settings + password + test; SSH/SSL/driver tabs pending)
+- [~] New Connection dialog (engine picker + main settings + password + test; driver tabs pending)
 - [ ] SSL/TLS for Postgres (rustls) + SSL tab
-- [ ] SSH tunnel support
+- [~] SSH tunnel support (see R1)
 
 ## Phase 3 — SQL Editor
 - [x] Editor widget with SQL highlighting, line numbers, current-line, bracket match
@@ -187,7 +201,7 @@ Still to fix (in order):
 - [ ] Performance budget: cold start < 300ms, idle RAM < 80MB (measured 2026-11-14: idle RSS ≈ 193 MB with the demo
       open — over budget, mostly the wgpu baseline; cold start not measured yet)
 - [ ] Packaging with cargo-dist (AppImage/deb, dmg, msi) + auto-update check
-- [ ] Website / landing page in ArtCraft family style
+- [~] Website / landing page (built in `site/`, workflow `pages.yml`; not live until Pages is enabled and it is on `main`)
 - [ ] v0.1.0 release
 
 ---
@@ -290,3 +304,24 @@ Still to fix (in order):
   so nothing flashes first; checked in the real app on Windows (first start, restart, maximized restart, `--no-splash`). First
   start now opens centred. Artwork is our own (icon + three related tables); colours are the `splash_*` tokens. The status
   messages are timed (1.6 s), not tied to real loading steps. Not checked on Linux / macOS. 93 tests pass, clippy clean.
+- 2026-12-23 — Main toolbar and status line fit the minimum window (900 px); unchanged at 1280 px and above. 94 tests pass,
+  clippy clean.
+- 2026-12-23 — Time zone fixed on Windows (`clock.rs`). SSH tunnels: `rbeaver-drivers/src/ssh.rs` on `russh` (ring, no C
+  toolchain; needs Rust 1.89) forwards a 127.0.0.1 port through the SSH server and lives as long as the driver and its cancel
+  handles. Password (also when the server only asks for it interactively) or private key (ed25519, RSA; encrypted ones with
+  their passphrase). Host keys: unknown → the user is asked and the key goes into `~/.ssh/known_hosts`; changed → refused.
+  PostgreSQL verify-full still checks the real host name. "+ SSH" tab, "Test tunnel configuration" and the host-key question
+  added to the generator (not run: no Python / figcraft-cli here) and the app (shots 28, 29). SSH secrets use the OS keychain.
+  108 tests pass, 4 live ones ignored; clippy clean.
+- 2026-12-23 — Oracle driver and paged fetching, **compiled and linted only; testing was postponed by the owner**. Oracle uses
+  Oracle's own `oracledb` crate; `oracle-rs` was dropped after reading its source (results past the first 100 rows can be
+  lost or wrong). Because `oracledb` also enables aws-lc-rs, ring is now installed as the process-wide rustls provider.
+  The driver commits after each change unless a manual transaction is open. PL/SQL units are kept whole when a script is
+  split (ends at the matching END; or a line with "/"), and compile errors of CREATE PROCEDURE etc. are reported. Design
+  first: Oracle settings page and `engine_oracle` in the generator (not run: no Python / figcraft-cli here). Paging: next
+  page at the last row, "Fetch all data", only for plain queries that are safe to run twice. Idle memory roughly halved
+  (private) by asking wgpu for small blocks and loading only Direct3D 12 on Windows.
+- 2026-12-23 — Website built: `site/` (static, no build step, no third-party requests) and `.github/workflows/pages.yml`.
+  Rendered in Chrome at 375, 768 and 1440 px; the workflow has not run yet. README and its screenshots refreshed,
+  `repository` in Cargo.toml corrected. App tests rerun after the Oracle / paging work: 39 pass (SQLite only; the core,
+  drivers and ui tests and Oracle itself still have to be run).
