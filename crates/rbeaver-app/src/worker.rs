@@ -5,7 +5,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
 use rbeaver_core::driver::CancelHandle;
-use rbeaver_core::sql::{TokenKind, leading_keyword, tokenize};
+use rbeaver_core::sql::{TokenKind, begins_transaction, leading_keyword, tokenize};
 use rbeaver_core::{ConnectionConfig, Driver, DriverError, ForeignKey, ObjectNode, QueryResult, RoutineInfo, TableInfo};
 
 pub enum Request {
@@ -13,6 +13,14 @@ pub enum Request {
     Execute {
         editor: u64,
         statements: Vec<String>,
+        fetch_size: usize,
+    },
+    /// The rows of result `idx` after the first `skip` (next page, or all of them).
+    FetchMore {
+        editor: u64,
+        idx: usize,
+        sql: String,
+        skip: usize,
         fetch_size: usize,
     },
     /// Apply grid edits atomically (all statements or none).
@@ -87,6 +95,14 @@ pub enum Event {
         conn: String,
         result: Result<(), String>,
     },
+    /// Answer to [`Request::FetchMore`].
+    Fetched {
+        editor: u64,
+        idx: usize,
+        sql: String,
+        skip: usize,
+        result: Result<QueryResult, DriverError>,
+    },
     ForeignKeys {
         tab: u64,
         result: Result<Vec<ForeignKey>, String>,
@@ -159,9 +175,8 @@ fn ends_transaction(sql: &str) -> bool {
 }
 
 fn execute(driver: &mut dyn Driver, tx: &mut Tx, sql: &str, fetch_size: usize) -> Result<QueryResult, DriverError> {
-    let kw = leading_keyword(sql);
     let ends = ends_transaction(sql);
-    let begins = matches!(kw.as_str(), "BEGIN" | "START");
+    let begins = begins_transaction(sql);
     if tx.manual && !tx.open && !begins && !ends && !is_read_only(sql) {
         driver.execute("BEGIN", 1)?;
         tx.open = true;
@@ -289,6 +304,10 @@ pub fn spawn(config: ConnectionConfig, manual: bool, events: Sender<Event>, repa
                         }
                         send(tx_event(&state));
                         send(Event::Finished { editor });
+                    }
+                    Request::FetchMore { editor, idx, sql, skip, fetch_size } => {
+                        let result = driver.fetch_page(&sql, skip, fetch_size);
+                        send(Event::Fetched { editor, idx, sql, skip, result });
                     }
                     Request::Apply { editor, idx, statements } => {
                         let result = apply(driver.as_mut(), &mut state, &statements);

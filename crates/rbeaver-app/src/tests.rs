@@ -393,7 +393,7 @@ fn dbeaver_import_and_connection_passwords() {
         r#"{"connections": {
             "pg-1": {"provider": "postgresql", "driver": "postgres-jdbc", "name": "prod", "configuration": {"host": "db", "port": "5432", "database": "shop"}},
             "sq-1": {"provider": "generic", "driver": "sqlite_jdbc", "name": "local", "configuration": {"database": "/tmp/x.db"}},
-            "or-1": {"provider": "oracle", "driver": "oracle_thin", "name": "ora", "configuration": {}}}}"#,
+            "db2-1": {"provider": "db2", "driver": "db2", "name": "mainframe", "configuration": {}}}}"#,
     )
     .unwrap();
     let mut h = app_in(&dir, false);

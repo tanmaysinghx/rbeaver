@@ -19,7 +19,9 @@ pub mod result;
 pub mod scripts;
 pub mod sql;
 
-pub use connection::{CertCheck, ConnectionConfig, Engine, SshAuth, SshConfig, SslConfig, SslMode};
+pub use connection::{
+    CertCheck, ConnectionConfig, Engine, OracleConfig, OracleConnect, OracleRole, SshAuth, SshConfig, SslConfig, SslMode,
+};
 pub use driver::{
     ColumnInfo, Driver, DriverError, ForeignKey, HostKeyPrompt, IndexInfo, ObjectKind, ObjectNode, RoutineInfo, RoutineParam, TableInfo,
 };

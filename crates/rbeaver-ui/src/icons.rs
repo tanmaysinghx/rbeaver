@@ -508,6 +508,7 @@ pub fn engine_badge(p: &egui::Painter, rect: Rect, e: Engine, t: &crate::Tokens)
         Engine::ClickHouse => (t.engine_ch, t.engine_ch_fg),
         Engine::SqlServer => (t.engine_mssql, t.engine_fg),
         Engine::DuckDb => (t.engine_duckdb, t.engine_duckdb_fg),
+        Engine::Oracle => (t.engine_oracle, t.engine_fg),
     };
     let radius = (rect.width() * 0.22).max(3.0);
     p.rect_filled(rect, radius, bg);
@@ -631,6 +632,11 @@ pub fn engine_badge(p: &egui::Painter, rect: Rect, e: Engine, t: &crate::Tokens)
                     .collect();
                 p.add(Shape::line(arc, st));
             }
+        }
+        Engine::Oracle => {
+            // Wide rounded ring.
+            let ring = Rect::from_min_max(pt(4.0, 7.2), pt(20.0, 16.8));
+            p.rect_stroke(ring, 4.8 * s, Stroke::new((2.6 * s).max(1.4), fg), egui::StrokeKind::Inside);
         }
         Engine::DuckDb => {
             // DuckDB emblem: bright yellow duck head + rounded bill + wing stripe.

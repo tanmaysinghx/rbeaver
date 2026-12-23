@@ -33,6 +33,22 @@ impl GridState {
         self.selected.map(|(r, _)| self.row_at(r))
     }
 
+    /// `added` rows were appended to a result that had `before` rows. Pending inserts come after the result's own rows, so
+    /// a selected or edited one moves down.
+    pub fn rows_added(&mut self, before: usize, added: usize) {
+        if let Some((row, _, _, _)) = &mut self.editing
+            && *row >= before
+        {
+            *row += added;
+        }
+        match &mut self.selected {
+            Some((row, _)) if *row >= before => *row += added,
+            // sorting puts the new rows in between: the same position is another row now
+            _ if self.sort.is_some() => self.selected = None,
+            _ => {}
+        }
+    }
+
     /// Row indexes in display order (for export).
     pub fn display_order(&mut self, result: &QueryResult) -> Vec<usize> {
         self.ensure_order(result);
@@ -58,7 +74,7 @@ impl GridState {
 
 fn is_numeric_type(type_name: &str) -> bool {
     let ty = type_name.to_ascii_lowercase();
-    ["int", "serial", "real", "float", "double", "numeric", "decimal", "money"].iter().any(|k| ty.contains(k))
+    ["int", "serial", "real", "float", "double", "numeric", "number", "decimal", "money"].iter().any(|k| ty.contains(k))
 }
 
 fn cmp_values(a: &Value, b: &Value, numeric_col: bool) -> std::cmp::Ordering {
@@ -104,7 +120,7 @@ pub fn cell_style(v: &Value, type_name: &str) -> CellStyle {
         Value::Text(s) => {
             if ty.contains("json") {
                 CellStyle::Json
-            } else if ["numeric", "decimal", "money"].iter().any(|k| ty.contains(k)) {
+            } else if ["numeric", "number", "decimal", "money"].iter().any(|k| ty.contains(k)) {
                 CellStyle::Number
             } else if ["date", "time"].iter().any(|k| ty.contains(k)) {
                 CellStyle::Temporal
@@ -147,7 +163,7 @@ fn right_aligned(v: &Value, type_name: &str) -> bool {
     if ty.is_empty() {
         return matches!(v, Value::Float(_));
     }
-    ["numeric", "decimal", "real", "float", "double", "money"].iter().any(|k| ty.contains(k))
+    ["numeric", "number", "decimal", "real", "float", "double", "money"].iter().any(|k| ty.contains(k))
 }
 
 /// Insert thousands separators into the integer part of a plain decimal number ("-1933.4" → "-1,933.4").
@@ -193,6 +209,8 @@ pub fn display_value(v: &Value, type_name: &str) -> String {
 pub struct GridResponse {
     pub selection_changed: bool,
     pub changed: bool,
+    /// The last row is on screen (time to fetch the next page).
+    pub at_end: bool,
     /// Text to put on the clipboard ("Copy value" / "Copy row").
     pub copy: Option<String>,
 }
@@ -306,6 +324,7 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, result: &QueryResult, state: &mut G
             .body(|body| {
                 body.rows(ROW_H, total_rows, |mut row| {
                     let di = row.index();
+                    out.at_end |= di + 1 == total_rows;
                     let ri = state.row_at(di);
                     let inserted = ri >= base_rows;
                     let deleted = view.deletes.contains(&ri);

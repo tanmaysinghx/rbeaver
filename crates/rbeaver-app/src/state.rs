@@ -67,6 +67,10 @@ pub struct ResultMeta {
     pub show_script: bool,
     /// When the rows were fetched (unix seconds), for DBeaver's "… fetched - 0.005s, on <date> at <time>".
     pub fetched_at: u64,
+    /// The query may be run again to fetch further rows.
+    pub pageable: bool,
+    /// Fetching the next page failed: don't retry on every frame, only when the user asks.
+    pub page_failed: bool,
 }
 
 /// How the current result is shown: DBeaver's vertical Grid / Text / Record tabs.
@@ -662,23 +666,32 @@ impl AppState {
             doc.error = Some("Choose a connection for this script first (toolbar ▸ active connection).".into());
             return;
         };
+        let engine = self.connections.iter().find(|c| c.id == conn).map(|c| c.engine).unwrap_or(Engine::Sqlite);
         let selected = (!doc.selection.is_empty()).then(|| {
             let (a, b) = (doc.selection.start.min(doc.selection.end), doc.selection.start.max(doc.selection.end));
             doc.sql.get(a..b).unwrap_or("").to_string()
         });
         let mut statements: Vec<String> = match (mode, selected) {
-            (ExecMode::Script, _) => sql::split_statements(&doc.sql).into_iter().map(|r| doc.sql[r].to_string()).collect(),
+            (ExecMode::Script, _) => sql::split_statements_for(&doc.sql, engine).into_iter().map(|r| doc.sql[r].to_string()).collect(),
             (_, Some(sel)) if !sel.trim().is_empty() => vec![sel.trim().trim_end_matches(';').to_string()],
-            _ => sql::statement_at(&doc.sql, doc.cursor()).map(|r| vec![doc.sql[r].to_string()]).unwrap_or_default(),
+            _ => sql::statement_at_for(&doc.sql, doc.cursor(), engine).map(|r| vec![doc.sql[r].to_string()]).unwrap_or_default(),
         };
         if statements.is_empty() {
             doc.error = Some("Nothing to execute here.".into());
             return;
         }
         if mode == ExecMode::Explain {
-            let engine = self.connections.iter().find(|c| c.id == conn).map(|c| c.engine);
-            let prefix = if engine == Some(Engine::Sqlite) { "EXPLAIN QUERY PLAN " } else { "EXPLAIN " };
-            statements = statements.into_iter().take(1).map(|s| format!("{prefix}{s}")).collect();
+            statements.truncate(1);
+            let prefix = match engine {
+                Engine::Sqlite => "EXPLAIN QUERY PLAN ",
+                Engine::Oracle => "EXPLAIN PLAN FOR ",
+                _ => "EXPLAIN ",
+            };
+            statements[0].insert_str(0, prefix);
+            if engine == Engine::Oracle {
+                // EXPLAIN only stores the plan; this shows it
+                statements.push("SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY())".into());
+            }
         }
         self.run_statements(editor, statements, ctx);
     }
@@ -705,6 +718,20 @@ impl AppState {
             self.queued.entry(conn.clone()).or_default().push((editor, statements));
             self.connect(&conn, ctx);
         }
+    }
+
+    /// Fetch the next page of a result (`all`: every remaining row) by running its query again, as DBeaver does.
+    pub fn fetch_more(&mut self, editor: u64, idx: usize, all: bool) {
+        let fetch_size = if all { usize::MAX } else { self.settings.fetch_size };
+        let Some(doc) = self.editors.get_mut(&editor) else { return };
+        let (Some(conn), Some(r), Some(m)) = (&doc.conn, doc.results.get(idx), doc.meta.get_mut(idx)) else { return };
+        let Some(session) = self.sessions.get(conn) else { return };
+        if doc.running || !r.truncated || !m.pageable || !matches!(self.conn_state.get(conn), Some(ConnState::Connected { .. })) {
+            return;
+        }
+        m.page_failed = false;
+        doc.running = true;
+        session.send(Request::FetchMore { editor, idx, sql: r.sql.clone(), skip: r.rows.len(), fetch_size });
     }
 
     pub fn engine_of(&self, conn: &str) -> Engine {
@@ -874,6 +901,7 @@ impl AppState {
                 vec![format!("DROP TRIGGER IF EXISTS {}", engine.quote_ident(&r.name)), edited.to_string()]
             }
             Engine::Sqlite => vec![edited.to_string()],
+            Engine::Oracle => sql::split_statements_for(edited, engine).into_iter().map(|rg| edited[rg].to_string()).collect(),
             // MySQL/MariaDB bodies contain internal `;` inside BEGIN … END; only split a leading DROP from CREATE.
             Engine::MySql | Engine::MariaDb => {
                 let upper = edited.to_ascii_uppercase();
@@ -1047,7 +1075,16 @@ impl AppState {
                                         .duration_since(std::time::UNIX_EPOCH)
                                         .map(|d| d.as_secs())
                                         .unwrap_or(0);
-                                    doc.meta.push(ResultMeta { source, filter, base_where, tail, fetched_at, ..Default::default() });
+                                    let pageable = r.truncated && sql::can_run_again(&r.sql);
+                                    doc.meta.push(ResultMeta {
+                                        source,
+                                        filter,
+                                        base_where,
+                                        tail,
+                                        fetched_at,
+                                        pageable,
+                                        ..Default::default()
+                                    });
                                     doc.results.push(r);
                                     doc.view = ResultView::Result(doc.results.len() - 1);
                                 }
@@ -1061,6 +1098,32 @@ impl AppState {
                     }
                     if let Some(conn) = ddl {
                         self.refresh(&conn);
+                    }
+                }
+                Event::Fetched { editor, idx, sql, skip, result } => {
+                    let Some(doc) = self.editors.get_mut(&editor) else { continue };
+                    doc.running = false;
+                    let (Some(r), Some(m)) = (doc.results.get_mut(idx), doc.meta.get_mut(idx)) else { continue };
+                    if r.sql != sql || r.rows.len() != skip {
+                        continue; // the answer to a result that is gone
+                    }
+                    match result {
+                        Ok(mut page) => {
+                            if matches!(doc.view, ResultView::Result(i) if i == idx) {
+                                doc.grid.rows_added(skip, page.rows.len());
+                            }
+                            r.rows.append(&mut page.rows);
+                            r.truncated = page.truncated;
+                        }
+                        Err(e) => {
+                            m.page_failed = true;
+                            let text = if matches!(e, DriverError::Cancelled) {
+                                "Fetching cancelled.".into()
+                            } else {
+                                format!("Fetch failed: {e}")
+                            };
+                            self.toast = Some((text, false));
+                        }
                     }
                 }
                 Event::Finished { editor } => {

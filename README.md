@@ -35,7 +35,7 @@ keeps everything you already know, so there's nothing to relearn, and replaces w
 ## Features
 
 **Connections and navigation**
-- SQLite, PostgreSQL, MySQL and MariaDB drivers, each running on its own background thread so the UI never blocks.
+- SQLite, PostgreSQL, MySQL, MariaDB and Oracle drivers, each running on its own background thread so the UI never blocks.
 - Connections tree: databases → schemas → tables, views, indexes, functions, sequences and triggers, with a filter box
   and a "connected only" toggle.
 - Passwords live in the OS keychain (Secret Service, macOS Keychain, Windows Credential Manager), never in config files.
@@ -135,6 +135,9 @@ The full list is under **Help ▸ Show Active Keybindings**.
 
 RBeaver is **pre-release (v0.1 in development)**. Not production-ready yet:
 
+- **Oracle** support is new and **completely untested**: it compiles, but hasn't been run against a server. It uses Oracle's
+  own `oracledb` crate (a beta; Oracle 12.1 and later, no Oracle client needed). Cancelling a running statement needs
+  Oracle 18c or later and the `ALTER SYSTEM` privilege; without them only the fetching of rows can be stopped.
 - **SQLite** is tested end to end. The **PostgreSQL** and **MySQL/MariaDB** drivers are unit-tested but haven't yet been
   run against live servers in CI.
 - **TLS** (PostgreSQL, MySQL, MariaDB: prefer / require / verify-ca / verify-full, client certificates) is implemented
@@ -153,7 +156,7 @@ RBeaver is **pre-release (v0.1 in development)**. Not production-ready yet:
 crates/
   rbeaver-core      connection model, config, Driver trait, SQL tokenizer/formatter, autocomplete,
                     grid edits → DML, export, history, script files, DBeaver import
-  rbeaver-drivers   SQLite, PostgreSQL and MySQL/MariaDB drivers, plus the sample database
+  rbeaver-drivers   SQLite, PostgreSQL, MySQL/MariaDB and Oracle drivers, plus the sample database
   rbeaver-ui        theme tokens, fonts, icons, SQL highlighting, the result grid
   rbeaver-app       the `rbeaver` binary: workbench, menus, navigator, editor, dialogs
 design/figcraft     generator for the FigCraft design file (the UI spec)

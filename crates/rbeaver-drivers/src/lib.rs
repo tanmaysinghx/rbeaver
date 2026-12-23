@@ -1,6 +1,6 @@
 //! Database drivers. Each engine implements [`rbeaver_core::Driver`].
 //!
-//! Status: SQLite (bundled libsqlite3), PostgreSQL and MySQL/MariaDB (pure-Rust wire protocols).
+//! Status: SQLite (bundled libsqlite3), PostgreSQL, MySQL/MariaDB and Oracle (pure-Rust wire protocols).
 
 use std::sync::Arc;
 
@@ -8,6 +8,7 @@ use rbeaver_core::{ConnectionConfig, Driver, DriverError, Engine, HostKeyPrompt}
 
 pub mod demo;
 pub mod mysql;
+pub mod oracle;
 pub mod postgres;
 pub mod sqlite;
 mod ssh;
@@ -24,22 +25,34 @@ pub fn connect(config: &ConnectionConfig) -> Result<Box<dyn Driver>, DriverError
     connect_via(config, &ssh::known_hosts_file()?)
 }
 
+/// Make ring the process-wide TLS provider. The `oracledb` crate switches aws-lc-rs on as well, and with two providers
+/// built in, rustls panics for every library that relies on its default (the `mysql` crate does).
+fn use_ring() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        #[allow(deprecated)] // see tls.rs
+        let _ = rustls::crypto::ring::default_provider().install_default();
+    });
+}
+
 fn connect_via(config: &ConnectionConfig, known_hosts: &std::path::Path) -> Result<Box<dyn Driver>, DriverError> {
     let tunnel = Arc::new(ssh::Tunnel::open(config, known_hosts)?);
     open(config, Some(tunnel.clone())).map_err(|e| tunnel.explain(e))
 }
 
 fn open(config: &ConnectionConfig, tunnel: Option<Arc<ssh::Tunnel>>) -> Result<Box<dyn Driver>, DriverError> {
+    use_ring();
     match config.engine {
         Engine::Sqlite => Ok(Box::new(sqlite::SqliteDriver::open(config)?)),
         Engine::Postgres => Ok(Box::new(postgres::PostgresDriver::open(config, tunnel)?)),
         Engine::MySql | Engine::MariaDb => Ok(Box::new(mysql::MySqlDriver::open(config, tunnel)?)),
+        Engine::Oracle => Ok(Box::new(oracle::OracleDriver::open(config, tunnel)?)),
         other => Err(DriverError::Unsupported(format!("The {} driver", other.label()))),
     }
 }
 
 fn uses_tunnel(config: &ConnectionConfig) -> bool {
-    config.ssh.enabled && !config.engine.is_file_based()
+    config.ssh.enabled && config.has_host()
 }
 
 /// Sign in to the SSH server without touching the database ("Test tunnel configuration"). Returns the server's version.
@@ -54,5 +67,5 @@ pub fn trust_host_key(key: &HostKeyPrompt) -> Result<(), String> {
 
 /// Engines that `connect` can open today.
 pub fn is_supported(engine: Engine) -> bool {
-    matches!(engine, Engine::Sqlite | Engine::Postgres | Engine::MySql | Engine::MariaDb)
+    matches!(engine, Engine::Sqlite | Engine::Postgres | Engine::MySql | Engine::MariaDb | Engine::Oracle)
 }

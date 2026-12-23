@@ -17,7 +17,7 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 
 /// Build the rustls client configuration for `ssl`. Errors are user-facing ("can't read CA certificate …").
 pub fn client_config(ssl: &SslConfig) -> Result<ClientConfig, String> {
-    // ring keeps the build pure Rust (aws-lc-rs needs a C toolchain) and is what the mysql crate uses too. rustls
+    // ring is what the mysql crate and russh use too (aws-lc-rs is only built because oracledb asks for it). rustls
     // deprecates it only for lacking post-quantum key exchange; that switch is tracked in PROGRESS.md (R1).
     #[allow(deprecated)]
     let provider = Arc::new(rustls::crypto::ring::default_provider());

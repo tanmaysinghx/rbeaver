@@ -57,6 +57,8 @@ enum ResAction {
     ApplyFilter(usize),
     SaveChanges(usize),
     Rerun(usize),
+    /// Fetch further rows of a result: the next page, or (`true`) all of them.
+    FetchMore(usize, bool),
     Copy(usize, Format),
     SaveAs(usize, FileKind),
     InsertSql(String),
@@ -131,6 +133,7 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
                     s.run_statements(id, vec![sql], &ctx);
                 }
             }
+            ResAction::FetchMore(i, all) => s.fetch_more(id, i, all),
             ResAction::Copy(i, fmt) => {
                 if let Some((text, n)) = export_text(s, id, i, fmt, engine) {
                     ctx.copy_text(text);
@@ -770,6 +773,12 @@ fn results(
                 if let Some(text) = resp.copy {
                     ui.ctx().copy_text(text);
                 }
+                // DBeaver loads the next page when the last row scrolls into view. Not while sorted here: the new rows would
+                // land in between the ones being read.
+                let more = doc.results[i].truncated && doc.meta[i].pageable && !doc.meta[i].page_failed;
+                if resp.at_end && more && !doc.running && doc.grid.sort.is_none() {
+                    actions.push(ResAction::FetchMore(i, false));
+                }
             }
             Presentation::Text => {
                 let order = doc.grid.display_order(r);
@@ -990,10 +999,20 @@ fn results_toolbar(
     }
     if show_count {
         let ar = Rect::from_min_size(pos2(x, r.top() + 3.0), Vec2::new(70.0, RES_TOOLBAR_H - 6.0));
-        icons::paint(&p, Rect::from_center_size(pos2(ar.left() + 10.0, ar.center().y), Vec2::splat(15.0)), Icon::FetchAll, t.accent);
+        let can_fetch = truncated && doc.meta[i].pageable && !running;
+        let resp = ui.interact(ar, ui.id().with("fetch-all"), if can_fetch { Sense::click() } else { Sense::hover() });
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, can_fetch, "Fetch all data"));
+        if resp.hovered() && can_fetch {
+            p.rect_filled(ar, t.radius, t.elevated);
+        }
+        let color = if can_fetch { t.accent } else { t.text_muted };
+        icons::paint(&p, Rect::from_center_size(pos2(ar.left() + 10.0, ar.center().y), Vec2::splat(15.0)), Icon::FetchAll, color);
         let count = if truncated { format!("{fetched}+") } else { fetched.to_string() };
         p.text(pos2(ar.left() + 24.0, ar.center().y), Align2::LEFT_CENTER, count, font, t.text);
-        ui.interact(ar, ui.id().with("fetch-all"), Sense::hover()).on_hover_text("Rows fetched (+ = more rows are available)");
+        let tip = if can_fetch { "Fetch all data" } else { "Rows fetched (+ = more rows are available)" };
+        if resp.on_hover_text(tip).clicked() {
+            actions.push(ResAction::FetchMore(i, true));
+        }
     }
 }
 

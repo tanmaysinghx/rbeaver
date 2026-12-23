@@ -35,6 +35,7 @@ pub const CREDITS: &[(&str, &str, &str)] = &[
     ("SQLite · rusqlite", "Bundled SQLite engine and driver", "Public domain · MIT"),
     ("rust-postgres", "PostgreSQL wire protocol", "MIT OR Apache-2.0"),
     ("rust-mysql-simple", "MySQL / MariaDB wire protocol", "MIT OR Apache-2.0"),
+    ("rust-oracledb", "Oracle Database wire protocol (Oracle)", "UPL-1.0 OR Apache-2.0"),
     ("russh", "SSH tunnels", "Apache-2.0"),
     ("keyring", "OS keychain access for passwords", "MIT OR Apache-2.0"),
     ("rust_xlsxwriter", "Excel export", "MIT OR Apache-2.0"),
@@ -96,6 +97,8 @@ enum BrowseTarget {
     ClientCert,
     ClientKey,
     SshKey,
+    /// A folder, not a file.
+    TnsPath,
 }
 
 pub enum Dialog {
@@ -292,7 +295,7 @@ fn about(ctx: &egui::Context, s: &mut AppState, tab: &mut AboutTab, t: &Tokens) 
                     );
                     ui.add_space(16.0);
                     kv_row(ui, t, 110.0, "Engines", |ui| {
-                        ui.label(RichText::new("SQLite, PostgreSQL, MySQL, MariaDB").size(12.5).color(t.text));
+                        ui.label(RichText::new("SQLite, PostgreSQL, MySQL, MariaDB, Oracle").size(12.5).color(t.text));
                     });
                     kv_row(ui, t, 110.0, "Themes", |ui| {
                         ui.label(RichText::new("Pro (dark), Studio (light), Classic").size(12.5).color(t.text));
@@ -575,6 +578,7 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
                     BrowseTarget::ClientCert => f.cfg.ssl.client_cert = text,
                     BrowseTarget::ClientKey => f.cfg.ssl.client_key = text,
                     BrowseTarget::SshKey => f.cfg.ssh.key_file = text,
+                    BrowseTarget::TnsPath => f.cfg.oracle.tns_path = text,
                 }
                 f.browsing = None;
             }
@@ -586,7 +590,7 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
     }
     let mut keep = true;
     let mut run_test = None;
-    let ssh_port_valid = !f.cfg.ssh.enabled || f.cfg.engine.is_file_based() || f.ssh_port.trim().parse::<u16>().is_ok_and(|p| p > 0);
+    let ssh_port_valid = !f.cfg.ssh.enabled || !f.cfg.has_host() || f.ssh_port.trim().parse::<u16>().is_ok_and(|p| p > 0);
     let frame = egui::Frame::window(ctx.global_style().as_ref())
         .fill(t.panel)
         .stroke(egui::Stroke::new(1.0, t.border))
@@ -667,7 +671,7 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
                         keep = false;
                     }
                 } else {
-                    let port_valid = f.cfg.engine.is_file_based() || f.port.trim().is_empty() || f.port.trim().parse::<u16>().is_ok();
+                    let port_valid = !f.cfg.has_host() || f.port.trim().is_empty() || f.port.trim().parse::<u16>().is_ok();
                     let can_finish = !f.cfg.name.trim().is_empty() && port_valid && ssh_port_valid;
                     let finish_fill = if can_finish { t.accent } else { t.elevated };
                     let finish_fg = if can_finish { t.on_accent } else { t.text_muted };
@@ -679,7 +683,7 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
                     .stroke(finish_stroke)
                     .min_size(Vec2::new(92.0, 30.0));
                     if ui.add_enabled(can_finish, finish).clicked() {
-                        f.cfg.port = if f.cfg.engine.is_file_based() || f.port.trim().is_empty() {
+                        f.cfg.port = if !f.cfg.has_host() || f.port.trim().is_empty() {
                             f.cfg.engine.default_port()
                         } else {
                             f.port.trim().parse().ok()
@@ -765,6 +769,7 @@ fn engine_subtitle(e: Engine) -> &'static str {
         Engine::ClickHouse => "Port 8123",
         Engine::SqlServer => "Port 1433",
         Engine::DuckDb => "Local file",
+        Engine::Oracle => "Port 1521",
     }
 }
 
@@ -941,7 +946,7 @@ fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label:
             return run.then_some(Tested::Tunnel);
         }
     }
-    let port_invalid = !e.is_file_based() && !f.port.trim().is_empty() && f.port.trim().parse::<u16>().is_err();
+    let port_invalid = f.cfg.has_host() && !f.port.trim().is_empty() && f.port.trim().parse::<u16>().is_err();
     egui::Grid::new("conn-form").num_columns(2).striped(false).spacing([16.0, 12.0]).min_col_width(130.0).show(ui, |ui| {
         ui.label(RichText::new("Connection name").color(t.text_secondary));
         ui.add(
@@ -961,27 +966,46 @@ fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label:
             });
             ui.end_row();
         } else {
-            ui.label(RichText::new("Host").color(t.text_secondary));
-            ui.horizontal(|ui| {
-                let port_w = 78.0;
-                let host_w = (ui.available_width() - port_w - 42.0).max(200.0);
-                ui.add(egui::TextEdit::singleline(&mut f.cfg.host).font(fonts::mono(12.5)).desired_width(host_w));
-                ui.add_space(6.0);
-                ui.label(RichText::new("Port").color(if port_invalid { t.danger } else { t.text_secondary }));
-                ui.add(egui::TextEdit::singleline(&mut f.port).font(fonts::mono(12.5)).desired_width(port_w));
-            });
-            ui.end_row();
-            if port_invalid {
-                ui.label("");
-                ui.label(RichText::new("Port must be a number between 1 and 65535.").size(11.5).color(t.danger));
+            if e == Engine::Oracle {
+                oracle_type_row(ui, f, t);
+            }
+            if f.cfg.has_host() {
+                ui.label(RichText::new("Host").color(t.text_secondary));
+                ui.horizontal(|ui| {
+                    let port_w = 78.0;
+                    let host_w = (ui.available_width() - port_w - 42.0).max(200.0);
+                    ui.add(egui::TextEdit::singleline(&mut f.cfg.host).font(fonts::mono(12.5)).desired_width(host_w));
+                    ui.add_space(6.0);
+                    ui.label(RichText::new("Port").color(if port_invalid { t.danger } else { t.text_secondary }));
+                    ui.add(egui::TextEdit::singleline(&mut f.port).font(fonts::mono(12.5)).desired_width(port_w));
+                });
+                ui.end_row();
+                if port_invalid {
+                    ui.label("");
+                    ui.label(RichText::new("Port must be a number between 1 and 65535.").size(11.5).color(t.danger));
+                    ui.end_row();
+                }
+            }
+            if e == Engine::Oracle {
+                oracle_database_rows(ui, f, t, ctx);
+            } else {
+                ui.label(RichText::new("Database").color(t.text_secondary));
+                ui.add(egui::TextEdit::singleline(&mut f.cfg.database).font(fonts::mono(12.5)).desired_width(f32::INFINITY));
                 ui.end_row();
             }
-            ui.label(RichText::new("Database").color(t.text_secondary));
-            ui.add(egui::TextEdit::singleline(&mut f.cfg.database).font(fonts::mono(12.5)).desired_width(f32::INFINITY));
-            ui.end_row();
             ui.label(RichText::new("Username").color(t.text_secondary));
             ui.add(egui::TextEdit::singleline(&mut f.cfg.user).font(fonts::mono(12.5)).desired_width(f32::INFINITY));
             ui.end_row();
+            if e == Engine::Oracle {
+                ui.label(RichText::new("Role").color(t.text_secondary));
+                let role = &mut f.cfg.oracle.role;
+                egui::ComboBox::from_id_salt("oracle-role").width(120.0).selected_text(role.label()).show_ui(ui, |ui| {
+                    for r in rbeaver_core::OracleRole::ALL {
+                        ui.selectable_value(role, r, r.label());
+                    }
+                });
+                ui.end_row();
+            }
             ui.label(RichText::new("Password").color(t.text_secondary));
             ui.add(egui::TextEdit::singleline(&mut f.cfg.password).password(true).font(fonts::mono(12.5)).desired_width(f32::INFINITY));
             ui.end_row();
@@ -995,6 +1019,63 @@ fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label:
     });
     test_result(ui, f, t);
     None
+}
+
+/// DBeaver's "Connection Type" of an Oracle connection: Basic, TNS or Custom.
+fn oracle_type_row(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens) {
+    ui.label(RichText::new("Connection Type").color(t.text_secondary));
+    let connect = &mut f.cfg.oracle.connect;
+    egui::ComboBox::from_id_salt("oracle-connect").width(120.0).selected_text(connect.label()).show_ui(ui, |ui| {
+        for c in rbeaver_core::OracleConnect::ALL {
+            ui.selectable_value(connect, c, c.label());
+        }
+    });
+    ui.end_row();
+}
+
+/// What names the Oracle database: a service name or SID, a TNS alias and its folder, or a whole connect string.
+fn oracle_database_rows(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, ctx: &egui::Context) {
+    use rbeaver_core::OracleConnect;
+    let label = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(t.text_secondary));
+    let edit = |value| egui::TextEdit::singleline(value).font(fonts::mono(12.5));
+    match f.cfg.oracle.connect {
+        OracleConnect::Basic => {
+            label(ui, "Database");
+            ui.horizontal(|ui| {
+                ui.add(edit(&mut f.cfg.database).hint_text("FREEPDB1").desired_width(ui.available_width() - 150.0));
+                let sid = &mut f.cfg.oracle.sid;
+                egui::ComboBox::from_id_salt("oracle-sid").width(120.0).selected_text(if *sid { "SID" } else { "Service Name" }).show_ui(
+                    ui,
+                    |ui| {
+                        ui.selectable_value(sid, true, "SID");
+                        ui.selectable_value(sid, false, "Service Name");
+                    },
+                );
+            });
+            ui.end_row();
+        }
+        OracleConnect::Tns => {
+            label(ui, "Network Alias");
+            ui.add(edit(&mut f.cfg.database).desired_width(f32::INFINITY));
+            ui.end_row();
+            label(ui, "TNS Path");
+            let mut pick = false;
+            ui.horizontal(|ui| {
+                let w = ui.available_width() - 40.0;
+                ui.add(edit(&mut f.cfg.oracle.tns_path).hint_text("Folder with tnsnames.ora (empty: TNS_ADMIN)").desired_width(w));
+                pick = icons::tool_button(ui, Icon::Folder, t.accent, None, "Browse…", f.browsing.is_none()).clicked();
+            });
+            ui.end_row();
+            if pick {
+                browse(f, ctx, BrowseTarget::TnsPath, "Select the folder with tnsnames.ora".into());
+            }
+        }
+        OracleConnect::Custom => {
+            label(ui, "Connect string");
+            ui.add(edit(&mut f.cfg.database).hint_text("tcps://db.example.com:2484/service").desired_width(f32::INFINITY));
+            ui.end_row();
+        }
+    }
 }
 
 fn test_result(ui: &mut egui::Ui, f: &ConnForm, t: &Tokens) {
@@ -1028,7 +1109,8 @@ fn browse(f: &mut ConnForm, ctx: &egui::Context, target: BrowseTarget, title: St
     std::thread::Builder::new()
         .name("rbeaver-browse".into())
         .spawn(move || {
-            let picked = rfd::FileDialog::new().set_title(title).pick_file();
+            let dialog = rfd::FileDialog::new().set_title(title);
+            let picked = if target == BrowseTarget::TnsPath { dialog.pick_folder() } else { dialog.pick_file() };
             let _ = tx.send(picked);
             repaint.request_repaint();
         })
@@ -1043,8 +1125,10 @@ fn settings_tabs(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens) {
     let p = ui.painter().clone();
     p.hline(row.x_range(), row.bottom() - 0.5, egui::Stroke::new(1.0, t.border));
     let mut x = row.left();
+    let has_ssh = f.cfg.ssh.enabled && f.cfg.has_host();
     for (page, label) in [(SettingsPage::Main, "Main"), (SettingsPage::Ssh, "SSH"), (SettingsPage::Ssl, "SSL")] {
-        if page == SettingsPage::Ssh && !f.cfg.ssh.enabled {
+        // Oracle has no SSL modes: TLS is chosen in the TNS entry or the connect string
+        if page == SettingsPage::Ssh && !has_ssh || page == SettingsPage::Ssl && f.cfg.engine == Engine::Oracle {
             continue;
         }
         let closable = page == SettingsPage::Ssh && f.page == page;
@@ -1077,7 +1161,7 @@ fn settings_tabs(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens) {
         }
         x = r.right();
     }
-    if !f.cfg.ssh.enabled {
+    if !f.cfg.ssh.enabled && f.cfg.has_host() {
         let g = p.layout_no_wrap("SSH".to_owned(), font, t.text);
         let r = egui::Rect::from_min_max(egui::pos2(row.right() - g.size().x - 34.0, row.top() + 2.0), row.max - Vec2::new(0.0, 3.0));
         let add = ui.interact(r, ui.id().with("add-ssh"), Sense::click()).on_hover_text("Add an SSH tunnel");
@@ -1235,7 +1319,7 @@ fn ssl_page(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, ctx: &egui::Context
 fn test(cfg: &ConnectionConfig, port: &str) -> Result<String, DriverError> {
     let mut cfg = cfg.clone();
     let trimmed = port.trim();
-    if !cfg.engine.is_file_based() && !trimmed.is_empty() {
+    if cfg.has_host() && !trimmed.is_empty() {
         cfg.port = Some(trimmed.parse::<u16>().map_err(|_| DriverError::Connect(format!("Invalid port “{trimmed}” (expected 1–65535)")))?);
     } else if !cfg.engine.is_file_based() {
         cfg.port = cfg.engine.default_port();

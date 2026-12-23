@@ -40,8 +40,13 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
       version, DBeaver's SSL page in the connection dialog, readable certificate errors. **MySQL verified live** (MySQL 8.0.46
       on freedb.tech: prefer → TLSv1.3, disable → plain, verify-full → refused, round trip OK). **PostgreSQL TLS not
       yet run against a live server.**
-- [ ] Post-quantum TLS key exchange (rustls deprecated the ring provider for lacking it; needs aws-lc-rs → C toolchain,
-      or ring gaining ML-KEM)
+- [ ] Post-quantum TLS key exchange (rustls deprecated the ring provider for lacking it; aws-lc-rs has it and is part of
+      the build since the Oracle driver, so switching is now possible)
+- [~] Oracle driver (`oracledb`, Oracle's own thin driver, beta 26.0.0-beta.7): Basic / TNS / Custom connections, SID or
+      service name, roles, SSH tunnel, navigator, table and PL/SQL source viewers, auto and manual commit, explain plan.
+      **Compiles only: no tests written, never run against a server**
+- [ ] Oracle: DBMS_OUTPUT, packages' own members, synonyms, database links, wallet password, bind variables, cancel
+      without the ALTER SYSTEM privilege (the crate has no break call)
 - [~] SSH tunnel (password / private key, host-key check), DBeaver's SSH tab. Tested against an in-process SSH server;
       **not yet run against a real one**
 - [ ] SSH: Agent sign-in, jump servers, DBeaver's "Advanced settings", variables, server host certificates, one-time codes
@@ -52,8 +57,12 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
 - [ ] Live-server tests runnable locally (scratch-dir servers, no system service)
 
 ### R2 — Faster and lighter than DBeaver
-- [ ] Streaming grid: fetch in pages, scroll 10M+ rows smoothly, "fetch all" in the background
-- [ ] Performance budget met and published: cold start < 300 ms, idle RAM < 100 MB (measured: 193 MB)
+- [~] Streaming grid: fetch in pages, scroll 10M+ rows smoothly, "fetch all" in the background. Done: the next page loads at
+      the last row, "Fetch all data" in the results toolbar (the query runs again with an offset, like DBeaver).
+      **Not tested yet.** Open: past roughly 800,000 rows the scroll position (32-bit float) gets too coarse
+- [ ] Performance budget met and published: cold start < 300 ms, idle RAM < 100 MB (measured 2026-12-23 on Windows 11 with
+      an NVIDIA card, development build, empty workspace: about 105–120 MB working set / 140 MB private with Direct3D 12 and
+      small GPU memory blocks; before: 155–200 / 350 MB)
 - [ ] Benchmarks in CI (start time, memory, rows/s rendered) with numbers in the README
 
 ### R3 — Things DBeaver can't do
@@ -304,3 +313,11 @@ Still to fix (in order):
   PostgreSQL verify-full still checks the real host name. "+ SSH" tab, "Test tunnel configuration" and the host-key question
   added to the generator (not run: no Python / figcraft-cli here) and the app (shots 28, 29). SSH secrets use the OS keychain.
   108 tests pass, 4 live ones ignored; clippy clean.
+- 2026-12-23 — Oracle driver and paged fetching, **compiled and linted only; testing was postponed by the owner**. Oracle uses
+  Oracle's own `oracledb` crate; `oracle-rs` was dropped after reading its source (results past the first 100 rows can be
+  lost or wrong). Because `oracledb` also enables aws-lc-rs, ring is now installed as the process-wide rustls provider.
+  The driver commits after each change unless a manual transaction is open. PL/SQL units are kept whole when a script is
+  split (ends at the matching END; or a line with "/"), and compile errors of CREATE PROCEDURE etc. are reported. Design
+  first: Oracle settings page and `engine_oracle` in the generator (not run: no Python / figcraft-cli here). Paging: next
+  page at the last row, "Fetch all data", only for plain queries that are safe to run twice. Idle memory roughly halved
+  (private) by asking wgpu for small blocks and loading only Direct3D 12 on Windows.

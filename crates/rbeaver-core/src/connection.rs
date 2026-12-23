@@ -11,11 +11,20 @@ pub enum Engine {
     ClickHouse,
     SqlServer,
     DuckDb,
+    Oracle,
 }
 
 impl Engine {
-    pub const ALL: [Engine; 7] =
-        [Engine::Postgres, Engine::MySql, Engine::MariaDb, Engine::Sqlite, Engine::ClickHouse, Engine::SqlServer, Engine::DuckDb];
+    pub const ALL: [Engine; 8] = [
+        Engine::Postgres,
+        Engine::MySql,
+        Engine::MariaDb,
+        Engine::Sqlite,
+        Engine::Oracle,
+        Engine::ClickHouse,
+        Engine::SqlServer,
+        Engine::DuckDb,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -26,6 +35,7 @@ impl Engine {
             Engine::ClickHouse => "ClickHouse",
             Engine::SqlServer => "SQL Server",
             Engine::DuckDb => "DuckDB",
+            Engine::Oracle => "Oracle",
         }
     }
 
@@ -39,6 +49,7 @@ impl Engine {
             Engine::ClickHouse => "Ch",
             Engine::SqlServer => "Ms",
             Engine::DuckDb => "Dk",
+            Engine::Oracle => "Or",
         }
     }
 
@@ -48,6 +59,7 @@ impl Engine {
             Engine::MySql | Engine::MariaDb => Some(3306),
             Engine::ClickHouse => Some(8123),
             Engine::SqlServer => Some(1433),
+            Engine::Oracle => Some(1521),
             Engine::Sqlite | Engine::DuckDb => None,
         }
     }
@@ -205,6 +217,71 @@ impl Default for SshConfig {
     }
 }
 
+/// How an Oracle connection names its database (DBeaver's "Connection Type").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OracleConnect {
+    /// Host, port and a service name or SID.
+    #[default]
+    Basic,
+    /// An alias from `tnsnames.ora`.
+    Tns,
+    /// An Easy Connect string, a connect descriptor or a `jdbc:oracle:thin:@…` URL.
+    Custom,
+}
+
+impl OracleConnect {
+    pub const ALL: [OracleConnect; 3] = [OracleConnect::Basic, OracleConnect::Tns, OracleConnect::Custom];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OracleConnect::Basic => "Basic",
+            OracleConnect::Tns => "TNS",
+            OracleConnect::Custom => "Custom",
+        }
+    }
+}
+
+/// The role to sign in to Oracle with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum OracleRole {
+    #[default]
+    Normal,
+    Sysdba,
+    Sysoper,
+}
+
+impl OracleRole {
+    pub const ALL: [OracleRole; 3] = [OracleRole::Normal, OracleRole::Sysdba, OracleRole::Sysoper];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OracleRole::Normal => "Normal",
+            OracleRole::Sysdba => "SYSDBA",
+            OracleRole::Sysoper => "SYSOPER",
+        }
+    }
+}
+
+/// Oracle's own settings. The service name, SID, TNS alias or connect string itself is `ConnectionConfig::database`.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OracleConfig {
+    pub connect: OracleConnect,
+    /// `database` is a SID instead of a service name (Basic only).
+    pub sid: bool,
+    pub role: OracleRole,
+    /// Folder with `tnsnames.ora` (and `ewallet.pem`); empty = the `TNS_ADMIN` environment variable.
+    pub tns_path: String,
+}
+
+impl OracleConfig {
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// A saved connection. Secrets are never stored here (they go to the OS keychain).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConnectionConfig {
@@ -230,6 +307,8 @@ pub struct ConnectionConfig {
     /// SSH tunnel (DBeaver's SSH tab). Absent in older files: no tunnel.
     #[serde(default)]
     pub ssh: SshConfig,
+    #[serde(default, skip_serializing_if = "OracleConfig::is_default")]
+    pub oracle: OracleConfig,
     /// Kept in memory only for this session; never written to the TOML file.
     #[serde(skip)]
     pub password: String,
@@ -249,14 +328,22 @@ impl ConnectionConfig {
             read_only: false,
             ssl: SslConfig::default(),
             ssh: SshConfig::default(),
+            oracle: OracleConfig::default(),
             password: String::new(),
         }
+    }
+
+    /// Whether the server is given as host and port (all network engines except Oracle's TNS and Custom types).
+    pub fn has_host(&self) -> bool {
+        !self.engine.is_file_based() && (self.engine != Engine::Oracle || self.oracle.connect == OracleConnect::Basic)
     }
 
     /// Short description shown next to the connection in the navigator.
     pub fn summary(&self) -> String {
         if self.engine.is_file_based() {
             self.path.clone()
+        } else if !self.has_host() {
+            self.database.clone()
         } else {
             match self.port {
                 Some(p) => format!("{}:{p}", self.host),

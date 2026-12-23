@@ -330,7 +330,7 @@ impl Driver for MySqlDriver {
         Ok(build_tree(tables, columns, indexes, routines))
     }
 
-    fn execute(&mut self, sql: &str, fetch_size: usize) -> Result<QueryResult, DriverError> {
+    fn fetch_page(&mut self, sql: &str, skip: usize, fetch_size: usize) -> Result<QueryResult, DriverError> {
         let started = Instant::now();
         let sql = sql.trim().trim_end_matches(';').trim_end();
         let mut result = QueryResult { sql: sql.to_string(), ..Default::default() };
@@ -347,7 +347,7 @@ impl Driver for MySqlDriver {
         if result.columns.is_empty() {
             result.affected = Some(res.affected_rows());
         } else if let Some(set) = res.iter() {
-            for row in set {
+            for row in set.skip(skip) {
                 let row = row.map_err(err)?;
                 if result.rows.len() >= fetch_size {
                     result.truncated = true;

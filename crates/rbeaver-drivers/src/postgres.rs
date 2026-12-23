@@ -88,18 +88,22 @@ impl PostgresDriver {
             .collect())
     }
 
-    /// `DECLARE` a cursor for `sql` and fetch `fetch_size + 1` rows from it.
-    fn fetch_with_cursor(&mut self, sql: &str, fetch_size: usize, result: &mut QueryResult) -> Result<(), postgres::Error> {
+    /// `DECLARE` a cursor for `sql`, move over `skip` rows and fetch `fetch_size + 1` rows from it.
+    fn fetch_with_cursor(&mut self, sql: &str, skip: usize, fetch_size: usize, result: &mut QueryResult) -> Result<(), postgres::Error> {
         self.client.batch_execute("BEGIN")?;
         let run = |c: &mut Client| -> Result<Vec<SimpleQueryMessage>, postgres::Error> {
             c.batch_execute(&format!("DECLARE {CURSOR} NO SCROLL CURSOR FOR {sql}"))?;
-            let msgs = c.simple_query(&format!("FETCH FORWARD {} FROM {CURSOR}", fetch_size + 1))?;
+            if skip > 0 {
+                c.batch_execute(&format!("MOVE FORWARD {skip} FROM {CURSOR}"))?;
+            }
+            let count = if fetch_size == usize::MAX { "ALL".to_string() } else { (fetch_size + 1).to_string() };
+            let msgs = c.simple_query(&format!("FETCH FORWARD {count} FROM {CURSOR}"))?;
             c.batch_execute(&format!("CLOSE {CURSOR}; COMMIT"))?;
             Ok(msgs)
         };
         match run(&mut self.client) {
             Ok(msgs) => {
-                collect(msgs, fetch_size, result);
+                collect(msgs, 0, fetch_size, result);
                 Ok(())
             }
             Err(e) => {
@@ -225,12 +229,13 @@ fn decode_hex(h: &str) -> Option<Vec<u8>> {
 }
 
 /// Fill `result` from simple-query messages (rows, row description, command tag).
-fn collect(msgs: Vec<SimpleQueryMessage>, fetch_size: usize, result: &mut QueryResult) {
+fn collect(msgs: Vec<SimpleQueryMessage>, mut skip: usize, fetch_size: usize, result: &mut QueryResult) {
     for m in msgs {
         match m {
             SimpleQueryMessage::RowDescription(cols) if result.columns.is_empty() => {
                 result.columns = cols.iter().map(|c| Column { name: c.name().to_string(), type_name: String::new() }).collect();
             }
+            SimpleQueryMessage::Row(_) if skip > 0 => skip -= 1,
             SimpleQueryMessage::Row(r) => {
                 if result.rows.len() >= fetch_size {
                     result.truncated = true;
@@ -390,7 +395,7 @@ impl Driver for PostgresDriver {
         Ok(build_tree(&self.database, schemas, relations, columns, indexes, functions))
     }
 
-    fn execute(&mut self, sql: &str, fetch_size: usize) -> Result<QueryResult, DriverError> {
+    fn fetch_page(&mut self, sql: &str, skip: usize, fetch_size: usize) -> Result<QueryResult, DriverError> {
         let started = Instant::now();
         let sql = sql.trim().trim_end_matches(';').trim_end();
         let mut result = QueryResult { sql: sql.to_string(), ..Default::default() };
@@ -406,7 +411,7 @@ impl Driver for PostgresDriver {
         let use_cursor = !self.in_tx && described.as_ref().is_some_and(|s| !s.columns().is_empty()) && cursorable(sql);
         drop(described);
         if use_cursor {
-            match self.fetch_with_cursor(sql, fetch_size, &mut result) {
+            match self.fetch_with_cursor(sql, skip, fetch_size, &mut result) {
                 Ok(()) => {
                     result.elapsed = started.elapsed();
                     return Ok(result);
@@ -417,7 +422,7 @@ impl Driver for PostgresDriver {
             }
         }
         let msgs = self.client.simple_query(sql).map_err(err)?;
-        collect(msgs, fetch_size, &mut result);
+        collect(msgs, skip, fetch_size, &mut result);
         self.track_transaction(sql);
         result.elapsed = started.elapsed();
         Ok(result)

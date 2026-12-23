@@ -144,7 +144,7 @@ impl Driver for SqliteDriver {
         ])
     }
 
-    fn execute(&mut self, sql: &str, fetch_size: usize) -> Result<QueryResult, DriverError> {
+    fn fetch_page(&mut self, sql: &str, skip: usize, fetch_size: usize) -> Result<QueryResult, DriverError> {
         let started = Instant::now();
         let mut st = self.conn.prepare(sql).map_err(q)?;
         let columns: Vec<Column> = st
@@ -159,6 +159,11 @@ impl Driver for SqliteDriver {
         } else {
             let ncols = result.columns.len();
             let mut rows = st.raw_query();
+            for _ in 0..skip {
+                if rows.next().map_err(q)?.is_none() {
+                    break;
+                }
+            }
             while let Some(row) = rows.next().map_err(q)? {
                 if result.rows.len() >= fetch_size {
                     result.truncated = true;
