@@ -61,7 +61,7 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
       the last row, "Fetch all data" in the results toolbar (the query runs again with an offset, like DBeaver).
       **Not tested yet.** Open: past roughly 800,000 rows the scroll position (32-bit float) gets too coarse
 - [ ] Performance budget met and published: cold start < 300 ms, idle RAM < 100 MB (measured 2026-12-23 on Windows 11 with
-      an NVIDIA card, development build, empty workspace: about 105–120 MB working set / 140 MB private with Direct3D 12 and
+      an NVIDIA card, development build, empty workspace: about 105–130 MB working set / 140 MB private with Direct3D 12 and
       small GPU memory blocks; before: 155–200 / 350 MB)
 - [ ] Benchmarks in CI (start time, memory, rows/s rendered) with numbers in the README
 
