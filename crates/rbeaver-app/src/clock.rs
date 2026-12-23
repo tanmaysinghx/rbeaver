@@ -27,8 +27,8 @@ mod tests {
 
     #[test]
     fn times_use_the_zone_and_its_daylight_saving() {
-        // the names Windows reports are mapped to these; the database must be there on every platform
-        let india = TimeZone::get("Asia/Calcutta").unwrap();
+        // current names only: Ubuntu 24.04 moved old ones such as Asia/Calcutta to a separate package
+        let india = TimeZone::get("Asia/Kolkata").unwrap();
         let berlin = TimeZone::get("Europe/Berlin").unwrap();
         let (january, july) = (1_767_268_800, 1_782_907_200); // 2026-01-01 and 2026-07-01, 12:00 UTC
         let f = "%Y-%m-%d at %H:%M:%S";
