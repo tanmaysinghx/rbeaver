@@ -31,9 +31,10 @@ jobs:
         with:
           components: clippy
       - uses: Swatinem/rust-cache@v2
+      # mesa-vulkan-drivers is a software GPU, which the UI tests draw with
       - name: Linux GUI dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev mesa-vulkan-drivers
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --all --locked
 
@@ -66,4 +67,5 @@ jobs:
         env:
           RBEAVER_MYSQL_TEST: mysql://root:rbeaver@127.0.0.1:3307/test
           RBEAVER_MYSQL_TLS_TEST: mysql://root:rbeaver@127.0.0.1:3307/test
-        run: cargo test -p rbeaver-drivers --locked mysql:: -- --ignored --test-threads=1
+        # quoted: YAML reads the ": " after "mysql:" as a key and rejects the whole file
+        run: 'cargo test -p rbeaver-drivers --locked mysql:: -- --ignored --test-threads=1'

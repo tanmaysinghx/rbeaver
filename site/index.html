@@ -24,7 +24,7 @@
   <nav aria-label="Sections">
     <a href="#features">Features</a>
     <a href="#databases">Databases</a>
-    <a href="#build">Build</a>
+    <a href="#download">Download</a>
     <a class="gh" href="https://github.com/tanmaysinghx/rbeaver">GitHub</a>
   </nav>
 </header>
@@ -35,8 +35,8 @@
     <h1>The DBeaver you know, rebuilt in Rust</h1>
     <div>
       <p>RBeaver is a native database client with DBeaver Community’s layout, menus and shortcuts. It needs no JVM and no web view.</p>
-      <p class="actions"><a class="btn" href="#build">Build it from source</a><a class="btn line" href="https://github.com/tanmaysinghx/rbeaver">View the code</a></p>
-      <p class="note">Pre-release 0.1, free and open source. There are no installers yet.</p>
+      <p class="actions"><a class="btn" href="#download">Download</a><a class="btn line" href="https://github.com/tanmaysinghx/rbeaver">View the code</a></p>
+      <p class="note">Pre-release 0.1, free and open source. For Windows, macOS and Linux.</p>
     </div>
   </div>
   <figure class="compare" style="--x:56%">
@@ -101,10 +101,38 @@
   </ul>
 </section>
 
+<section class="band get" id="download">
+  <h2>Download RBeaver</h2>
+  <p class="lead">This is an early version, so please don’t point it at production data yet.</p>
+  <ul>
+    <li>
+      <h3>Windows</h3>
+      <p>Windows 10 or 11, 64-bit.</p>
+      <a class="btn" href="https://github.com/tanmaysinghx/rbeaver/releases/latest/download/RBeaver-windows-x64-setup.exe">Download installer</a>
+      <p class="alt">Or <a href="https://github.com/tanmaysinghx/rbeaver/releases/latest/download/RBeaver-windows-x64.zip">.zip without installing</a></p>
+      <p class="first"><b>First start:</b> choose More info, then Run anyway.</p>
+    </li>
+    <li>
+      <h3>macOS</h3>
+      <p>macOS 11 or newer, Apple silicon and Intel.</p>
+      <a class="btn" href="https://github.com/tanmaysinghx/rbeaver/releases/latest/download/RBeaver-macos-universal.dmg">Download .dmg</a>
+      <p class="first"><b>First start:</b> open it once, then choose Open Anyway in System Settings, under Privacy &amp; Security.</p>
+    </li>
+    <li>
+      <h3>Linux</h3>
+      <p>64-bit, Ubuntu 22.04, Debian 12 or newer.</p>
+      <a class="btn" href="https://github.com/tanmaysinghx/rbeaver/releases/latest/download/RBeaver-linux-x64.AppImage">Download AppImage</a>
+      <p class="alt">Or <a href="https://github.com/tanmaysinghx/rbeaver/releases/latest/download/RBeaver-linux-x64.deb">.deb</a> or <a href="https://github.com/tanmaysinghx/rbeaver/releases/latest/download/RBeaver-linux-x64.tar.gz">.tar.gz</a></p>
+      <p class="first"><b>First start:</b> make the AppImage executable.</p>
+    </li>
+  </ul>
+  <p class="lead">Windows and macOS ask for permission because the downloads aren’t signed by a registered publisher yet. <a href="https://github.com/tanmaysinghx/rbeaver/releases">All versions and checksums</a></p>
+</section>
+
 <section class="band build" id="build">
   <img src="img/rbeaver.webp" width="512" height="512" loading="lazy" alt="RBeaver’s icon: a beaver holding a stack of database disks inside a gear">
   <div>
-    <h2>Try it in three commands</h2>
+    <h2>Or build it in three commands</h2>
     <p>You need Rust 1.89 or newer and a C compiler. The last command opens a sample shop database, so there is nothing to set up.</p>
     <div class="code">
       <pre id="commands"><code>git clone https://github.com/tanmaysinghx/rbeaver
@@ -112,7 +140,7 @@ cd rbeaver
 cargo run --release -p rbeaver-app -- --demo</code></pre>
       <button id="copy" type="button">Copy</button>
     </div>
-    <p>Linux also needs a few windowing packages, listed in the <a href="https://github.com/tanmaysinghx/rbeaver#build-and-run">README</a>. Expect rough edges, and please don’t point it at production data yet.</p>
+    <p>Linux also needs a few windowing packages, listed in the <a href="https://github.com/tanmaysinghx/rbeaver#build-and-run">README</a>.</p>
   </div>
 </section>
 </main>

@@ -200,7 +200,8 @@ Still to fix (in order):
 - [~] DBeaver shortcut parity table + import DBeaver connections (`data-sources.json`) (import done; parity table partial)
 - [ ] Performance budget: cold start < 300ms, idle RAM < 80MB (measured 2026-11-14: idle RSS ≈ 193 MB with the demo
       open — over budget, mostly the wgpu baseline; cold start not measured yet)
-- [ ] Packaging with cargo-dist (AppImage/deb, dmg, msi) + auto-update check
+- [~] Packaging (Windows installer/zip, universal dmg, AppImage/deb/tar.gz: `packaging/`, `release.yml`). Left: first run on
+      GitHub, code signing, third-party licence list, auto-update check
 - [~] Website / landing page (built in `site/`, workflow `pages.yml`; not live until Pages is enabled and it is on `main`)
 - [ ] v0.1.0 release
 
@@ -324,4 +325,9 @@ Still to fix (in order):
 - 2026-12-23 — Website built: `site/` (static, no build step, no third-party requests) and `.github/workflows/pages.yml`.
   Rendered in Chrome at 375, 768 and 1440 px; the workflow has not run yet. README and its screenshots refreshed,
   `repository` in Cargo.toml corrected. App tests rerun after the Oracle / paging work: 39 pass (SQLite only; the core,
-  drivers and ui tests and Oracle itself still have to be run).
+  drivers and ui tests were run later the same day; Oracle itself still has to be run).
+- 2026-12-23 — Release pipeline: `packaging/` + `.github/workflows/release.yml`; a `v*` tag publishes the downloads and the
+  website's Download section links to the latest release. Windows verified here (installer, install, start, uninstall; no VC++
+  runtime needed); the macOS and Linux scripts have not run yet. `ci.yml` was invalid YAML since ef9f7c6 (unquoted
+  `mysql:: --`), so CI had not run since; fixed, and a software GPU added for the Linux UI tests, which failed in the last
+  valid run (cause assumed, its log was not readable). Core, driver and ui tests pass: 69, 4 live-server tests skipped.

@@ -1,0 +1,104 @@
+# Builds the downloads for Windows, macOS and Linux.
+# - Push a tag such as v0.1.0 (it must match `version` in Cargo.toml): builds them and publishes a GitHub release.
+# - Pull requests that touch packaging, and manual runs: only build them; they are kept as artifacts of the run.
+# The website links to these file names, so keep them the same between versions.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+    paths: [.github/workflows/release.yml, packaging/**, crates/rbeaver-app/build.rs]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: package (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows, os: windows-latest }
+          - { name: macos, os: macos-latest }
+          # the oldest Ubuntu there is: programs built here also run on newer systems, not the other way round
+          - { name: linux, os: ubuntu-22.04 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Read the version and compare it with the tag
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "rbeaver-app").version')
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"; exit 1
+          fi
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Build and package for Windows
+        if: matrix.name == 'windows'
+        shell: pwsh
+        env:
+          # no separate Visual C++ runtime to install
+          RUSTFLAGS: -C target-feature=+crt-static
+        run: |
+          cargo build --release --locked -p rbeaver-app
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./packaging/windows/package.ps1 target/release/rbeaver.exe $env:VERSION dist
+
+      - name: Build and package for macOS (Apple silicon + Intel)
+        if: matrix.name == 'macos'
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          cargo build --release --locked -p rbeaver-app --target aarch64-apple-darwin --target x86_64-apple-darwin
+          bash packaging/macos/package.sh "$VERSION" dist target/{aarch64,x86_64}-apple-darwin/release/rbeaver
+
+      - name: Build and package for Linux
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
+          cargo build --release --locked -p rbeaver-app
+          bash packaging/linux/package.sh target/release/rbeaver "$VERSION" dist
+          sudo apt-get install -y ./dist/RBeaver-linux-x64.deb
+          rbeaver --version
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rbeaver-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  # only for tags, and only after all three systems have built
+  publish:
+    if: github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          (cd dist && sha256sum -- * > ../SHA256SUMS.txt)
+          # a tag such as v0.2.0-beta.1 becomes a pre-release, which the website's "latest" links skip
+          pre=(); [[ $GITHUB_REF_NAME == *-* ]] && pre=(--prerelease)
+          gh release create "$GITHUB_REF_NAME" dist/* SHA256SUMS.txt --verify-tag "${pre[@]}" \
+            --title "RBeaver ${GITHUB_REF_NAME#v}" --notes-file packaging/release-notes.md --generate-notes
