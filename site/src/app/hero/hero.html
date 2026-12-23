@@ -1,0 +1,17 @@
+<section class="hero">
+  <div class="intro">
+    <h1>The DBeaver you know, rebuilt in Rust</h1>
+    <div>
+      <p>RBeaver is a native database client with DBeaver Community’s layout, menus and shortcuts. It needs no JVM and no web view.</p>
+      <p class="actions"><a class="btn" href="#download">Download</a><a class="btn line" [href]="repo">View the code</a></p>
+      <p class="note">Pre-release 0.1, free and open source. For Windows, macOS and Linux.</p>
+    </div>
+  </div>
+  <figure class="compare" [style.--x.%]="split()">
+    <img src="img/workspace-light.webp" width="1920" height="1080" alt="RBeaver in the Light theme: connections tree, SQL editor with two queries, and a result grid of orders" />
+    <img class="dark" src="img/workspace-dark.webp" width="1920" height="1080" alt="The same window in the Dark theme" />
+    <span class="handle" aria-hidden="true"></span>
+    <input id="theme-split" type="range" min="0" max="100" [value]="split()" (input)="move($event)" aria-label="Drag to compare the Light and Dark themes" />
+  </figure>
+  <p class="caption">RBeaver running on its sample shop database. Drag to compare the Light and Dark themes.</p>
+</section>

@@ -1,0 +1,6 @@
+ul { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 40px; margin: 42px 0 40px; }
+li { border-top: 2px solid var(--navy); padding-top: 22px; }
+.btn { margin: 18px 0 12px; }
+.first { margin-top: 8px; color: var(--soft); font-size: 16px; }
+
+@media (max-width: 860px) { ul { grid-template-columns: minmax(0, 1fr); } }

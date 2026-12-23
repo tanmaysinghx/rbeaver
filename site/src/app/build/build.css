@@ -1,0 +1,14 @@
+section { background: var(--navy); color: #fff; display: grid; grid-template-columns: 4fr 7fr; gap: clamp(28px, 5vw, 80px); align-items: center; }
+section > img { width: 100%; }
+p { margin-top: 16px; color: #dbe1ea; }
+.code { position: relative; margin-top: 24px; background: #0c1626; border-radius: 8px; }
+pre { overflow-x: auto; padding: 22px 100px 22px 22px; font: 15px/1.8 "Noto Sans Mono", ui-monospace, monospace; }
+button { position: absolute; top: 12px; right: 12px; min-height: 44px; padding: 0 16px; border: 0; border-radius: 6px; background: var(--orange); color: var(--navy); font: 700 15px "Noto Sans", system-ui, sans-serif; cursor: pointer; }
+button:hover { background: #ff9a52; }
+:focus-visible { outline-color: #fff; }
+
+@media (max-width: 860px) {
+  section { grid-template-columns: minmax(0, 1fr); }
+  section > img { width: 180px; }
+}
+@media (max-width: 560px) { pre { padding: 70px 18px 18px; font-size: 14px; } }

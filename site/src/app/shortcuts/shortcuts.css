@@ -1,0 +1,6 @@
+dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 34px 40px; margin-top: 40px; }
+dd { margin-top: 12px; }
+kbd { display: inline-grid; place-items: center; min-width: 48px; height: 48px; padding: 0 13px; margin-right: 7px; font: 700 16px/1 "Noto Sans", system-ui, sans-serif; background: #fff; border: 2px solid var(--navy); border-bottom-width: 5px; border-radius: 8px; }
+
+@media (max-width: 860px) { dl { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { dl { grid-template-columns: minmax(0, 1fr); } }

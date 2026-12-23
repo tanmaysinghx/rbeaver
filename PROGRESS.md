@@ -51,8 +51,8 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
       **not yet run against a real one**
 - [ ] SSH: Agent sign-in, jump servers, DBeaver's "Advanced settings", variables, server host certificates, one-time codes
 - [ ] MySQL / MariaDB verify-full through a tunnel (the `mysql` crate checks the name it dials; refused with a hint for now)
-- [~] Live-server tests in CI: PostgreSQL (TLS on), MySQL 8.4, MariaDB 11.4 (`live` job in ci.yml; written, not run:
-      the repo has no remote yet)
+- [x] Live-server tests: PostgreSQL 17 (TLS on), MySQL 8.4, MariaDB 11.4 passed on GitHub (e0abccd). Not in the single
+      pipeline (owner: keep it simple); run them locally with the `RBEAVER_*_TEST` variables
 - [ ] Import SSL and SSH settings from DBeaver's data-sources.json (handler property names need a real DBeaver export to check)
 - [ ] Live-server tests runnable locally (scratch-dir servers, no system service)
 
@@ -200,9 +200,9 @@ Still to fix (in order):
 - [~] DBeaver shortcut parity table + import DBeaver connections (`data-sources.json`) (import done; parity table partial)
 - [ ] Performance budget: cold start < 300ms, idle RAM < 80MB (measured 2026-11-14: idle RSS ≈ 193 MB with the demo
       open — over budget, mostly the wgpu baseline; cold start not measured yet)
-- [~] Packaging (Windows installer/zip, universal dmg, AppImage/deb/tar.gz: `packaging/`, `release.yml`). Left: first run on
-      GitHub, code signing, third-party licence list, auto-update check
-- [~] Website / landing page (built in `site/`, workflow `pages.yml`; not live until Pages is enabled and it is on `main`)
+- [~] Packaging (Windows installer/zip, universal dmg, AppImage/deb/tar.gz: `packaging/`, `pipeline.yml`; all three build on
+      GitHub). Left: code signing, third-party licence list, auto-update check
+- [~] Website / landing page (Angular app in `site/`; live on rbeaver.tanmaysinghx.com once its certificate is issued)
 - [ ] v0.1.0 release
 
 ---
@@ -334,3 +334,6 @@ Still to fix (in order):
 - 2026-12-24 — PR 2: the live-server CI job failed because its tests opened the drivers directly and so skipped `use_ring()`
   (two rustls providers since the Oracle driver; the app itself is not affected). They now connect with `crate::open`, like
   the app. Verified on throwaway local servers: MySQL 8.4.7 and PostgreSQL 17, round trip and TLS modes. Not yet: MariaDB.
+- 2026-12-24 — One pipeline (`pipeline.yml`) replaces ci, pages and release: app tests on three systems, website on every
+  push to `main`, downloads on a `v*` tag. The website is now an Angular 22 app in `site/`, rendered to HTML at build time;
+  same design, checked in Chrome at `/` and `/rbeaver/`, with and without JavaScript.

@@ -165,4 +165,4 @@ Mono 10pt). Density: DBeaver's — tree rows ≈ 20px, grid rows ≈ 20px, 1px k
 - Editor widget: custom on top of egui `TextEdit` / `egui_code_editor`
 - Config: `serde` + TOML in platform config dir (`directories` crate)
 - Secrets: `keyring`
-- Packaging: scripts in `packaging/` run by `.github/workflows/release.yml` (Inno Setup installer/zip, dmg, AppImage/deb/tar.gz)
+- Packaging: scripts in `packaging/` run by `.github/workflows/pipeline.yml` (Inno Setup installer/zip, dmg, AppImage/deb/tar.gz)

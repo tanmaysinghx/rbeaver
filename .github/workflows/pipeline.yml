@@ -1,41 +1,57 @@
-# Builds the downloads for Windows, macOS and Linux.
-# - Push a tag such as v0.1.0 (it must match `version` in Cargo.toml): builds them and publishes a GitHub release.
-# - Pull requests that touch packaging, and manual runs: only build them; they are kept as artifacts of the run.
-# The website links to these file names, so keep them the same between versions.
-name: Release
+# The only pipeline.
+#   pull request      -> test the app, build the website
+#   push to main      -> the same, then publish the website
+#   push a tag v1.2.3 -> test the app, build the Windows, macOS and Linux downloads, publish them as a release
+# The tag must match `version` in Cargo.toml. "Run workflow" by hand also builds the downloads, without a release.
+name: Pipeline
 
 on:
   push:
+    branches: [main]
     tags: ['v*']
   pull_request:
-    paths: [.github/workflows/release.yml, packaging/**, crates/rbeaver-app/build.rs]
   workflow_dispatch:
 
 permissions:
   contents: read
 
+# a newer push to the same pull request replaces the run in progress
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-    name: package (${{ matrix.name }})
+  app:
+    name: app (${{ matrix.name }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - { name: windows, os: windows-latest }
           - { name: macos, os: macos-latest }
-          # the oldest Ubuntu there is: programs built here also run on newer systems, not the other way round
+          # an old Ubuntu on purpose: programs built here also run on newer systems, not the other way round
           - { name: linux, os: ubuntu-22.04 }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    env:
+      PACKAGE: ${{ github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' }}
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+      - uses: Swatinem/rust-cache@v2
+      - name: Linux libraries (and a software GPU for the UI tests)
+        if: matrix.name == 'linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev mesa-vulkan-drivers
       - name: Read the version and compare it with the tag
         run: |
           version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "rbeaver-app").version')
@@ -44,8 +60,13 @@ jobs:
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
-      - name: Build and package for Windows
-        if: matrix.name == 'windows'
+      - run: cargo fmt --all --check
+        if: matrix.name == 'linux'
+      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo test --all --locked
+
+      - name: Package for Windows
+        if: env.PACKAGE == 'true' && matrix.name == 'windows'
         shell: pwsh
         env:
           # no separate Visual C++ runtime to install
@@ -54,36 +75,62 @@ jobs:
           cargo build --release --locked -p rbeaver-app
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./packaging/windows/package.ps1 target/release/rbeaver.exe $env:VERSION dist
-
-      - name: Build and package for macOS (Apple silicon + Intel)
-        if: matrix.name == 'macos'
+      - name: Package for macOS (Apple silicon + Intel)
+        if: env.PACKAGE == 'true' && matrix.name == 'macos'
         env:
           MACOSX_DEPLOYMENT_TARGET: '11.0'
         run: |
           rustup target add aarch64-apple-darwin x86_64-apple-darwin
           cargo build --release --locked -p rbeaver-app --target aarch64-apple-darwin --target x86_64-apple-darwin
           bash packaging/macos/package.sh "$VERSION" dist target/{aarch64,x86_64}-apple-darwin/release/rbeaver
-
-      - name: Build and package for Linux
-        if: matrix.name == 'linux'
+      - name: Package for Linux
+        if: env.PACKAGE == 'true' && matrix.name == 'linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
           cargo build --release --locked -p rbeaver-app
           bash packaging/linux/package.sh target/release/rbeaver "$VERSION" dist
-          sudo apt-get install -y ./dist/RBeaver-linux-x64.deb
-          rbeaver --version
-
       - uses: actions/upload-artifact@v7
+        if: env.PACKAGE == 'true'
         with:
           name: rbeaver-${{ matrix.name }}
           path: dist/*
           if-no-files-found: error
 
-  # only for tags, and only after all three systems have built
-  publish:
+  website:
+    if: github.ref_type != 'tag'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - run: npm ci && npm run build
+        working-directory: site
+      - uses: actions/upload-pages-artifact@v5
+        if: github.ref == 'refs/heads/main'
+        with:
+          path: site/dist/website/browser
+
+  # needs only the website: a failing app test must not hold back the site
+  publish-website:
+    if: github.ref == 'refs/heads/main'
+    needs: website
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
+
+  # only after all three systems have passed their tests and built their downloads
+  publish-release:
     if: github.ref_type == 'tag'
-    needs: build
+    needs: app
     runs-on: ubuntu-latest
     permissions:
       contents: write

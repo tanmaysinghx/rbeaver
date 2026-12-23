@@ -35,10 +35,15 @@ CI runs the same on Linux, macOS and Windows.
 1. Set `version` in `Cargo.toml`, run `cargo check` so `Cargo.lock` follows, and merge it into `main` with CI green.
 2. Tag that commit and push the tag: `git tag v0.1.0`, then `git push origin v0.1.0`.
 
-`.github/workflows/release.yml` builds the Windows, macOS and Linux downloads and publishes them as a GitHub release once
+The pipeline (`.github/workflows/pipeline.yml`) tests the app, builds the Windows, macOS and Linux downloads and publishes them as a GitHub release once
 all three have succeeded. The website's download buttons always point to the latest release. A tag with a hyphen
 (`v0.2.0-beta.1`) becomes a pre-release, which those buttons skip. To try packaging without releasing, run the
-workflow by hand from the Actions tab, or open a pull request that changes `packaging/`.
+workflow by hand from the Actions tab.
+
+## The website
+
+`site/` is an Angular app. `npm install` and `npm start` in that folder run it locally; every push to `main` publishes it.
+It is one page, rendered to HTML when it is built, so GitHub Pages can serve it without a server.
 
 ## Adding a driver
 

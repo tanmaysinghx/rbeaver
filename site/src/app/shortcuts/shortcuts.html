@@ -1,0 +1,12 @@
+<section class="band">
+  <h2>Your hands already know it</h2>
+  <p class="lead">The shortcuts, menu structure and toolbar order are DBeaver’s defaults, and it can import the connections you already have.</p>
+  <dl>
+    @for (s of shortcuts; track s.action) {
+      <div>
+        <dt>@for (key of s.keys; track key) {<kbd>{{ key }}</kbd>}</dt>
+        <dd>{{ s.action }}</dd>
+      </div>
+    }
+  </dl>
+</section>

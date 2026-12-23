@@ -1,0 +1,21 @@
+<section class="band tint" id="features">
+  <article>
+    <div>
+      <h2>Edit rows, then see the SQL before it runs</h2>
+      <p>Change cells, add rows or delete them in the grid. RBeaver shows the exact statements it will send. Save applies all of them in one transaction, or none.</p>
+    </div>
+    <img src="img/edit.webp" width="834" height="368" loading="lazy" alt="Result grid with a changed cell in orange, a deleted row in red, and the DELETE, UPDATE and INSERT statements listed below" />
+  </article>
+  <article>
+    <div>
+      <h2>See how your tables connect</h2>
+      <p>Open an ER diagram of a schema, drag the tables where you want them, and pick one to highlight its relations.</p>
+    </div>
+    <img src="img/diagram.webp" width="834" height="450" loading="lazy" alt="ER diagram of five tables, with the relations of the orders table highlighted" />
+  </article>
+  <ul>
+    @for (f of more; track f.title) {
+      <li><b>{{ f.title }}</b> {{ f.text }}</li>
+    }
+  </ul>
+</section>
