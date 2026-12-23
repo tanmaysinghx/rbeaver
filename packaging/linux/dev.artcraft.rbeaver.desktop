@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=RBeaver
+GenericName=Database Client
+Comment=Browse, query and edit SQL databases
+Exec=rbeaver
+Icon=rbeaver
+Terminal=false
+Categories=Development;Database;
+Keywords=sql;database;sqlite;postgresql;mysql;mariadb;oracle;
+StartupWMClass=dev.artcraft.rbeaver

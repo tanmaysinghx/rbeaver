@@ -30,6 +30,16 @@ RBEAVER_PG_TEST=postgres://user:pass@localhost/postgres RBEAVER_MYSQL_TEST=mysql
 
 CI runs the same on Linux, macOS and Windows.
 
+## Making a release
+
+1. Set `version` in `Cargo.toml`, run `cargo check` so `Cargo.lock` follows, and merge it into `main` with CI green.
+2. Tag that commit and push the tag: `git tag v0.1.0`, then `git push origin v0.1.0`.
+
+`.github/workflows/release.yml` builds the Windows, macOS and Linux downloads and publishes them as a GitHub release once
+all three have succeeded. The website's download buttons always point to the latest release. A tag with a hyphen
+(`v0.2.0-beta.1`) becomes a pre-release, which those buttons skip. To try packaging without releasing, run the
+workflow by hand from the Actions tab, or open a pull request that changes `packaging/`.
+
 ## Adding a driver
 
 Implement `rbeaver_core::Driver` in `crates/rbeaver-drivers/src/<engine>.rs`, wire it into

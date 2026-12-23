@@ -9,7 +9,7 @@
 A native, GPU-rendered database client that looks and works like DBeaver Community, with the same layout, menus,
 colours and shortcuts, and no JVM.
 
-[Website](https://tanmaysinghx.github.io/rbeaver/) · [Features](#features) · [Install](#build-and-run) · [Shortcuts](#keyboard-shortcuts) · [Status](#project-status) · [Contributing](#contributing)
+[Website](https://tanmaysinghx.github.io/rbeaver/) · [Features](#features) · [Install](#install) · [Shortcuts](#keyboard-shortcuts) · [Status](#project-status) · [Contributing](#contributing)
 
 </div>
 
@@ -67,9 +67,23 @@ keeps everything you already know, so there's nothing to relearn, and replaces w
 - DBeaver's **Light** and **Dark** themes (Window ▸ Appearance).
 - Noto Sans / Noto Sans Mono, the fonts DBeaver renders with on a default Linux desktop.
 
+## Install
+
+Downloads are on the [website](https://tanmaysinghx.github.io/rbeaver/#download) and the
+[releases page](https://github.com/tanmaysinghx/rbeaver/releases):
+
+| System | Files |
+|---|---|
+| Windows 10 or 11, x64 | installer (no administrator needed) or `.zip` |
+| macOS 11 or newer, Apple silicon and Intel | `.dmg` |
+| Linux x64, Ubuntu 22.04 / Debian 12 or newer | `.AppImage`, `.deb` or `.tar.gz` |
+
+They aren't signed by a registered publisher yet, so Windows and macOS ask for permission on the first start:
+**More info ▸ Run anyway** on Windows, **System Settings ▸ Privacy & Security ▸ Open Anyway** on macOS.
+
 ## Build and run
 
-There are no installers yet, so you build it yourself. You need Rust 1.89 or newer and a C compiler (for the bundled
+To build it yourself you need Rust 1.89 or newer and a C compiler (for the bundled
 SQLite and the Oracle driver's crypto library).
 
 ```sh
@@ -167,6 +181,7 @@ crates/
 design/figcraft     generator for the FigCraft design file (the UI spec)
 design/reference    screenshots of DBeaver 26.3 that the design and the app are checked against
 docs/VISION.md      product vision and the colour-token table
+packaging           scripts for the Windows, macOS and Linux downloads
 site                the website: plain HTML, CSS and JS, published to GitHub Pages from `main`
 ```
 
