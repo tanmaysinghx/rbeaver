@@ -331,3 +331,6 @@ Still to fix (in order):
   runtime needed); the macOS and Linux scripts have not run yet. `ci.yml` was invalid YAML since ef9f7c6 (unquoted
   `mysql:: --`), so CI had not run since; fixed, and a software GPU added for the Linux UI tests, which failed in the last
   valid run (cause assumed, its log was not readable). Core, driver and ui tests pass: 69, 4 live-server tests skipped.
+- 2026-12-24 — PR 2: the live-server CI job failed because its tests opened the drivers directly and so skipped `use_ring()`
+  (two rustls providers since the Oracle driver; the app itself is not affected). They now connect with `crate::open`, like
+  the app. Verified on throwaway local servers: MySQL 8.4.7 and PostgreSQL 17, round trip and TLS modes. Not yet: MariaDB.

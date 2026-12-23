@@ -724,20 +724,20 @@ mod tests {
     fn live_server_tls_modes() {
         let Some(mut cfg) = live_cfg("RBEAVER_PG_TLS_TEST") else { return };
         cfg.ssl.mode = SslMode::Require;
-        let mut d = PostgresDriver::open(&cfg, None).unwrap();
+        let mut d = crate::open(&cfg, None).unwrap();
         let v = d.server_version().unwrap();
         assert!(v.contains("TLSv1."), "require must encrypt: {v}");
         // a query and a cancel request over the TLS session
         assert_eq!(d.execute("select 1", 1).unwrap().rows.len(), 1);
         (d.cancel_handle())();
         cfg.ssl.mode = SslMode::Default;
-        let v = PostgresDriver::open(&cfg, None).unwrap().server_version().unwrap();
+        let v = crate::open(&cfg, None).unwrap().server_version().unwrap();
         assert!(v.contains("TLSv1."), "the default (prefer) encrypts when the server can: {v}");
         cfg.ssl.mode = SslMode::Disable;
-        let v = PostgresDriver::open(&cfg, None).unwrap().server_version().unwrap();
+        let v = crate::open(&cfg, None).unwrap().server_version().unwrap();
         assert!(v.ends_with("not encrypted"), "disable must stay plain: {v}");
         cfg.ssl.mode = SslMode::VerifyFull;
-        let err = PostgresDriver::open(&cfg, None).err().expect("verify-full must reject a self-signed certificate").to_string();
+        let err = crate::open(&cfg, None).err().expect("verify-full must reject a self-signed certificate").to_string();
         assert!(err.to_lowercase().contains("certificate") || err.to_lowercase().contains("tls"), "{err}");
     }
 
@@ -745,7 +745,7 @@ mod tests {
     #[ignore = "requires RBEAVER_PG_TEST"]
     fn live_server_roundtrip() {
         let Some(cfg) = live_cfg("RBEAVER_PG_TEST") else { return };
-        let mut d = PostgresDriver::open(&cfg, None).unwrap();
+        let mut d = crate::open(&cfg, None).unwrap();
         assert!(d.server_version().unwrap().starts_with("PostgreSQL "));
         d.execute("create temp table rc_t (id int8 primary key, name text, ok bool)", 10).unwrap();
         let r = d.execute("insert into rc_t select g, 'n' || g, g % 2 = 0 from generate_series(1, 50) g", 10).unwrap();

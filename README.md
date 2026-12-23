@@ -156,11 +156,11 @@ RBeaver is **pre-release (v0.1 in development)**. Not production-ready yet:
 - **Oracle** support is new and **completely untested**: it compiles, but hasn't been run against a server. It uses Oracle's
   own `oracledb` crate (a beta; Oracle 12.1 and later, no Oracle client needed). Cancelling a running statement needs
   Oracle 18c or later and the `ALTER SYSTEM` privilege; without them only the fetching of rows can be stopped.
-- **SQLite** is tested end to end. **MySQL** has been run against a live 8.0 server. **PostgreSQL** and **MariaDB** need
-  more testing on live servers. None of the server databases are tested in CI.
+- **SQLite** is tested end to end. **MySQL** (8.0, 8.4) and **PostgreSQL** (17) pass a short set of tests on real
+  servers. **MariaDB** hasn't been run against one yet.
 - **TLS** (PostgreSQL, MySQL, MariaDB: prefer / require / verify-ca / verify-full, client certificates) is implemented.
-  On a live MySQL server the encrypted and unencrypted modes work and verify-full rejects an untrusted certificate;
-  PostgreSQL and MariaDB are not verified yet, so don't rely on TLS there over untrusted networks.
+  On live MySQL and PostgreSQL servers the encrypted and unencrypted modes work and verify-full rejects an untrusted
+  certificate. MariaDB is not verified yet, so don't rely on TLS there over untrusted networks.
 - **SSH tunnels** (password or private key, host key checked against `~/.ssh/known_hosts`) are tested against an SSH
   server inside the test suite, not yet against a real one. SSH agents and jump servers aren't supported yet.
 - The **main window** matches DBeaver. The table editor, ER diagram, connection wizard and Preferences are being

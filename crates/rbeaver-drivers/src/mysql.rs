@@ -564,6 +564,7 @@ mod tests {
         assert_eq!(fks[1].columns, ["cust_id"]);
     }
 
+    /// Opens connections with `crate::open`, as the app does: it also picks the TLS provider.
     /// Runs against a real server when `RBEAVER_MYSQL_TEST` is set, e.g.
     /// `RBEAVER_MYSQL_TEST=mysql://root:secret@localhost:3306/test cargo test -p rbeaver-drivers -- --ignored`.
     fn live_cfg(var: &str) -> Option<ConnectionConfig> {
@@ -585,24 +586,24 @@ mod tests {
     fn live_server_tls_modes() {
         let Some(mut cfg) = live_cfg("RBEAVER_MYSQL_TLS_TEST") else { return };
         cfg.ssl.mode = SslMode::Require;
-        let v = MySqlDriver::open(&cfg, None).unwrap().server_version().unwrap();
+        let v = crate::open(&cfg, None).unwrap().server_version().unwrap();
         assert!(v.contains("TLSv1."), "require must encrypt: {v}");
         cfg.ssl.mode = SslMode::Default;
-        let v = MySqlDriver::open(&cfg, None).unwrap().server_version().unwrap();
+        let v = crate::open(&cfg, None).unwrap().server_version().unwrap();
         assert!(v.contains("TLSv1."), "the default (prefer) encrypts when the server can: {v}");
         cfg.ssl.mode = SslMode::Disable;
-        let v = MySqlDriver::open(&cfg, None).unwrap().server_version().unwrap();
+        let v = crate::open(&cfg, None).unwrap().server_version().unwrap();
         assert!(v.ends_with("not encrypted"), "disable must stay plain: {v}");
         // the server's self-generated certificate is not trusted by the system store
         cfg.ssl.mode = SslMode::VerifyFull;
-        assert!(MySqlDriver::open(&cfg, None).is_err(), "verify-full must reject an untrusted certificate");
+        assert!(crate::open(&cfg, None).is_err(), "verify-full must reject an untrusted certificate");
     }
 
     #[test]
     #[ignore = "requires RBEAVER_MYSQL_TEST"]
     fn live_server_roundtrip() {
         let Some(cfg) = live_cfg("RBEAVER_MYSQL_TEST") else { return };
-        let mut d = MySqlDriver::open(&cfg, None).unwrap();
+        let mut d = crate::open(&cfg, None).unwrap();
         assert!(!d.server_version().unwrap().is_empty());
         d.execute("drop table if exists rc_child, rc_parent", 10).unwrap();
         d.execute("create table rc_parent (id bigint primary key, name varchar(20) not null)", 10).unwrap();
