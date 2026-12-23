@@ -11,11 +11,11 @@ use rbeaver_core::edit::{self, ChangeSet, TableSource};
 use rbeaver_core::history::{History, HistoryEntry};
 use rbeaver_core::scripts::ScriptStore;
 use rbeaver_core::sql;
-use rbeaver_core::{ConnectionConfig, DriverError, Engine, ForeignKey, ObjectNode, QueryResult, RoutineInfo, TableInfo};
+use rbeaver_core::{ConnectionConfig, DriverError, Engine, ForeignKey, HostKeyPrompt, ObjectNode, QueryResult, RoutineInfo, TableInfo};
 use rbeaver_ui::Theme;
 use rbeaver_ui::grid::GridState;
 
-use crate::secrets::{Keychain, Memory, SecretStore};
+use crate::secrets::{self, Keychain, Memory, SecretStore};
 use crate::worker::{self, Event, Request, Session};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -258,6 +258,8 @@ pub struct AppState {
     pub events_rx: Receiver<Event>,
     /// Executions waiting for their connection to open.
     pub queued: HashMap<String, Vec<(u64, Vec<String>)>>,
+    /// Connections waiting for the user to confirm their SSH server's key.
+    pub host_keys: Vec<(String, HostKeyPrompt)>,
     pub expanded: HashSet<String>,
     pub nav_filter: String,
     pub nav_selected: Option<String>,
@@ -355,6 +357,7 @@ impl AppState {
             events_tx,
             events_rx,
             queued: HashMap::new(),
+            host_keys: Vec::new(),
             expanded: HashSet::new(),
             nav_filter: String::new(),
             nav_selected: None,
@@ -415,11 +418,19 @@ impl AppState {
         if cfg.password.is_empty() && !cfg.engine.is_file_based() {
             cfg.password = self.secrets.get(id).unwrap_or_default();
         }
+        self.fill_ssh_password(&mut cfg);
         self.conn_state.insert(id.to_string(), ConnState::Connecting);
         self.expanded.insert(id.to_string());
         let manual = self.tx.get(id).is_some_and(|t| t.manual);
         let session = worker::spawn(cfg, manual, self.events_tx.clone(), ctx.clone());
         self.sessions.insert(id.to_string(), session);
+    }
+
+    /// Take the saved SSH password or passphrase from the secret store, unless one was typed.
+    pub fn fill_ssh_password(&self, cfg: &mut ConnectionConfig) {
+        if cfg.ssh.enabled && cfg.ssh.save_credentials && cfg.ssh.password.is_empty() {
+            cfg.ssh.password = self.secrets.get(&secrets::ssh_key(&cfg.id)).unwrap_or_default();
+        }
     }
 
     pub fn disconnect(&mut self, id: &str) {
@@ -428,6 +439,7 @@ impl AppState {
         }
         self.conn_state.remove(id);
         self.queued.remove(id);
+        self.host_keys.retain(|(conn, _)| conn != id);
         if let Some(t) = self.tx.get_mut(id) {
             t.pending = 0;
         }
@@ -438,11 +450,45 @@ impl AppState {
         }
     }
 
+    fn connect_failed(&mut self, conn: String, error: String) {
+        for (editor, _) in self.queued.remove(&conn).unwrap_or_default() {
+            if let Some(d) = self.editors.get_mut(&editor) {
+                d.running = false;
+                d.error = Some(format!("Can't connect: {error}"));
+            }
+        }
+        self.toast = Some((format!("Connection failed: {error}"), false));
+        self.conn_state.insert(conn, ConnState::Failed(error));
+    }
+
+    /// The user's answer to the oldest unknown SSH host key: remember the key and connect again, or give up.
+    pub fn answer_host_key(&mut self, trust: bool, ctx: &egui::Context) {
+        if self.host_keys.is_empty() {
+            return;
+        }
+        let (conn, key) = self.host_keys.remove(0);
+        if !trust {
+            return self.connect_failed(conn, key.to_string());
+        }
+        match rbeaver_drivers::trust_host_key(&key) {
+            Ok(()) => self.connect(&conn, ctx),
+            Err(e) => self.connect_failed(conn, format!("SSH tunnel: {e}")),
+        }
+    }
+
     pub fn add_connection(&mut self, cfg: ConnectionConfig) {
         if !cfg.password.is_empty()
             && let Err(e) = self.secrets.set(&cfg.id, &cfg.password)
         {
             self.toast = Some((format!("Password not saved to the keychain ({e}); it is kept for this session only."), false));
+        }
+        let ssh_key = secrets::ssh_key(&cfg.id);
+        if !cfg.ssh.save_credentials {
+            self.secrets.delete(&ssh_key);
+        } else if !cfg.ssh.password.is_empty()
+            && let Err(e) = self.secrets.set(&ssh_key, &cfg.ssh.password)
+        {
+            self.toast = Some((format!("SSH password not saved to the keychain ({e}); it is kept for this session only."), false));
         }
         if let Some(existing) = self.connections.iter_mut().find(|c| c.id == cfg.id) {
             *existing = cfg;
@@ -455,6 +501,7 @@ impl AppState {
     pub fn delete_connection(&mut self, id: &str) {
         self.disconnect(id);
         self.secrets.delete(id);
+        self.secrets.delete(&secrets::ssh_key(id));
         self.connections.retain(|c| c.id != id);
         for doc in self.editors.values_mut() {
             if doc.conn.as_deref() == Some(id) {
@@ -959,14 +1006,11 @@ impl AppState {
                 }
                 Event::ConnectFailed { conn, error } => {
                     self.sessions.remove(&conn);
-                    for (editor, _) in self.queued.remove(&conn).unwrap_or_default() {
-                        if let Some(d) = self.editors.get_mut(&editor) {
-                            d.running = false;
-                            d.error = Some(format!("Can't connect: {error}"));
-                        }
+                    match error {
+                        // queued statements wait for the answer
+                        DriverError::HostKey(key) => self.host_keys.push((conn, *key)),
+                        e => self.connect_failed(conn, e.to_string()),
                     }
-                    self.toast = Some((format!("Connection failed: {error}"), false));
-                    self.conn_state.insert(conn, ConnState::Failed(error));
                 }
                 Event::Tree { conn, tree } => match tree {
                     Ok(tree) => {

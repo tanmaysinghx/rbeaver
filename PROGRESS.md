@@ -42,10 +42,13 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
       yet run against a live server.**
 - [ ] Post-quantum TLS key exchange (rustls deprecated the ring provider for lacking it; needs aws-lc-rs → C toolchain,
       or ring gaining ML-KEM)
-- [ ] SSH tunnel (password / private key, host-key check), DBeaver's SSH tab
+- [~] SSH tunnel (password / private key, host-key check), DBeaver's SSH tab. Tested against an in-process SSH server;
+      **not yet run against a real one**
+- [ ] SSH: Agent sign-in, jump servers, DBeaver's "Advanced settings", variables, server host certificates, one-time codes
+- [ ] MySQL / MariaDB verify-full through a tunnel (the `mysql` crate checks the name it dials; refused with a hint for now)
 - [~] Live-server tests in CI: PostgreSQL (TLS on), MySQL 8.4, MariaDB 11.4 (`live` job in ci.yml; written, not run:
       the repo has no remote yet)
-- [ ] Import SSL settings from DBeaver's data-sources.json (handler property names need a real DBeaver export to check)
+- [ ] Import SSL and SSH settings from DBeaver's data-sources.json (handler property names need a real DBeaver export to check)
 - [ ] Live-server tests runnable locally (scratch-dir servers, no system service)
 
 ### R2 — Faster and lighter than DBeaver
@@ -106,8 +109,8 @@ QA run of the real app at 1280×900 on Xvfb (`--portable` scratch profile). Fixe
 - [x] Main toolbar ran past the right edge when narrow → buttons that don't work yet go first, then the connection name is cut
 - [x] Status line was cut at 900 px → it gives up DBeaver's free space at the right first
 Still to fix (in order):
-- [ ] On Windows the time zone comes from the Unix `date` command: without it the status line says UTC and "fetched … on"
-      shows UTC times
+- [x] On Windows the time zone came from the Unix `date` command: without it the status line said UTC and "fetched … on"
+      showed UTC times → `clock.rs` (`jiff`) on every platform; the Query history view, always UTC until now, is local too
 - [~] Re-run the QA pass after the fixes (checked in headless renders at 900 / 1280 / 1440 / 1920 px; the interactive run on
       Xvfb is still to do: remember `xdotool windowfocus` before sending keys, no WM)
 - [ ] FigCraft shows only the 1920 px workspace: add a narrow-window screen with the rules above (needs `figcraft-cli`)
@@ -158,9 +161,9 @@ Still to fix (in order):
 - [x] SQLite driver
 - [x] MySQL/MariaDB driver (`mysql` crate; unit-tested, live test `RBEAVER_MYSQL_TEST` not run yet)
 - [~] Database Navigator tree with lazy loading, filter, engine icons, context menus (all but per-node lazy loading)
-- [~] New Connection dialog (engine picker + main settings + password + test; SSH/SSL/driver tabs pending)
+- [~] New Connection dialog (engine picker + main settings + password + test; driver tabs pending)
 - [ ] SSL/TLS for Postgres (rustls) + SSL tab
-- [ ] SSH tunnel support
+- [~] SSH tunnel support (see R1)
 
 ## Phase 3 — SQL Editor
 - [x] Editor widget with SQL highlighting, line numbers, current-line, bracket match
@@ -294,3 +297,10 @@ Still to fix (in order):
   messages are timed (1.6 s), not tied to real loading steps. Not checked on Linux / macOS. 93 tests pass, clippy clean.
 - 2026-12-23 — Main toolbar and status line fit the minimum window (900 px); unchanged at 1280 px and above. 94 tests pass,
   clippy clean.
+- 2026-12-23 — Time zone fixed on Windows (`clock.rs`). SSH tunnels: `rbeaver-drivers/src/ssh.rs` on `russh` (ring, no C
+  toolchain; needs Rust 1.89) forwards a 127.0.0.1 port through the SSH server and lives as long as the driver and its cancel
+  handles. Password (also when the server only asks for it interactively) or private key (ed25519, RSA; encrypted ones with
+  their passphrase). Host keys: unknown → the user is asked and the key goes into `~/.ssh/known_hosts`; changed → refused.
+  PostgreSQL verify-full still checks the real host name. "+ SSH" tab, "Test tunnel configuration" and the host-key question
+  added to the generator (not run: no Python / figcraft-cli here) and the app (shots 28, 29). SSH secrets use the OS keychain.
+  108 tests pass, 4 live ones ignored; clippy clean.

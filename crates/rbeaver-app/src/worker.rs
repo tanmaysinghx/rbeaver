@@ -56,7 +56,7 @@ pub enum Event {
     },
     ConnectFailed {
         conn: String,
-        error: String,
+        error: DriverError,
     },
     Tree {
         conn: String,
@@ -266,12 +266,12 @@ pub fn spawn(config: ConnectionConfig, manual: bool, events: Sender<Event>, repa
             };
             let mut driver = match rbeaver_drivers::connect(&config) {
                 Ok(d) => d,
-                Err(e) => return send(Event::ConnectFailed { conn: conn_id, error: e.to_string() }),
+                Err(error) => return send(Event::ConnectFailed { conn: conn_id, error }),
             };
             let version = driver.server_version().unwrap_or_default();
             match driver.list_objects() {
                 Ok(tree) => send(Event::Connected { conn: conn_id.clone(), version, tree, cancel: driver.cancel_handle() }),
-                Err(e) => return send(Event::ConnectFailed { conn: conn_id, error: e.to_string() }),
+                Err(error) => return send(Event::ConnectFailed { conn: conn_id, error }),
             }
             let mut state = Tx { manual, ..Default::default() };
             let tx_event = |t: &Tx| Event::Tx { conn: conn_id.clone(), manual: t.manual, pending: t.pending };
@@ -344,7 +344,8 @@ pub fn spawn(config: ConnectionConfig, manual: bool, events: Sender<Event>, repa
         }
     });
     if let Err(e) = spawned {
-        let _ = spawn_events.send(Event::ConnectFailed { conn: spawn_id, error: format!("can't start connection thread: {e}") });
+        let _ = spawn_events
+            .send(Event::ConnectFailed { conn: spawn_id, error: DriverError::Connect(format!("can't start connection thread: {e}")) });
     }
     Session { tx, cancel: None }
 }

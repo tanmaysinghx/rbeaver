@@ -7,6 +7,11 @@ const SERVICE: &str = "dev.artcraft.rbeaver";
 /// Keychain service used while the project was called Rowcraft; read once and moved over.
 const LEGACY_SERVICE: &str = "dev.artcraft.rowcraft";
 
+/// Where a connection's SSH password or key passphrase is kept, next to its database password.
+pub fn ssh_key(conn_id: &str) -> String {
+    format!("{conn_id}.ssh")
+}
+
 pub trait SecretStore {
     fn get(&self, conn_id: &str) -> Option<String>;
     fn set(&mut self, conn_id: &str, password: &str) -> Result<(), String>;

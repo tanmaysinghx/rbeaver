@@ -16,3 +16,9 @@ tokio-postgres-rustls = "0.14.0"
 rustls-native-certs = "0.8.5"
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 rustls-pki-types = { version = "1.16.0", features = ["std"] }
+# ring instead of the default aws-lc-rs, for the same reason as rustls above
+russh = { version = "0.67.1", default-features = false, features = ["ring", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
+tokio = { version = "1", features = ["rt", "net", "io-util", "time", "sync", "macros"] }
+
+[dev-dependencies]
+rand = "0.10"

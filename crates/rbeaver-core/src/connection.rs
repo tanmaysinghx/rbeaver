@@ -152,6 +152,59 @@ impl SslConfig {
     }
 }
 
+/// How to sign in to the SSH server (DBeaver's "Authentication Method").
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SshAuth {
+    #[default]
+    Password,
+    PublicKey,
+}
+
+impl SshAuth {
+    pub const ALL: [SshAuth; 2] = [SshAuth::Password, SshAuth::PublicKey];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SshAuth::Password => "Password",
+            SshAuth::PublicKey => "Public Key",
+        }
+    }
+}
+
+/// SSH tunnel of a connection (DBeaver's SSH tab). The database host and port are resolved by the SSH server.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SshConfig {
+    pub enabled: bool,
+    pub host: String,
+    pub port: u16,
+    pub user: String,
+    pub auth: SshAuth,
+    /// Private key file (OpenSSH or PEM) for `SshAuth::PublicKey`.
+    pub key_file: String,
+    /// Keep the password / passphrase in the OS keychain.
+    pub save_credentials: bool,
+    /// The SSH password, or the private key's passphrase. In memory only, like the database password.
+    #[serde(skip)]
+    pub password: String,
+}
+
+impl Default for SshConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            host: String::new(),
+            port: 22,
+            user: String::new(),
+            auth: SshAuth::Password,
+            key_file: String::new(),
+            save_credentials: true,
+            password: String::new(),
+        }
+    }
+}
+
 /// A saved connection. Secrets are never stored here (they go to the OS keychain).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConnectionConfig {
@@ -174,6 +227,9 @@ pub struct ConnectionConfig {
     /// TLS settings (DBeaver's SSL tab). Absent in older files: the driver default (`prefer`).
     #[serde(default)]
     pub ssl: SslConfig,
+    /// SSH tunnel (DBeaver's SSH tab). Absent in older files: no tunnel.
+    #[serde(default)]
+    pub ssh: SshConfig,
     /// Kept in memory only for this session; never written to the TOML file.
     #[serde(skip)]
     pub password: String,
@@ -192,6 +248,7 @@ impl ConnectionConfig {
             path: String::new(),
             read_only: false,
             ssl: SslConfig::default(),
+            ssh: SshConfig::default(),
             password: String::new(),
         }
     }
@@ -251,6 +308,18 @@ mod tests {
         let back: ConnectionConfig = toml::from_str(&toml::to_string(&c2).unwrap()).unwrap();
         assert_eq!(back.ssl.mode, SslMode::VerifyCa);
         assert!(toml::to_string(&c2).unwrap().contains("mode = \"verify-ca\""));
+    }
+
+    #[test]
+    fn ssh_settings_round_trip_without_the_password() {
+        let mut c: ConnectionConfig = toml::from_str("id = \"c1\"\nname = \"x\"\nengine = \"postgres\"\n").unwrap();
+        assert_eq!(c.ssh, SshConfig::default(), "older files have no tunnel");
+        c.ssh =
+            SshConfig { enabled: true, host: "bastion".into(), auth: SshAuth::PublicKey, password: "s3cret".into(), ..Default::default() };
+        let text = toml::to_string(&c).unwrap();
+        assert!(!text.contains("s3cret"));
+        let back: ConnectionConfig = toml::from_str(&text).unwrap();
+        assert_eq!(back.ssh, SshConfig { password: String::new(), ..c.ssh });
     }
 
     #[test]

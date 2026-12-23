@@ -66,7 +66,7 @@ keeps everything you already know, so there's nothing to relearn, and replaces w
 
 ## Build and run
 
-You need a recent stable Rust toolchain (edition 2024, Rust 1.88 or newer).
+You need a recent stable Rust toolchain (edition 2024, Rust 1.89 or newer).
 
 ```sh
 git clone <this repository> rbeaver
@@ -138,7 +138,9 @@ RBeaver is **pre-release (v0.1 in development)**. Not production-ready yet:
 - **SQLite** is tested end to end. The **PostgreSQL** and **MySQL/MariaDB** drivers are unit-tested but haven't yet been
   run against live servers in CI.
 - **TLS** (PostgreSQL, MySQL, MariaDB: prefer / require / verify-ca / verify-full, client certificates) is implemented
-  but not yet verified against live servers. **No SSH tunnels yet.** Don't rely on it over untrusted networks yet.
+  but not yet verified against live servers. Don't rely on it over untrusted networks yet.
+- **SSH tunnels** (password or private key, host key checked against `~/.ssh/known_hosts`) are tested against an SSH
+  server inside the test suite, not yet against a real one. SSH agents and jump servers aren't supported yet.
 - The **main window** matches DBeaver. The table editor, ER diagram, connection wizard and Preferences are being
   rebuilt to match next.
 - Menu items for features that don't exist yet are shown disabled. The AI Chat panel is a placeholder.

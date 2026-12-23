@@ -91,7 +91,7 @@ impl RBeaverApp {
         if demo {
             state.open_demo(&cc.egui_ctx, true);
         }
-        Self { wb, state, tz: timezone(), locale: locale() }
+        Self { wb, state, tz: crate::clock::zone_label(), locale: locale() }
     }
 
     #[cfg(test)]
@@ -651,18 +651,6 @@ fn status_bar(ui: &mut egui::Ui, s: &AppState, wb: &Workbench, tz: &str, locale:
     }
     p.vline(x, (r.top() + 4.0)..=(r.bottom() - 4.0), Stroke::new(1.0, t.border));
     icons::paint(p, Rect::from_center_size(pos2(x + 6.0, r.center().y), Vec2::new(8.0, 14.0)), Icon::Grip, t.text_muted);
-}
-
-/// Local timezone abbreviation for the status line ("IST"), read once.
-fn timezone() -> String {
-    std::process::Command::new("date")
-        .arg("+%Z")
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8(o.stdout).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "UTC".into())
 }
 
 /// Locale for the status line ("en_US"), from the environment like the JVM does.

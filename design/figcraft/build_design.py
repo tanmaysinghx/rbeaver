@@ -883,6 +883,20 @@ def checkbox(b: B, parent, label, on=True):
     return r
 
 
+def host_key_dialog(b: B, mode, x, y):
+    """Asked once per SSH server, with ssh's own wording; "No" is the default."""
+    outer, dlg = scrim_dialog(b, mode, x, y, f"SSH host key — {mode}", 560, 270)
+    dialog_header(b, dlg, "Unknown SSH host key", "bastion.internal:22")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=8)
+    b.text(body, "The authenticity of host 'bastion.internal:22' can't be established.", size=12.5)
+    b.text(body, "ssh-ed25519 key fingerprint is", size=12.5)
+    b.text(body, "SHA256:uNiVztksCsDhcc0u9e8BrDJkSvrSVLKfVgKmpGtA9zA", size=12, mono=True)
+    b.text(body, "Are you sure you want to continue connecting?", size=12.5)
+    r = b.frame(body, "buttons", sh="fill", sv="hug", layout="horizontal", gap=8, main="max")
+    button(b, r, "No")
+    button(b, r, "Yes", primary=True)
+
+
 def connection_settings(b: B, mode, x, y, tab="Main"):
     outer, dlg = scrim_dialog(b, mode, x, y, f"New connection 2 · {tab} — {mode}", 920, 640)
     dialog_header(b, dlg, "Connection settings — PostgreSQL", "prod-postgres · 10.0.4.12")
@@ -911,16 +925,20 @@ def connection_settings(b: B, mode, x, y, tab="Main"):
         b.text(url, "postgres://app_readonly@10.0.4.12:5432/shop?sslmode=verify-full", size=12, mono=True,
                color="text_secondary")
     elif tab == "SSH":
-        checkbox(b, body, "Use SSH tunnel", True)
+        # reference: light-17-connect-ssh-tab, light-18-connect-ssh-auth-methods. "+ SSH" at the right of the tab row
+        # adds this tab, the x on the tab removes it. Password shows one "Password" field instead of the key fields.
+        # Not built yet: Agent, "Jump servers", "Advanced settings", variables, the documentation link.
+        b.text(body, "Settings", size=12, weight=W_SEMI)
         r = b.frame(body, "r1", sh="fill", sv="hug", layout="horizontal", gap=12)
-        field(b, r, "Jump host", "bastion.internal", mono=True)
-        field(b, r, "Port", "22", w=110, mono=True)
-        r = b.frame(body, "r2", sh="fill", sv="hug", layout="horizontal", gap=12)
-        field(b, r, "User", "deploy", mono=True)
-        field(b, r, "Auth method", "Public key  ▾")
-        field(b, body, "Private key", "~/.ssh/id_ed25519", mono=True)
-        field(b, body, "Passphrase", "Stored in OS keychain", placeholder=True)
-        checkbox(b, body, "Keep-alive every 30 s", True)
+        field(b, r, "Host/IP:", "bastion.internal", mono=True)
+        field(b, r, "Port:", "22", w=110, mono=True)
+        field(b, body, "User Name:", "deploy", mono=True)
+        field(b, body, "Authentication Method:", "Public Key  ▾", w=180)
+        field(b, body, "Private Key:", "~/.ssh/id_ed25519", mono=True)
+        r = b.frame(body, "r2", sh="fill", sv="hug", layout="horizontal", gap=12, cross="center")
+        field(b, r, "Passphrase:", "••••••••")
+        checkbox(b, r, "Save credentials", True)
+        button(b, body, "Test tunnel configuration")
     else:  # SSL
         checkbox(b, body, "Use SSL", True)
         field(b, body, "SSL mode", "verify-full  ▾")
@@ -1806,6 +1824,7 @@ def build(tokens) -> list[dict]:
     connection_settings(b, "Light", 2 * STEP, 0, "SSH")
     connection_settings(b, "Dark", 0, 1080 + GAP, "Main")
     connection_settings(b, "Dark", STEP, 1080 + GAP, "SSL")
+    host_key_dialog(b, "Light", 2 * STEP, 1080 + GAP)
     page("Table editor")
     table_editor(b, "Light", 0, 0)
     table_editor(b, "Dark", STEP, 0)

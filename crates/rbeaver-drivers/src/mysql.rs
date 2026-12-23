@@ -4,6 +4,7 @@
 //! align and sort as numbers. Cancel opens a second connection and runs `KILL QUERY`.
 
 use std::collections::BTreeMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -17,19 +18,28 @@ use rbeaver_core::{
 };
 
 use crate::sqlite::compact_count;
+use crate::ssh::Tunnel;
 
 pub struct MySqlDriver {
     conn: Conn,
     opts: Opts,
     /// Default database; empty when connected without one.
     database: String,
+    /// Declared last: the connection says goodbye before its tunnel closes.
+    tunnel: Option<Arc<Tunnel>>,
 }
 
-fn opts(cfg: &ConnectionConfig, ssl: Option<SslOpts>) -> Opts {
-    let host = if cfg.host.trim().is_empty() { "localhost" } else { cfg.host.trim() };
+fn opts(cfg: &ConnectionConfig, ssl: Option<SslOpts>, tunnel: Option<SocketAddr>) -> Opts {
+    let (host, port) = match tunnel {
+        Some(a) => (a.ip().to_string(), a.port()),
+        None => {
+            let host = if cfg.host.trim().is_empty() { "localhost" } else { cfg.host.trim() };
+            (host.to_string(), cfg.port.unwrap_or(3306))
+        }
+    };
     let mut b = OptsBuilder::new()
-        .ip_or_hostname(Some(host.to_string()))
-        .tcp_port(cfg.port.unwrap_or(3306))
+        .ip_or_hostname(Some(host))
+        .tcp_port(port)
         .prefer_socket(false)
         .tcp_connect_timeout(Some(Duration::from_secs(10)))
         .user(Some(if cfg.user.trim().is_empty() { "root".to_string() } else { cfg.user.trim().to_string() }))
@@ -74,19 +84,25 @@ fn ssl_opts(ssl: &SslConfig) -> Result<SslOpts, String> {
 }
 
 /// Connect according to the SSL mode. `prefer` falls back to plain text only when the server has no TLS.
-fn connect(cfg: &ConnectionConfig) -> Result<(Conn, Opts), DriverError> {
+fn connect(cfg: &ConnectionConfig, tunnel: Option<SocketAddr>) -> Result<(Conn, Opts), DriverError> {
     let fail = |e: mysql::Error| DriverError::Connect(crate::tls::explain(e.to_string()));
     let plain = || {
-        let o = opts(cfg, None);
+        let o = opts(cfg, None, tunnel);
         Conn::new(o.clone()).map(|c| (c, o))
     };
     let mode = cfg.ssl.effective_mode();
     if mode == SslMode::Disable {
         return plain().map_err(fail);
     }
+    if tunnel.is_some() && cfg.ssl.cert_check() == rbeaver_core::CertCheck::Full {
+        // the mysql crate checks the certificate against the address it dials, which is the tunnel's
+        return Err(DriverError::Connect(
+            "SSL: verify-full can't check the server's name through an SSH tunnel for MySQL / MariaDB. Use verify-ca instead.".into(),
+        ));
+    }
     let tls_opts = ssl_opts(&cfg.ssl).map_err(|e| DriverError::Connect(format!("SSL: {e}")))?;
     let secure = || {
-        let o = opts(cfg, Some(tls_opts.clone()));
+        let o = opts(cfg, Some(tls_opts.clone()), tunnel);
         Conn::new(o.clone()).map(|c| (c, o))
     };
     match mode {
@@ -100,12 +116,12 @@ fn connect(cfg: &ConnectionConfig) -> Result<(Conn, Opts), DriverError> {
 }
 
 impl MySqlDriver {
-    pub fn open(cfg: &ConnectionConfig) -> Result<Self, DriverError> {
-        let (mut conn, opts) = connect(cfg)?;
+    pub(crate) fn open(cfg: &ConnectionConfig, tunnel: Option<Arc<Tunnel>>) -> Result<Self, DriverError> {
+        let (mut conn, opts) = connect(cfg, tunnel.as_ref().map(|t| t.addr()))?;
         if cfg.read_only {
             conn.query_drop("SET SESSION TRANSACTION READ ONLY").map_err(|e| DriverError::Connect(e.to_string()))?;
         }
-        Ok(Self { conn, opts, database: cfg.database.trim().to_string() })
+        Ok(Self { conn, opts, database: cfg.database.trim().to_string(), tunnel })
     }
 
     /// "TLSv1.3" / "not encrypted" for this session.
@@ -348,15 +364,20 @@ impl Driver for MySqlDriver {
     fn cancel_handle(&self) -> CancelHandle {
         let id = self.conn.connection_id();
         let opts = self.opts.clone();
+        let tunnel = self.tunnel.clone();
         Arc::new(move || {
             let opts = opts.clone();
-            std::thread::spawn(move || match Conn::new(opts) {
-                Ok(mut c) => {
-                    if let Err(e) = c.query_drop(format!("KILL QUERY {id}")) {
-                        log::warn!("KILL QUERY failed: {e}");
+            let tunnel = tunnel.clone();
+            std::thread::spawn(move || {
+                let _open_until_sent = tunnel;
+                match Conn::new(opts) {
+                    Ok(mut c) => {
+                        if let Err(e) = c.query_drop(format!("KILL QUERY {id}")) {
+                            log::warn!("KILL QUERY failed: {e}");
+                        }
                     }
+                    Err(e) => log::warn!("cancel connection failed: {e}"),
                 }
-                Err(e) => log::warn!("cancel connection failed: {e}"),
             });
         })
     }
@@ -564,24 +585,24 @@ mod tests {
     fn live_server_tls_modes() {
         let Some(mut cfg) = live_cfg("RBEAVER_MYSQL_TLS_TEST") else { return };
         cfg.ssl.mode = SslMode::Require;
-        let v = MySqlDriver::open(&cfg).unwrap().server_version().unwrap();
+        let v = MySqlDriver::open(&cfg, None).unwrap().server_version().unwrap();
         assert!(v.contains("TLSv1."), "require must encrypt: {v}");
         cfg.ssl.mode = SslMode::Default;
-        let v = MySqlDriver::open(&cfg).unwrap().server_version().unwrap();
+        let v = MySqlDriver::open(&cfg, None).unwrap().server_version().unwrap();
         assert!(v.contains("TLSv1."), "the default (prefer) encrypts when the server can: {v}");
         cfg.ssl.mode = SslMode::Disable;
-        let v = MySqlDriver::open(&cfg).unwrap().server_version().unwrap();
+        let v = MySqlDriver::open(&cfg, None).unwrap().server_version().unwrap();
         assert!(v.ends_with("not encrypted"), "disable must stay plain: {v}");
         // the server's self-generated certificate is not trusted by the system store
         cfg.ssl.mode = SslMode::VerifyFull;
-        assert!(MySqlDriver::open(&cfg).is_err(), "verify-full must reject an untrusted certificate");
+        assert!(MySqlDriver::open(&cfg, None).is_err(), "verify-full must reject an untrusted certificate");
     }
 
     #[test]
     #[ignore = "requires RBEAVER_MYSQL_TEST"]
     fn live_server_roundtrip() {
         let Some(cfg) = live_cfg("RBEAVER_MYSQL_TEST") else { return };
-        let mut d = MySqlDriver::open(&cfg).unwrap();
+        let mut d = MySqlDriver::open(&cfg, None).unwrap();
         assert!(!d.server_version().unwrap().is_empty());
         d.execute("drop table if exists rc_child, rc_parent", 10).unwrap();
         d.execute("create table rc_parent (id bigint primary key, name varchar(20) not null)", 10).unwrap();

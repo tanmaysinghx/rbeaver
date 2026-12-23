@@ -6,12 +6,38 @@ use crate::result::QueryResult;
 pub enum DriverError {
     #[error("{0}")]
     Connect(String),
+    /// The SSH server isn't known yet; the user decides whether to trust its key.
+    #[error("{0}")]
+    HostKey(Box<HostKeyPrompt>),
     #[error("{0}")]
     Query(String),
     #[error("query cancelled")]
     Cancelled,
     #[error("{0} is not supported yet")]
     Unsupported(String),
+}
+
+/// An SSH server key that isn't in `known_hosts`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HostKeyPrompt {
+    pub host: String,
+    pub port: u16,
+    /// "ssh-ed25519", "ecdsa-sha2-nistp256", …
+    pub algorithm: String,
+    /// "SHA256:…", as `ssh-keygen -lf` prints it.
+    pub fingerprint: String,
+    /// The key itself in OpenSSH format.
+    pub key: String,
+}
+
+impl std::fmt::Display for HostKeyPrompt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "The authenticity of SSH host '{}:{}' can't be established. Its {} key fingerprint is {}.",
+            self.host, self.port, self.algorithm, self.fingerprint
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

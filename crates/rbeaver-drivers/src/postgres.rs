@@ -24,6 +24,7 @@ use rbeaver_core::{
 use tokio_postgres_rustls::MakeRustlsConnect;
 
 use crate::sqlite::compact_count;
+use crate::ssh::Tunnel;
 
 const CURSOR: &str = "rbeaver_fetch";
 
@@ -35,15 +36,17 @@ pub struct PostgresDriver {
     in_tx: bool,
     /// The TLS connector, when one is configured (the cancel request must use it too).
     tls: Option<MakeRustlsConnect>,
+    /// Declared last: the connection says goodbye before its tunnel closes.
+    tunnel: Option<Arc<Tunnel>>,
 }
 
 impl PostgresDriver {
-    pub fn open(cfg: &ConnectionConfig) -> Result<Self, DriverError> {
+    pub(crate) fn open(cfg: &ConnectionConfig, tunnel: Option<Arc<Tunnel>>) -> Result<Self, DriverError> {
         let user = if cfg.user.trim().is_empty() { default_user() } else { cfg.user.trim().to_string() };
         let database = if cfg.database.trim().is_empty() { user.clone() } else { cfg.database.trim().to_string() };
         let mut pg = Config::new();
         pg.host(if cfg.host.trim().is_empty() { "localhost" } else { cfg.host.trim() })
-            .port(cfg.port.unwrap_or(5432))
+            .port(tunnel.as_ref().map_or(cfg.port.unwrap_or(5432), |t| t.addr().port()))
             .user(&user)
             .dbname(&database)
             .application_name("RBeaver")
@@ -51,11 +54,15 @@ impl PostgresDriver {
         if !cfg.password.is_empty() {
             pg.password(&cfg.password);
         }
+        if let Some(t) = &tunnel {
+            // dial the tunnel, but keep the real host name for the TLS certificate check
+            pg.hostaddr(t.addr().ip());
+        }
         let (mut client, tls) = connect(&mut pg, cfg)?;
         if cfg.read_only {
             client.batch_execute("SET SESSION CHARACTERISTICS AS TRANSACTION READ ONLY").map_err(|e| DriverError::Connect(describe(&e)))?;
         }
-        Ok(Self { client, database, in_tx: false, tls })
+        Ok(Self { client, database, in_tx: false, tls, tunnel })
     }
 
     /// "TLSv1.3" / "not encrypted" for this session (pg_stat_ssl, PostgreSQL 9.5+).
@@ -419,11 +426,14 @@ impl Driver for PostgresDriver {
     fn cancel_handle(&self) -> CancelHandle {
         let token = self.client.cancel_token();
         let tls = self.tls.clone();
+        let tunnel = self.tunnel.clone();
         Arc::new(move || {
             // the cancel request opens its own socket (over TLS when the session uses it); keep it off the UI thread
             let token = token.clone();
             let tls = tls.clone();
+            let tunnel = tunnel.clone();
             std::thread::spawn(move || {
+                let _open_until_sent = tunnel;
                 let res = match tls {
                     Some(t) => token.cancel_query(t),
                     None => token.cancel_query(NoTls),
@@ -709,20 +719,20 @@ mod tests {
     fn live_server_tls_modes() {
         let Some(mut cfg) = live_cfg("RBEAVER_PG_TLS_TEST") else { return };
         cfg.ssl.mode = SslMode::Require;
-        let mut d = PostgresDriver::open(&cfg).unwrap();
+        let mut d = PostgresDriver::open(&cfg, None).unwrap();
         let v = d.server_version().unwrap();
         assert!(v.contains("TLSv1."), "require must encrypt: {v}");
         // a query and a cancel request over the TLS session
         assert_eq!(d.execute("select 1", 1).unwrap().rows.len(), 1);
         (d.cancel_handle())();
         cfg.ssl.mode = SslMode::Default;
-        let v = PostgresDriver::open(&cfg).unwrap().server_version().unwrap();
+        let v = PostgresDriver::open(&cfg, None).unwrap().server_version().unwrap();
         assert!(v.contains("TLSv1."), "the default (prefer) encrypts when the server can: {v}");
         cfg.ssl.mode = SslMode::Disable;
-        let v = PostgresDriver::open(&cfg).unwrap().server_version().unwrap();
+        let v = PostgresDriver::open(&cfg, None).unwrap().server_version().unwrap();
         assert!(v.ends_with("not encrypted"), "disable must stay plain: {v}");
         cfg.ssl.mode = SslMode::VerifyFull;
-        let err = PostgresDriver::open(&cfg).err().expect("verify-full must reject a self-signed certificate").to_string();
+        let err = PostgresDriver::open(&cfg, None).err().expect("verify-full must reject a self-signed certificate").to_string();
         assert!(err.to_lowercase().contains("certificate") || err.to_lowercase().contains("tls"), "{err}");
     }
 
@@ -730,7 +740,7 @@ mod tests {
     #[ignore = "requires RBEAVER_PG_TEST"]
     fn live_server_roundtrip() {
         let Some(cfg) = live_cfg("RBEAVER_PG_TEST") else { return };
-        let mut d = PostgresDriver::open(&cfg).unwrap();
+        let mut d = PostgresDriver::open(&cfg, None).unwrap();
         assert!(d.server_version().unwrap().starts_with("PostgreSQL "));
         d.execute("create temp table rc_t (id int8 primary key, name text, ok bool)", 10).unwrap();
         let r = d.execute("insert into rc_t select g, 'n' || g, g % 2 = 0 from generate_series(1, 50) g", 10).unwrap();

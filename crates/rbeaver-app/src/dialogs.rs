@@ -1,7 +1,7 @@
 //! Modal dialogs: new/edit connection wizard, preferences, shortcuts, about.
 
 use egui::{Align, Layout, RichText, Sense, Vec2};
-use rbeaver_core::{ConnectionConfig, Engine};
+use rbeaver_core::{ConnectionConfig, DriverError, Engine, HostKeyPrompt};
 use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::{Theme, Tokens, fonts, theme};
 
@@ -35,6 +35,7 @@ pub const CREDITS: &[(&str, &str, &str)] = &[
     ("SQLite · rusqlite", "Bundled SQLite engine and driver", "Public domain · MIT"),
     ("rust-postgres", "PostgreSQL wire protocol", "MIT OR Apache-2.0"),
     ("rust-mysql-simple", "MySQL / MariaDB wire protocol", "MIT OR Apache-2.0"),
+    ("russh", "SSH tunnels", "Apache-2.0"),
     ("keyring", "OS keychain access for passwords", "MIT OR Apache-2.0"),
     ("rust_xlsxwriter", "Excel export", "MIT OR Apache-2.0"),
     ("rfd", "Native file dialogs", "MIT"),
@@ -58,7 +59,12 @@ pub struct ConnForm {
     port: String,
     engine_filter: String,
     test: Option<Result<String, String>>,
-    testing: Option<std::sync::mpsc::Receiver<Result<String, String>>>,
+    testing: Option<std::sync::mpsc::Receiver<Result<String, DriverError>>>,
+    /// What the running (or last) test covers.
+    testing_what: Tested,
+    /// The test met an unknown SSH server; waiting for the user's answer.
+    host_key: Option<HostKeyPrompt>,
+    ssh_port: String,
     browsing: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
     /// Which field the open file picker fills.
     browse_target: BrowseTarget,
@@ -70,7 +76,16 @@ pub struct ConnForm {
 enum SettingsPage {
     #[default]
     Main,
+    Ssh,
     Ssl,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum Tested {
+    #[default]
+    Connection,
+    /// Only the SSH sign-in ("Test tunnel configuration").
+    Tunnel,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -80,6 +95,7 @@ enum BrowseTarget {
     CaCert,
     ClientCert,
     ClientKey,
+    SshKey,
 }
 
 pub enum Dialog {
@@ -92,29 +108,22 @@ pub enum Dialog {
 
 impl Dialog {
     pub fn new_connection() -> Self {
-        let cfg = ConnectionConfig::new("", Engine::Postgres);
-        let port = cfg.port.map(|p| p.to_string()).unwrap_or_default();
-        Dialog::Connection(Box::new(ConnForm {
-            step: 0,
-            cfg,
-            editing: false,
-            port,
-            engine_filter: String::new(),
-            test: None,
-            testing: None,
-            browsing: None,
-            browse_target: BrowseTarget::DatabaseFile,
-            page: SettingsPage::Main,
-        }))
+        Self::connection_form(ConnectionConfig::new("", Engine::Postgres), false)
     }
 
     pub fn edit_connection(cfg: ConnectionConfig) -> Self {
-        let port = cfg.port.map(|p| p.to_string()).unwrap_or_default();
+        Self::connection_form(cfg, true)
+    }
+
+    fn connection_form(cfg: ConnectionConfig, editing: bool) -> Self {
         Dialog::Connection(Box::new(ConnForm {
-            step: 1,
+            step: if editing { 1 } else { 0 },
+            port: cfg.port.map(|p| p.to_string()).unwrap_or_default(),
+            ssh_port: cfg.ssh.port.to_string(),
             cfg,
-            editing: true,
-            port,
+            editing,
+            testing_what: Tested::Connection,
+            host_key: None,
             engine_filter: String::new(),
             test: None,
             testing: None,
@@ -126,8 +135,13 @@ impl Dialog {
 }
 
 pub fn show(ctx: &egui::Context, s: &mut AppState) {
-    let Some(mut dialog) = s.dialog.take() else { return };
     let t = theme::tokens(ctx);
+    if let Some((_, key)) = s.host_keys.first()
+        && let Some(trust) = host_key_question(ctx, key, t)
+    {
+        s.answer_host_key(trust, ctx);
+    }
+    let Some(mut dialog) = s.dialog.take() else { return };
     let keep = match &mut dialog {
         Dialog::Connection(form) => connection(ctx, s, form, t),
         Dialog::ConfirmDelete(id) => confirm_delete(ctx, s, id.clone(), t),
@@ -468,12 +482,74 @@ fn confirm_delete(ctx: &egui::Context, s: &mut AppState, id: String, t: &Tokens)
     keep && !resp.should_close()
 }
 
+/// Ask whether to trust an SSH server seen for the first time, in ssh's own words. `None` while undecided.
+fn host_key_question(ctx: &egui::Context, key: &HostKeyPrompt, t: &Tokens) -> Option<bool> {
+    let mut answer = None;
+    let resp = egui::Modal::new(egui::Id::new("ssh-host-key")).frame(modal_frame(ctx, t)).show(ctx, |ui| {
+        ui.set_width(520.0);
+        if header(ui, t, "Unknown SSH host key", &format!("{}:{}", key.host, key.port)) {
+            answer = Some(false);
+        }
+        ui.add_space(12.0);
+        ui.label(format!("The authenticity of host '{}:{}' can't be established.", key.host, key.port));
+        ui.label(format!("{} key fingerprint is", key.algorithm));
+        ui.label(RichText::new(&key.fingerprint).font(fonts::mono(12.0)).color(t.text));
+        ui.add_space(4.0);
+        ui.label("Are you sure you want to continue connecting?");
+        ui.add_space(16.0);
+        hairline(ui, t.border);
+        ui.add_space(12.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let yes = egui::Button::new(RichText::new("Yes").color(t.on_accent).font(fonts::semibold(12.5)))
+                .fill(t.accent)
+                .stroke(egui::Stroke::NONE)
+                .min_size(Vec2::new(76.0, 28.0));
+            if ui.add(yes).clicked() {
+                answer = Some(true);
+            }
+            if ui.add(egui::Button::new("No").min_size(Vec2::new(76.0, 28.0))).clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    answer.or_else(|| resp.should_close().then_some(false))
+}
+
+/// Test the form's settings on a background thread; the result arrives in `connection`.
+fn start_test(ctx: &egui::Context, s: &AppState, f: &mut ConnForm, what: Tested) {
+    let mut cfg = f.cfg.clone();
+    if cfg.password.is_empty() {
+        cfg.password = s.secrets.get(&cfg.id).unwrap_or_default();
+    }
+    s.fill_ssh_password(&mut cfg);
+    let port = f.port.clone();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let repaint = ctx.clone();
+    f.test = None;
+    f.testing = Some(rx);
+    f.testing_what = what;
+    std::thread::Builder::new()
+        .name("rbeaver-test-conn".into())
+        .spawn(move || {
+            let _ = tx.send(match what {
+                Tested::Connection => test(&cfg, &port),
+                Tested::Tunnel => rbeaver_drivers::test_tunnel(&cfg),
+            });
+            repaint.request_repaint();
+        })
+        .ok();
+}
+
 fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Tokens) -> bool {
     if let Some(rx) = &f.testing {
         match rx.try_recv() {
             Ok(res) => {
-                f.test = Some(res);
                 f.testing = None;
+                match res {
+                    Err(DriverError::HostKey(key)) => f.host_key = Some(*key),
+                    res => f.test = Some(res.map_err(|e| e.to_string())),
+                }
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 f.test = Some(Err("Connection test terminated unexpectedly.".into()));
@@ -498,6 +574,7 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
                     BrowseTarget::CaCert => f.cfg.ssl.ca_cert = text,
                     BrowseTarget::ClientCert => f.cfg.ssl.client_cert = text,
                     BrowseTarget::ClientKey => f.cfg.ssl.client_key = text,
+                    BrowseTarget::SshKey => f.cfg.ssh.key_file = text,
                 }
                 f.browsing = None;
             }
@@ -508,6 +585,8 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
         }
     }
     let mut keep = true;
+    let mut run_test = None;
+    let ssh_port_valid = !f.cfg.ssh.enabled || f.cfg.engine.is_file_based() || f.ssh_port.trim().parse::<u16>().is_ok_and(|p| p > 0);
     let frame = egui::Frame::window(ctx.global_style().as_ref())
         .fill(t.panel)
         .stroke(egui::Stroke::new(1.0, t.border))
@@ -553,7 +632,7 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
         if f.step == 0 {
             engine_picker(ui, f, &s.engine_icons, t);
         } else {
-            settings_form(ui, f, t, s.secrets.label(), ctx);
+            run_test = settings_form(ui, f, t, s.secrets.label(), ctx);
         }
 
         ui.add_space(12.0);
@@ -567,23 +646,8 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
                 ui.label(RichText::new("Double-click an engine to continue").size(11.5).color(t.text_muted));
             } else {
                 let label = if testing { "Testing…" } else { "Test Connection…" };
-                if ui.add_enabled(!testing, egui::Button::new(label).min_size(Vec2::new(124.0, 30.0))).clicked() {
-                    let mut cfg = f.cfg.clone();
-                    if cfg.password.is_empty() {
-                        cfg.password = s.secrets.get(&cfg.id).unwrap_or_default();
-                    }
-                    let port = f.port.clone();
-                    let (tx, rx) = std::sync::mpsc::channel();
-                    let repaint = ctx.clone();
-                    f.test = None;
-                    f.testing = Some(rx);
-                    std::thread::Builder::new()
-                        .name("rbeaver-test-conn".into())
-                        .spawn(move || {
-                            let _ = tx.send(test(&cfg, &port));
-                            repaint.request_repaint();
-                        })
-                        .ok();
+                if ui.add_enabled(!testing && ssh_port_valid, egui::Button::new(label).min_size(Vec2::new(124.0, 30.0))).clicked() {
+                    run_test = Some(Tested::Connection);
                 }
                 if testing {
                     ui.add(egui::Spinner::new().size(14.0).color(t.accent));
@@ -604,7 +668,7 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
                     }
                 } else {
                     let port_valid = f.cfg.engine.is_file_based() || f.port.trim().is_empty() || f.port.trim().parse::<u16>().is_ok();
-                    let can_finish = !f.cfg.name.trim().is_empty() && port_valid;
+                    let can_finish = !f.cfg.name.trim().is_empty() && port_valid && ssh_port_valid;
                     let finish_fill = if can_finish { t.accent } else { t.elevated };
                     let finish_fg = if can_finish { t.on_accent } else { t.text_muted };
                     let finish_stroke = if can_finish { egui::Stroke::NONE } else { egui::Stroke::new(1.0, t.border) };
@@ -642,7 +706,22 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
             });
         });
     });
-    keep && !resp.should_close()
+    let mut close = resp.should_close();
+    if let Some(key) = &f.host_key {
+        close = false; // Esc answers the question on top, not the form
+        if let Some(trust) = host_key_question(ctx, key, t) {
+            let outcome = if trust { rbeaver_drivers::trust_host_key(key) } else { Err(key.to_string()) };
+            f.host_key = None;
+            match outcome {
+                Ok(()) => run_test = Some(f.testing_what),
+                Err(e) => f.test = Some(Err(e)),
+            }
+        }
+    }
+    if let Some(what) = run_test {
+        start_test(ctx, s, f, what);
+    }
+    keep && !close
 }
 
 fn step_indicator(ui: &mut egui::Ui, step: u8, t: &Tokens) {
@@ -822,12 +901,15 @@ fn pick(f: &mut ConnForm, e: Engine) {
     let fresh = ConnectionConfig::new(f.cfg.name.clone(), e);
     f.port = fresh.port.map(|p| p.to_string()).unwrap_or_default();
     f.cfg = ConnectionConfig { id: f.cfg.id.clone(), ..fresh };
+    f.ssh_port = f.cfg.ssh.port.to_string();
+    f.page = SettingsPage::Main;
     f.test = None;
     f.testing = None;
     f.browsing = None;
 }
 
-fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label: &str, ctx: &egui::Context) {
+/// Returns the test to run when one of the page's own buttons asks for it.
+fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label: &str, ctx: &egui::Context) -> Option<Tested> {
     let e = f.cfg.engine;
     if !rbeaver_drivers::is_supported(e) {
         egui::Frame::new()
@@ -851,7 +933,12 @@ fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label:
         if f.page == SettingsPage::Ssl {
             ssl_page(ui, f, t, ctx);
             test_result(ui, f, t);
-            return;
+            return None;
+        }
+        if f.page == SettingsPage::Ssh {
+            let run = ssh_page(ui, f, t, secrets_label, ctx);
+            test_result(ui, f, t);
+            return run.then_some(Tested::Tunnel);
         }
     }
     let port_invalid = !e.is_file_based() && !f.port.trim().is_empty() && f.port.trim().parse::<u16>().is_err();
@@ -907,6 +994,7 @@ fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label:
         ui.end_row();
     });
     test_result(ui, f, t);
+    None
 }
 
 fn test_result(ui: &mut egui::Ui, f: &ConnForm, t: &Tokens) {
@@ -925,7 +1013,7 @@ fn test_result(ui: &mut egui::Ui, f: &ConnForm, t: &Tokens) {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     icons::icon(ui, if ok { Icon::Check } else { Icon::Close }, if ok { t.success } else { t.danger }, 16.0);
-                    ui.label(msg);
+                    ui.add(egui::Label::new(msg).wrap());
                 });
             });
     }
@@ -947,19 +1035,24 @@ fn browse(f: &mut ConnForm, ctx: &egui::Context, target: BrowseTarget, title: St
         .ok();
 }
 
-/// DBeaver's tab row above the connection settings: Main, then the network handlers (SSL).
+/// DBeaver's tab row above the connection settings: Main, then the network handlers. SSH is added with "+ SSH" at the
+/// right and removed with the × on its tab.
 fn settings_tabs(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens) {
     let font = egui::FontId::proportional(fonts::UI_SIZE);
     let (row, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 30.0), Sense::hover());
     let p = ui.painter().clone();
     p.hline(row.x_range(), row.bottom() - 0.5, egui::Stroke::new(1.0, t.border));
     let mut x = row.left();
-    for (page, label) in [(SettingsPage::Main, "Main"), (SettingsPage::Ssl, "SSL")] {
+    for (page, label) in [(SettingsPage::Main, "Main"), (SettingsPage::Ssh, "SSH"), (SettingsPage::Ssl, "SSL")] {
+        if page == SettingsPage::Ssh && !f.cfg.ssh.enabled {
+            continue;
+        }
+        let closable = page == SettingsPage::Ssh && f.page == page;
         let g = p.layout_no_wrap(label.to_owned(), font.clone(), t.text);
-        let r = egui::Rect::from_min_size(egui::pos2(x, row.top()), Vec2::new(g.size().x + 16.0, 30.0));
-        let resp = ui.interact(r, ui.id().with(("conn-page", page == SettingsPage::Ssl)), Sense::click());
-        let name = if page == SettingsPage::Ssl { "SSL" } else { "Main" };
-        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, f.page == page, name));
+        let width = g.size().x + if closable { 38.0 } else { 16.0 };
+        let r = egui::Rect::from_min_size(egui::pos2(x, row.top()), Vec2::new(width, 30.0));
+        let resp = ui.interact(r, ui.id().with(("conn-page", label)), Sense::click());
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, f.page == page, label));
         if f.page == page {
             p.rect_filled(r, 0.0, t.tab_active);
             p.rect_stroke(r, 0.0, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
@@ -969,9 +1062,105 @@ fn settings_tabs(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens) {
         if resp.clicked() {
             f.page = page;
         }
+        if closable {
+            let x_rect = egui::Rect::from_center_size(egui::pos2(r.right() - 13.0, r.center().y), Vec2::splat(16.0));
+            let close = ui.interact(x_rect, ui.id().with("remove-ssh"), Sense::click()).on_hover_text("Remove");
+            close.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Remove SSH"));
+            if close.hovered() {
+                p.rect_filled(x_rect, 2.0, t.elevated);
+            }
+            icons::paint(&p, x_rect.shrink(2.0), Icon::Close, t.text);
+            if close.clicked() {
+                f.cfg.ssh.enabled = false;
+                f.page = SettingsPage::Main;
+            }
+        }
         x = r.right();
     }
+    if !f.cfg.ssh.enabled {
+        let g = p.layout_no_wrap("SSH".to_owned(), font, t.text);
+        let r = egui::Rect::from_min_max(egui::pos2(row.right() - g.size().x - 34.0, row.top() + 2.0), row.max - Vec2::new(0.0, 3.0));
+        let add = ui.interact(r, ui.id().with("add-ssh"), Sense::click()).on_hover_text("Add an SSH tunnel");
+        add.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Add SSH"));
+        if add.hovered() {
+            p.rect_filled(r, 2.0, t.elevated);
+        }
+        let plus = egui::Rect::from_center_size(egui::pos2(r.left() + 13.0, r.center().y), Vec2::splat(14.0));
+        icons::paint(&p, plus, Icon::Plus, t.success);
+        p.galley(egui::pos2(r.left() + 26.0, r.center().y - g.size().y / 2.0), g, t.text);
+        if add.clicked() {
+            f.cfg.ssh.enabled = true;
+            f.page = SettingsPage::Ssh;
+        }
+    }
     ui.add_space(8.0);
+}
+
+/// DBeaver's SSH tab (references: `light-17-connect-ssh-tab.png`, `light-18-connect-ssh-auth-methods.png`). Agent sign-in,
+/// jump servers, the advanced settings and variables aren't supported yet and are left out. True = test the tunnel.
+fn ssh_page(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label: &str, ctx: &egui::Context) -> bool {
+    use rbeaver_core::SshAuth;
+    ui.label(RichText::new("Settings").font(fonts::semibold(11.5)).color(t.text));
+    ui.add_space(4.0);
+    let browsing = f.browsing.is_some();
+    let testing = f.testing.is_some();
+    let port = f.ssh_port.trim().parse::<u16>().ok().filter(|p| *p > 0);
+    let mut pick = false;
+    egui::Grid::new("ssh-form").num_columns(2).striped(false).spacing([16.0, 10.0]).min_col_width(130.0).show(ui, |ui| {
+        let ssh = &mut f.cfg.ssh;
+        let secret = |ui: &mut egui::Ui, value: &mut String, save: &mut bool| {
+            ui.horizontal(|ui| {
+                let w = ui.available_width() - 140.0;
+                ui.add(egui::TextEdit::singleline(value).password(true).font(fonts::mono(12.5)).desired_width(w));
+                ui.checkbox(save, "Save credentials");
+            });
+        };
+        ui.label("Host/IP:");
+        ui.horizontal(|ui| {
+            let port_w = 78.0;
+            ui.add(egui::TextEdit::singleline(&mut ssh.host).font(fonts::mono(12.5)).desired_width(ui.available_width() - port_w - 42.0));
+            ui.label(RichText::new("Port:").color(if port.is_none() { t.danger } else { t.text }));
+            if ui.add(egui::TextEdit::singleline(&mut f.ssh_port).font(fonts::mono(12.5)).desired_width(port_w)).changed()
+                && let Ok(p) = f.ssh_port.trim().parse()
+            {
+                ssh.port = p;
+            }
+        });
+        ui.end_row();
+        ui.label("User Name:");
+        ui.add(egui::TextEdit::singleline(&mut ssh.user).font(fonts::mono(12.5)).desired_width(f32::INFINITY));
+        ui.end_row();
+        ui.label("Authentication Method:");
+        egui::ComboBox::from_id_salt("ssh-auth").width(120.0).selected_text(ssh.auth.label()).show_ui(ui, |ui| {
+            for a in SshAuth::ALL {
+                ui.selectable_value(&mut ssh.auth, a, a.label());
+            }
+        });
+        ui.end_row();
+        if ssh.auth == SshAuth::PublicKey {
+            ui.label("Private Key:");
+            ui.horizontal(|ui| {
+                let w = ui.available_width() - 40.0;
+                ui.add(
+                    egui::TextEdit::singleline(&mut ssh.key_file).font(fonts::mono(12.5)).hint_text("~/.ssh/id_ed25519").desired_width(w),
+                );
+                pick = icons::tool_button(ui, Icon::Folder, t.accent, None, "Browse…", !browsing).clicked();
+            });
+            ui.end_row();
+        }
+        ui.label(if ssh.auth == SshAuth::PublicKey { "Passphrase:" } else { "Password:" });
+        secret(ui, &mut ssh.password, &mut ssh.save_credentials);
+        ui.end_row();
+        ui.label("");
+        let note = if ssh.save_credentials { secrets_label } else { "Kept for this session only" };
+        ui.label(RichText::new(format!("{note} · never written to connections.toml")).size(11.0).color(t.text_muted));
+        ui.end_row();
+    });
+    if pick {
+        browse(f, ctx, BrowseTarget::SshKey, "Select private key".into());
+    }
+    ui.add_space(10.0);
+    ui.add_enabled(!testing && port.is_some(), egui::Button::new("Test tunnel configuration").min_size(Vec2::new(0.0, 28.0))).clicked()
 }
 
 /// DBeaver's SSL tab (reference: `design/reference/dbeaver-26.3-linux/light-15-connect-ssl-tab.png`): Parameters
@@ -985,7 +1174,7 @@ fn ssl_page(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, ctx: &egui::Context
     section(ui, "Parameters");
     let browsing = f.browsing.is_some();
     let mut pick = None;
-    egui::Grid::new("ssl-form").num_columns(2).spacing([16.0, 10.0]).min_col_width(130.0).show(ui, |ui| {
+    egui::Grid::new("ssl-form").num_columns(2).striped(false).spacing([16.0, 10.0]).min_col_width(130.0).show(ui, |ui| {
         for (label, target) in [
             ("CA Certificate:", BrowseTarget::CaCert),
             ("Client Certificate:", BrowseTarget::ClientCert),
@@ -1043,11 +1232,11 @@ fn ssl_page(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, ctx: &egui::Context
     });
 }
 
-fn test(cfg: &ConnectionConfig, port: &str) -> Result<String, String> {
+fn test(cfg: &ConnectionConfig, port: &str) -> Result<String, DriverError> {
     let mut cfg = cfg.clone();
     let trimmed = port.trim();
     if !cfg.engine.is_file_based() && !trimmed.is_empty() {
-        cfg.port = Some(trimmed.parse::<u16>().map_err(|_| format!("Invalid port “{trimmed}” (expected 1–65535)"))?);
+        cfg.port = Some(trimmed.parse::<u16>().map_err(|_| DriverError::Connect(format!("Invalid port “{trimmed}” (expected 1–65535)")))?);
     } else if !cfg.engine.is_file_based() {
         cfg.port = cfg.engine.default_port();
     }
@@ -1058,10 +1247,9 @@ fn test(cfg: &ConnectionConfig, port: &str) -> Result<String, String> {
         && !path.starts_with("~/")
         && !std::path::Path::new(path).exists()
     {
-        return Err(format!("{path} does not exist yet (it will be created on Finish)"));
+        return Err(DriverError::Connect(format!("{path} does not exist yet (it will be created on Finish)")));
     }
-    let mut d = rbeaver_drivers::connect(&cfg).map_err(|e| e.to_string())?;
-    d.server_version().map_err(|e| e.to_string())
+    rbeaver_drivers::connect(&cfg)?.server_version()
 }
 
 fn preferences(ctx: &egui::Context, s: &mut AppState, t: &Tokens) -> bool {

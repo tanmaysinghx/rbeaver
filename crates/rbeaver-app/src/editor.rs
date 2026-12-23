@@ -4,7 +4,7 @@ use egui::text::{CCursor, CCursorRange};
 use egui::{Align, Align2, Key, Layout, Margin, Modifiers, Rect, RichText, Sense, TextBuffer, Vec2, pos2};
 use rbeaver_core::complete::{self, Catalog, SuggestKind};
 use rbeaver_core::export::Format;
-use rbeaver_core::history::{self, History};
+use rbeaver_core::history::History;
 use rbeaver_core::{Engine, format, sql};
 use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::{Tokens, fonts, grid, highlight, theme};
@@ -1128,29 +1128,9 @@ fn statistics(ui: &mut egui::Ui, t: &Tokens, r: &rbeaver_core::QueryResult, fetc
     }
 }
 
-/// "2026-12-22 at 22:49:39" in local time (offset read once from `date +%z`).
+/// "2026-12-22 at 22:49:39" in local time.
 fn format_local(secs: u64) -> String {
-    static OFFSET: std::sync::OnceLock<i64> = std::sync::OnceLock::new();
-    let off = *OFFSET.get_or_init(|| {
-        std::process::Command::new("date")
-            .arg("+%z")
-            .output()
-            .ok()
-            .and_then(|o| String::from_utf8(o.stdout).ok())
-            .and_then(|s| {
-                let s = s.trim();
-                let sign = if s.starts_with('-') { -1 } else { 1 };
-                let d = s.trim_start_matches(['+', '-']);
-                let h: i64 = d.get(..2)?.parse().ok()?;
-                let m: i64 = d.get(2..4)?.parse().ok()?;
-                Some(sign * (h * 3600 + m * 60))
-            })
-            .unwrap_or(0)
-    });
-    let local = (secs as i64 + off).max(0) as u64;
-    let stamp = history::format_time(local);
-    let (date, hm) = stamp.split_once(' ').unwrap_or((&stamp, ""));
-    format!("{date} at {hm}:{:02}", local % 60)
+    crate::clock::format(secs, "%Y-%m-%d at %H:%M:%S")
 }
 
 fn history_view(ui: &mut egui::Ui, t: &Tokens, history: &History, filter: &mut String, actions: &mut Vec<ResAction>) {
@@ -1184,7 +1164,7 @@ fn history_view(ui: &mut egui::Ui, t: &Tokens, history: &History, filter: &mut S
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
                         icons::icon(ui, if e.ok { Icon::Check } else { Icon::Close }, if e.ok { t.success } else { t.danger }, 14.0);
-                        ui.label(RichText::new(history::format_time(e.at)).font(fonts::mono(11.5)).color(t.text_muted));
+                        ui.label(RichText::new(crate::clock::format(e.at, "%Y-%m-%d %H:%M")).font(fonts::mono(11.5)).color(t.text_muted));
                         ui.label(RichText::new(&e.connection).size(11.5).color(t.text_secondary));
                         ui.label(RichText::new(&e.summary).size(11.5).color(if e.ok { t.text_muted } else { t.danger }));
                     });
