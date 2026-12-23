@@ -201,7 +201,7 @@ Still to fix (in order):
 - [ ] Performance budget: cold start < 300ms, idle RAM < 80MB (measured 2026-11-14: idle RSS ≈ 193 MB with the demo
       open — over budget, mostly the wgpu baseline; cold start not measured yet)
 - [ ] Packaging with cargo-dist (AppImage/deb, dmg, msi) + auto-update check
-- [ ] Website / landing page in ArtCraft family style
+- [~] Website / landing page (built in `site/`, workflow `pages.yml`; not live until Pages is enabled and it is on `main`)
 - [ ] v0.1.0 release
 
 ---
@@ -321,3 +321,7 @@ Still to fix (in order):
   first: Oracle settings page and `engine_oracle` in the generator (not run: no Python / figcraft-cli here). Paging: next
   page at the last row, "Fetch all data", only for plain queries that are safe to run twice. Idle memory roughly halved
   (private) by asking wgpu for small blocks and loading only Direct3D 12 on Windows.
+- 2026-12-23 — Website built: `site/` (static, no build step, no third-party requests) and `.github/workflows/pages.yml`.
+  Rendered in Chrome at 375, 768 and 1440 px; the workflow has not run yet. README and its screenshots refreshed,
+  `repository` in Cargo.toml corrected. App tests rerun after the Oracle / paging work: 39 pass (SQLite only; the core,
+  drivers and ui tests and Oracle itself still have to be run).
