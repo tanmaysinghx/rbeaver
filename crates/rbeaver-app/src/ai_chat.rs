@@ -338,8 +338,7 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
         ui.add(
             egui::TextEdit::multiline(&mut s.ai.input)
                 .id(prompt_id())
-                .frame(egui::Frame::NONE)
-                .margin(egui::Margin::symmetric(6, 7))
+                .frame(egui::Frame::NONE.inner_margin(egui::Margin::symmetric(6, 7)))
                 .font(small.clone())
                 .desired_rows(1)
                 .desired_width(f32::INFINITY),

@@ -929,6 +929,27 @@ def update_dialog(b: B, mode, x, y):
     return outer
 
 
+def find_actions(b: B, mode, x, y):
+    """Ctrl+3, DBeaver's "Find Actions": a popup under the toolbar. Results in three groups (Commands, Tables, Scripts),
+    best match first; arrows move, Enter runs, Esc or a click outside closes. Tables show their connection at the right,
+    commands their shortcut."""
+    outer = b.frame(None, f"Find Actions — {mode}", w=1920, h=1080, x=x, y=y, fill="app_bg")
+    b.set_mode(outer, mode)
+    workspace_min(b, outer, mode)
+    pop = dbv_box(b, outer, "Find Actions", 680, 80, 560, 190, fill="panel", stroke="border")
+    inp = dbv_box(b, pop, "Query", 8, 8, 544, 24, fill="input_bg", stroke="input_border")
+    dbv_t(b, inp, "or", 6, 12)
+    rows = (("Commands", None, None), ("Format SQL", "play", "Shift+Ctrl+F"), ("Tables", None, None),
+            ("orders", "table", "demo-shop.sqlite"), ("order_items", "table", "demo-shop.sqlite"))
+    for i, (label, icon, detail) in enumerate(rows):
+        row = dbv_box(b, pop, label, 8, 40 + i * 24, 544, 22, fill="selection" if i == 1 else None)
+        if icon:
+            dbv_icon(b, row, icon, 7, 4, "accent", size=14)
+            dbv_t(b, row, detail, 420, 11, color="text_muted")
+        dbv_t(b, row, label, 28 if icon else 0, 11, size=UI if icon else 11.5, color="text" if icon else "text_secondary")
+    return outer
+
+
 def ai_settings_dialog(b: B, mode, x, y):
     """Opened by the gear in the AI Chat view, by "Set up AI assistant…" and by the ▾ of the toolbar's AI button.
     "Turn off AI" shows only once it is set up."""
@@ -1935,6 +1956,7 @@ def build(tokens) -> list[dict]:
         dangerous_query_dialog(b, m, i * STEP, 3 * (1080 + GAP))
         update_dialog(b, m, i * STEP, 4 * (1080 + GAP))
         ai_settings_dialog(b, m, i * STEP, 5 * (1080 + GAP))
+        find_actions(b, m, i * STEP, 6 * (1080 + GAP))
     page("Table editor")
     table_editor(b, "Light", 0, 0)
     table_editor(b, "Dark", STEP, 0)

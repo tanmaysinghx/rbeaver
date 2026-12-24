@@ -13,7 +13,7 @@ use crate::dialogs::{self, Dialog};
 use crate::fit;
 use crate::state::{Action, AppState, ExecMode, Tab};
 use crate::workbench::Workbench;
-use crate::{ai_chat, editor, er, files_view, menus, navigator, routine, splash, table, workbench};
+use crate::{ai_chat, editor, er, files_view, menus, navigator, palette, routine, splash, table, workbench};
 
 /// Editors restored on the next start: their script files.
 const SCRIPTS_KEY: &str = "rbeaver-open-scripts";
@@ -122,6 +122,9 @@ impl RBeaverApp {
         };
         if ctx.memory(|m| m.has_focus(ai_chat::prompt_id())) && pressed(sc(cmd, Key::Enter)) {
             ai_chat::send(&mut self.state, ctx);
+        }
+        if pressed(sc(cmd, Key::Num3)) {
+            palette::open(&mut self.state);
         }
         if pressed(sc(cmd, Key::I)) {
             self.state.actions.push(Action::ShowAi);
@@ -315,6 +318,7 @@ impl eframe::App for RBeaverApp {
             workbench::show(ui, &mut self.state, &mut self.wb);
         });
 
+        palette::show(&ctx, &mut self.state, &mut self.wb);
         dialogs::show(&ctx, &mut self.state);
         toast(&ctx, &mut self.state);
         self.apply_actions(&ctx);

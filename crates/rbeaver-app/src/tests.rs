@@ -377,6 +377,35 @@ fn the_assistant_answers_and_fills_the_editor() {
 }
 
 #[test]
+fn the_palette_finds_commands_and_tables() {
+    let mut h = app();
+    open_demo(&mut h);
+    let ask = |h: &mut App<'_>, text: &str| {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Num3);
+        h.run_steps(2);
+        assert!(st(h).palette.is_some());
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(2);
+    };
+    ask(&mut h, "or");
+    shot(&mut h, "36-find-actions");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(st(&mut h).palette.is_none());
+
+    ask(&mut h, "customers");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(st(&mut h).tables.values().any(|x| x.table == "customers"));
+
+    ask(&mut h, "dark");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(st(&mut h).theme, Theme::Dark);
+    assert!(st(&mut h).palette.is_none());
+}
+
+#[test]
 fn dangerous_statements_wait_for_a_yes() {
     let mut h = app();
     let (_, conn) = open_demo(&mut h);

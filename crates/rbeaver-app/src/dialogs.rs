@@ -27,6 +27,7 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("Navigator", "Search objects", "Ctrl+Shift+O"),
     ("Navigator", "Open data / edit connection", "F4"),
     ("Navigator", "Refresh", "F5"),
+    ("Window", "Find actions, tables and scripts", "Ctrl+3"),
     ("Window", "AI assistant", "Ctrl+I"),
     ("Window", "Close tab", "Ctrl+W"),
     ("Window", "Exit", "Ctrl+Q"),

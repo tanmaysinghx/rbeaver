@@ -80,7 +80,7 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
 ### R5 — Modern workflow
 - [~] Working AI assistant in the AI Chat panel (schema-aware; write / explain / fix queries; key in the OS keychain).
       **Tested against a mock service only: no real request has been sent yet**
-- [ ] Command palette `Ctrl+3` (actions, tables, scripts)
+- [x] Command palette `Ctrl+3` (actions, tables, scripts)
 - [ ] Git for the Scripts folder (commit, diff, history)
 - [ ] Schema compare → generated ALTER migration
 - [ ] Data compare between two tables
@@ -353,3 +353,4 @@ Still to fix (in order):
   never runs anything. Off until set up in AI settings. Models: Opus 5.6 (default), Sonnet 5.6, Haiku 5.5. A question the
   chosen model declines may be answered by a fallback model. Conversations are not saved between runs. The SDK needs Rust 1.94.1,
   so the workspace's minimum went from 1.89 to 1.95.
+- 2026-12-24 — Find Actions (Ctrl+3): commands, tables of connected databases and scripts in one list, best match first.

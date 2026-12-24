@@ -320,6 +320,8 @@ pub struct AppState {
     pub update_status: crate::update::Status,
     pub update_source: crate::update::Source,
     pub ai: crate::ai::Assistant,
+    /// "Find Actions", while it is open.
+    pub palette: Option<crate::palette::Palette>,
     /// Close the window: the new version is taking over.
     pub quit: bool,
 }
@@ -416,6 +418,7 @@ impl AppState {
             update_status: Default::default(),
             update_source: Default::default(),
             ai: Default::default(),
+            palette: None,
             quit: false,
         }
     }
