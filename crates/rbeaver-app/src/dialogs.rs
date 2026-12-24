@@ -1,6 +1,7 @@
 //! Modal dialogs: new/edit connection wizard, preferences, shortcuts, about.
 
 use egui::{Align, Layout, RichText, Sense, Vec2};
+use rbeaver_core::mask::MaskMode;
 use rbeaver_core::{ConnectionConfig, ConnectionType, DriverError, Engine, HostKeyPrompt};
 use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::{Theme, Tokens, fonts, theme};
@@ -1529,6 +1530,19 @@ fn preferences(ctx: &egui::Context, s: &mut AppState, t: &Tokens) -> bool {
             ui.end_row();
             ui.label(RichText::new("Startup").color(t.text_secondary));
             changed |= ui.checkbox(&mut s.settings.show_splash, "Show splash screen").changed();
+            ui.end_row();
+            ui.label(RichText::new("Hide sensitive columns").color(t.text_secondary));
+            let mask = &mut s.settings.mask_sensitive;
+            let before = *mask;
+            egui::ComboBox::from_id_salt("mask-sensitive").width(200.0).selected_text(mask.label()).show_ui(ui, |ui| {
+                for m in MaskMode::ALL {
+                    ui.selectable_value(mask, m, m.label());
+                }
+            });
+            if *mask != before {
+                changed = true;
+                s.refresh_masks();
+            }
             ui.end_row();
             ui.label(RichText::new("Updates").color(t.text_secondary));
             changed |= ui

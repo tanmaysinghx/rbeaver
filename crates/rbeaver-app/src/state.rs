@@ -10,6 +10,7 @@ use rbeaver_core::config::{self, Paths, Settings};
 use rbeaver_core::edit::{self, ChangeSet, TableSource};
 use rbeaver_core::guard;
 use rbeaver_core::history::{History, HistoryEntry};
+use rbeaver_core::mask;
 use rbeaver_core::scripts::ScriptStore;
 use rbeaver_core::sql;
 use rbeaver_core::{
@@ -491,6 +492,19 @@ impl AppState {
         }
     }
 
+    /// Hide or show sensitive columns again after the setting or a connection's type changed.
+    pub fn refresh_masks(&mut self) {
+        let Self { editors, connections, settings, .. } = self;
+        for doc in editors.values_mut() {
+            let kind = connections.iter().find(|c| Some(&c.id) == doc.conn.as_ref()).map(|c| c.conn_type).unwrap_or_default();
+            let hide = settings.mask_sensitive.applies_to(kind);
+            for r in &mut doc.results {
+                r.masked = if hide { mask::sensitive_columns(r) } else { Vec::new() };
+            }
+            doc.grid.editing = None;
+        }
+    }
+
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
         self.theme_dirty = true;
@@ -583,6 +597,7 @@ impl AppState {
             self.connections.push(cfg);
         }
         self.save_connections();
+        self.refresh_masks();
     }
 
     pub fn delete_connection(&mut self, id: &str) {
@@ -1174,10 +1189,15 @@ impl AppState {
                         Ok(r) if r.is_query() => edit::table_source(&r.sql, self.tree_of(conn.as_deref().unwrap_or(""))),
                         _ => None,
                     };
+                    let kind = conn.as_deref().and_then(|c| self.connection(c)).map(|c| c.conn_type).unwrap_or_default();
+                    let hide = self.settings.mask_sensitive.applies_to(kind);
                     if let Some(doc) = self.editors.get_mut(&editor) {
                         doc.log.push(LogEntry { time: now_hms(), sql, outcome: summary, ok });
                         match result {
-                            Ok(r) => {
+                            Ok(mut r) => {
+                                if hide {
+                                    r.masked = mask::sensitive_columns(&r);
+                                }
                                 if !r.is_query() && looks_like_ddl(&r.sql) {
                                     ddl = doc.conn.clone();
                                 }

@@ -98,6 +98,8 @@ pub struct Settings {
     pub last_update_check: u64,
     /// The user doesn't want to hear about this version again.
     pub skipped_version: String,
+    /// When columns with email addresses, passwords and card numbers are hidden.
+    pub mask_sensitive: crate::mask::MaskMode,
 }
 
 impl Default for Settings {
@@ -113,6 +115,7 @@ impl Default for Settings {
             check_updates: true,
             last_update_check: 0,
             skipped_version: String::new(),
+            mask_sensitive: Default::default(),
         }
     }
 }

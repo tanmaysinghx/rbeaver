@@ -254,7 +254,13 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, result: &QueryResult, state: &mut G
             .column(GridColumn::exact(14.0 + 7.0 * digits.max(2.0)));
         for (ci, c) in result.columns.iter().enumerate() {
             // DBeaver sizes columns from the header and a sample of values (≈ 7 px per char at 12 px)
-            let sample = result.rows.iter().take(64).map(|r| display_value(&r[ci], &c.type_name).chars().count()).max().unwrap_or(0);
+            let sample = result
+                .rows
+                .iter()
+                .take(64)
+                .map(|r| display_value(&result.shown(ci, &r[ci]), &c.type_name).chars().count())
+                .max()
+                .unwrap_or(0);
             let head = c.name.chars().count() + 6;
             let w = (sample.max(head) as f32 * 7.0 + 30.0).clamp(60.0, 360.0);
             table = table.column(GridColumn::initial(w).at_least(40.0).clip(true));
@@ -355,7 +361,10 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, result: &QueryResult, state: &mut G
                         state.selected = Some((di, 0));
                     }
                     for ci in 0..ncols {
-                        let v = view.get(result, ri, ci);
+                        let shown = result.shown(ci, view.get(result, ri, ci));
+                        let v = shown.as_ref();
+                        // opening a hidden value for editing would reveal it
+                        let editable_cell = editable && (inserted || !result.is_masked(ci));
                         let cell_changed = view.updates.contains_key(&(ri, ci));
                         let editing_here = matches!(&state.editing, Some((r, c, _, _)) if *r == ri && *c == ci);
                         let ty = result.columns[ci].type_name.as_str();
@@ -418,7 +427,7 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, result: &QueryResult, state: &mut G
                         if resp.clicked() {
                             state.selected = Some((di, ci + 1));
                         }
-                        if editable && !deleted && resp.double_clicked() {
+                        if editable_cell && !deleted && resp.double_clicked() {
                             let text = if v.is_null() { String::new() } else { v.to_string() };
                             state.editing = Some((ri, ci, text, false));
                             state.selected = Some((di, ci + 1));
@@ -430,7 +439,7 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, result: &QueryResult, state: &mut G
                             }
                             if ui.button("Copy row (TSV)").clicked() {
                                 let cells: Vec<String> = (0..ncols)
-                                    .map(|c| view.get(result, ri, c))
+                                    .map(|c| result.shown(c, view.get(result, ri, c)))
                                     .map(|v| if v.is_null() { String::new() } else { v.to_string() })
                                     .collect();
                                 out.copy = Some(cells.join("\t"));
@@ -438,7 +447,10 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, result: &QueryResult, state: &mut G
                             }
                             if editable {
                                 ui.separator();
-                                if ui.add_enabled(!deleted, egui::Button::new("Edit cell").shortcut_text("Double-click")).clicked() {
+                                if ui
+                                    .add_enabled(!deleted && editable_cell, egui::Button::new("Edit cell").shortcut_text("Double-click"))
+                                    .clicked()
+                                {
                                     state.editing = Some((ri, ci, if v.is_null() { String::new() } else { v.to_string() }, false));
                                     ui.close();
                                 }

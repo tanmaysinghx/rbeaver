@@ -21,9 +21,9 @@ pub fn write_xlsx(path: &Path, r: &QueryResult, rows: &[usize]) -> Result<(), St
     }
     for (i, &ri) in rows.iter().enumerate() {
         let row = (i + 1) as u32;
-        for (c, v) in r.rows[ri].iter().enumerate() {
+        for (c, v) in r.shown_row(ri).enumerate() {
             let c = c as u16;
-            match v {
+            match v.as_ref() {
                 Value::Null => {}
                 Value::Bool(b) => {
                     sheet.write_boolean(row, c, *b).map_err(e)?;

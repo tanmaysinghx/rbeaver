@@ -900,8 +900,14 @@ fn results_toolbar(
     };
     if show_rows {
         sep(&mut x);
-        if ib(ui, &mut x, Icon::RowEdit, t.accent, "Edit cell", editable && doc.grid.selected.is_some_and(|(_, c)| c > 0))
-            && let Some((row, c)) = doc.grid.selected
+        if ib(
+            ui,
+            &mut x,
+            Icon::RowEdit,
+            t.accent,
+            "Edit cell",
+            editable && doc.grid.selected.is_some_and(|(_, c)| c > 0 && !doc.results[i].is_masked(c - 1)),
+        ) && let Some((row, c)) = doc.grid.selected
         {
             let ri = doc.grid.row_at(row);
             let v = doc.meta[i].changes.get(&doc.results[i], ri, c - 1).clone();
@@ -1041,7 +1047,8 @@ fn value_panel(ui: &mut egui::Ui, doc: &mut EditorDoc, t: &Tokens, i: usize) {
     let r = &doc.results[i];
     let value = doc.grid.selected.and_then(|(row, c)| {
         let ri = doc.grid.row_at(row);
-        (c > 0 && ri < r.rows.len() + doc.meta[i].changes.inserts.len()).then(|| doc.meta[i].changes.get(r, ri, c - 1).clone())
+        (c > 0 && ri < r.rows.len() + doc.meta[i].changes.inserts.len())
+            .then(|| r.shown(c - 1, doc.meta[i].changes.get(r, ri, c - 1)).into_owned())
     });
     let body = ui.available_rect_before_wrap();
     ui.painter().rect_filled(body, 0.0, t.editor_bg);
@@ -1082,7 +1089,8 @@ fn record_presentation(ui: &mut egui::Ui, doc: &EditorDoc, t: &Tokens, i: usize)
             }
             p.vline(rr.left() + 180.0, rr.y_range(), egui::Stroke::new(1.0, t.grid_line));
             p.text(pos2(rr.left() + 6.0, rr.center().y), Align2::LEFT_CENTER, &col.name, font.clone(), t.text);
-            let v = changes.get(r, row, ci);
+            let shown = r.shown(ci, changes.get(r, row, ci));
+            let v = shown.as_ref();
             let (txt, color) =
                 if v.is_null() { ("[NULL]".to_string(), t.null_value) } else { (grid::display_value(v, &col.type_name), t.text) };
             p.text(pos2(rr.left() + 186.0, rr.center().y), Align2::LEFT_CENTER, txt, font.clone(), color);
@@ -1095,8 +1103,8 @@ pub fn text_presentation(r: &rbeaver_core::QueryResult, order: &[usize]) -> Stri
     let cell = |v: &rbeaver_core::Value| if v.is_null() { "[NULL]".to_string() } else { v.to_string() };
     let mut widths: Vec<usize> = r.columns.iter().map(|c| c.name.chars().count()).collect();
     for &ri in order {
-        for (ci, v) in r.rows[ri].iter().enumerate() {
-            widths[ci] = widths[ci].max(cell(v).chars().count().min(80));
+        for (ci, v) in r.shown_row(ri).enumerate() {
+            widths[ci] = widths[ci].max(cell(&v).chars().count().min(80));
         }
     }
     let mut out = String::new();
@@ -1110,8 +1118,8 @@ pub fn text_presentation(r: &rbeaver_core::QueryResult, order: &[usize]) -> Stri
     }
     out.push('\n');
     for &ri in order {
-        for (v, w) in r.rows[ri].iter().zip(&widths) {
-            let mut s = cell(v);
+        for (v, w) in r.shown_row(ri).zip(&widths) {
+            let mut s = cell(&v);
             if s.chars().count() > 80 {
                 s = s.chars().take(79).collect::<String>() + "…";
             }

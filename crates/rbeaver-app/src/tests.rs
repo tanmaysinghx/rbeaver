@@ -320,6 +320,28 @@ fn a_new_release_is_announced_and_can_be_skipped() {
 }
 
 #[test]
+fn sensitive_columns_are_hidden_on_production() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    let id = run(&mut h, &conn, "SELECT id, name, email FROM customers");
+    assert!(st(&mut h).editors[&id].results[0].masked.is_empty(), "development connections show everything");
+    let mut cfg = st(&mut h).connection(&conn).unwrap().clone();
+    cfg.conn_type = ConnectionType::Prod;
+    st(&mut h).add_connection(cfg);
+    assert_eq!(st(&mut h).editors[&id].results[0].masked, [false, false, true]);
+    let id = run(&mut h, &conn, "SELECT id, email AS contact FROM customers");
+    let r = &st(&mut h).editors[&id].results[0];
+    assert_eq!(r.masked, [false, true], "renaming the column doesn't help");
+    let text = crate::editor::text_presentation(r, &[0]);
+    assert!(!text.contains('@'), "{text}");
+    doc_select_row(st(&mut h), id, 1);
+    shot(&mut h, "33-hidden-column");
+    st(&mut h).settings.mask_sensitive = rbeaver_core::mask::MaskMode::Never;
+    st(&mut h).refresh_masks();
+    assert!(st(&mut h).editors[&id].results[0].masked.is_empty());
+}
+
+#[test]
 fn dangerous_statements_wait_for_a_yes() {
     let mut h = app();
     let (_, conn) = open_demo(&mut h);

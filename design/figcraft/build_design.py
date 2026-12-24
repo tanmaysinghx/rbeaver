@@ -1288,6 +1288,7 @@ def preferences(b: B, mode, x, y, page="Appearance"):
         checkbox(b, main, "Show NULL as [NULL]", True)
         checkbox(b, main, "Zebra-stripe result rows", True)
         checkbox(b, main, "Confirm dangerous queries", True)
+        field(b, main, "Hide sensitive columns", "On production connections  ▾", w=260)  # Never / … / Always
         checkbox(b, main, "Check for updates automatically", True)
     else:
         top = b.frame(main, "keymap", sh="fill", sv="hug", layout="horizontal", gap=12, cross="max")

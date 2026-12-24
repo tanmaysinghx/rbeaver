@@ -16,6 +16,7 @@ pub mod export;
 pub mod format;
 pub mod guard;
 pub mod history;
+pub mod mask;
 pub mod result;
 pub mod scripts;
 pub mod sql;

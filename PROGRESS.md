@@ -75,7 +75,7 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
 - [x] Connection types Dev / Test / Prod with coloured toolbar; Prod read-only by default
 - [x] Dangerous-query guard: UPDATE/DELETE without WHERE, DROP, TRUNCATE → confirm with affected-row estimate
 - [x] Automatic row limit for unbounded SELECTs on Prod (not Oracle)
-- [ ] Column masking (email, password, card numbers) in grid and exports
+- [x] Column masking (email, password, card numbers) in grid, value panel, record / text views and exports
 
 ### R5 — Modern workflow
 - [ ] Working AI assistant in the AI Chat panel (schema-aware; write / explain / fix queries; key in the OS keychain)
@@ -344,3 +344,6 @@ Still to fix (in order):
 - 2026-12-24 — In-app updates: a daily check of the GitHub releases, an Update button in the toolbar, Help ▸ Check for
   Updates, skip a version, and a preference to turn it off. Downloads are checked against `SHA256SUMS.txt` before anything
   runs. Not tried with a real release: silent install and restart on Windows, AppImage replacement, opening the disk image.
+- 2026-12-24 — Column masking: email, password / secret and card-number columns show as dots on Production (preference: never /
+  production / always), found by column name or by content, so a renamed column is caught too. It hides values on screen and in
+  exports; it is not access control: the rows are still in memory and a query can transform a value past it.
