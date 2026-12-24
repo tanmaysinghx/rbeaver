@@ -354,6 +354,27 @@ pub fn can_run_again(sql: &str) -> bool {
         && !w.any(|x| matches!(x.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "INTO" | "NEXTVAL" | "SETVAL"))
 }
 
+/// `sql` with a row limit added, if it is a query without one of its own. Keeps the server from producing (and sending)
+/// rows nobody will look at. Not for Oracle: its driver fetches in batches anyway.
+pub fn with_row_limit(sql: &str, engine: Engine, rows: usize) -> Option<String> {
+    let body = sql.trim().trim_end_matches(';').trim_end();
+    if engine == Engine::Oracle || !can_run_again(body) || !matches!(leading_keyword(body).as_str(), "SELECT" | "WITH") {
+        return None;
+    }
+    let mut depth = 0usize;
+    for w in words(body) {
+        match w.as_str() {
+            "(" => depth += 1,
+            ")" => depth = depth.saturating_sub(1),
+            // already limited, or a clause that has to stay last
+            "LIMIT" | "FETCH" | "OFFSET" | "FOR" | "LOCK" | "PROCEDURE" | ";" if depth == 0 => return None,
+            _ => {}
+        }
+    }
+    // on its own line: the query may end in a comment
+    Some(format!("{body}\nLIMIT {rows}"))
+}
+
 /// True for Oracle statements that contain `;` themselves and must be sent with their last one: anonymous blocks and
 /// `CREATE` of procedures, functions, packages, triggers and type bodies.
 pub fn is_plsql(sql: &str) -> bool {
@@ -599,6 +620,29 @@ mod tests {
         assert!(parts[0].ends_with("end $$"));
         assert!(parts[1].ends_with("language sql"));
         assert_eq!(parts[2], "select $1");
+    }
+
+    #[test]
+    fn row_limit_is_added_only_where_it_is_safe() {
+        let lim = |s: &str| with_row_limit(s, Engine::Postgres, 10);
+        assert_eq!(lim("select * from t;").unwrap(), "select * from t\nLIMIT 10");
+        assert_eq!(lim("select 1 -- all").unwrap(), "select 1 -- all\nLIMIT 10");
+        assert!(lim("select * from (select * from t limit 5) x").is_some(), "only the outer query counts");
+        assert!(lim("with a as (select 1) select * from a").is_some());
+        for s in [
+            "select * from t limit 5",
+            "select * from t offset 5",
+            "select * from t for update",
+            "select * from t fetch first 3 rows only",
+            "select * into u from t",
+            "with d as (delete from t returning *) select * from d",
+            "delete from t",
+            "explain select 1",
+            "show tables",
+        ] {
+            assert_eq!(lim(s), None, "{s}");
+        }
+        assert_eq!(with_row_limit("select * from t", Engine::Oracle, 10), None);
     }
 
     #[test]

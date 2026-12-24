@@ -897,6 +897,24 @@ def host_key_dialog(b: B, mode, x, y):
     button(b, r, "Yes", primary=True)
 
 
+def dangerous_query_dialog(b: B, mode, x, y):
+    """Before DELETE / UPDATE without WHERE, TRUNCATE and DROP. The red line only for production connections; "No" and
+    Esc run nothing. In the main toolbar the active connection has the same colour (conn_prod, or conn_test)."""
+    outer, dlg = scrim_dialog(b, mode, x, y, f"Confirm query execution — {mode}", 560, 290)
+    dialog_header(b, dlg, "Confirm query execution", "prod-postgres")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=8)
+    note = b.frame(body, "production", sh="fill", h=34, fill="conn_prod", radius="r", layout="horizontal", pad=[0, 8, 0, 8],
+                   cross="center")
+    b.text(note, "This is a production connection.", size=12.5)
+    b.text(body, "DELETE without a WHERE clause removes every row of orders.", size=12.5)
+    b.text(body, "About 1,204,331 rows.", size=11.5, color="text_muted")
+    b.text(body, "Are you sure you want to continue?", size=12.5)
+    r = b.frame(body, "buttons", sh="fill", sv="hug", layout="horizontal", gap=8, main="max")
+    button(b, r, "No")
+    button(b, r, "Yes", primary=True)
+    return outer
+
+
 def oracle_settings(b: B, mode, x, y, kind="Basic"):
     """DBeaver's Oracle page: Connection Type (Basic / TNS / Custom) decides the fields above the sign-in block.
     No SSL tab: TLS is chosen in the TNS entry or the custom connect string (tcps). SSH is offered for Basic only."""
@@ -948,6 +966,8 @@ def connection_settings(b: B, mode, x, y, tab="Main"):
         r = b.frame(body, "r4", sh="fill", sv="hug", layout="horizontal", gap=24)
         checkbox(b, r, "Save password in OS keychain", True)
         checkbox(b, r, "Show all databases", False)
+        r = b.frame(body, "r5", sh="fill", sv="hug", layout="horizontal", gap=12, cross="center")
+        field(b, r, "Connection type", "Production  ▾", w=180)  # Development / Test / Production; Production ticks read-only
         checkbox(b, r, "Read-only connection", True)
         url = b.frame(body, "url", sh="fill", h=30, fill="app_bg", radius="r", layout="horizontal",
                       pad=[0, 10, 0, 10], gap=8, cross="center")
@@ -1253,6 +1273,7 @@ def preferences(b: B, mode, x, y, page="Appearance"):
         checkbox(b, main, "Follow system light / dark", False)
         checkbox(b, main, "Show NULL as [NULL]", True)
         checkbox(b, main, "Zebra-stripe result rows", True)
+        checkbox(b, main, "Confirm dangerous queries", True)
     else:
         top = b.frame(main, "keymap", sh="fill", sv="hug", layout="horizontal", gap=12, cross="max")
         field(b, top, "Keymap", "DBeaver (default)  ▾", w=260)
@@ -1858,6 +1879,8 @@ def build(tokens) -> list[dict]:
     host_key_dialog(b, "Light", 2 * STEP, 1080 + GAP)
     for i, kind in enumerate(("Basic", "TNS", "Custom")):
         oracle_settings(b, "Light", i * STEP, 2 * (1080 + GAP), kind)
+    for i, m in enumerate(MODES):
+        dangerous_query_dialog(b, m, i * STEP, 3 * (1080 + GAP))
     page("Table editor")
     table_editor(b, "Light", 0, 0)
     table_editor(b, "Dark", STEP, 0)

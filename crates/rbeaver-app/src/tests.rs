@@ -10,12 +10,12 @@ use std::time::{Duration, Instant};
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use rbeaver_core::Value;
+use rbeaver_core::{ConnectionType, Value};
 use rbeaver_ui::Theme;
 
 use crate::app::RBeaverApp;
 use crate::dialogs::{AboutTab, Dialog};
-use crate::state::{Action, AppState, ResultView, Tab, TableView};
+use crate::state::{Action, AppState, ExecMode, ResultView, RowEstimate, Tab, TableView};
 
 type App<'a> = Harness<'a, RBeaverApp>;
 
@@ -269,6 +269,7 @@ fn manual_transactions_commit_and_roll_back() {
     let total = count(&mut h);
     st(&mut h).set_manual(&conn, true);
     wait(&mut h, "manual mode", |s| s.tx.get(&conn).is_some_and(|t| t.manual));
+    st(&mut h).settings.confirm_dangerous = false;
     run(&mut h, &conn, "DELETE FROM order_items");
     wait(&mut h, "pending", |s| s.tx[&conn].pending == 1);
     assert_eq!(count(&mut h), Value::Int(0), "the session sees its own uncommitted delete");
@@ -284,6 +285,44 @@ fn manual_transactions_commit_and_roll_back() {
     wait(&mut h, "auto mode", |s| !s.tx[&conn].manual);
     let Value::Int(n) = total else { panic!("count is an integer") };
     assert_eq!(count(&mut h), Value::Int(n - 1));
+}
+
+#[test]
+fn dangerous_statements_wait_for_a_yes() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    let ctx = h.ctx.clone();
+    let count = |h: &mut App<'_>| {
+        let id = run(h, &conn, "SELECT count(*) FROM order_items");
+        let Value::Int(n) = st(h).editors[&id].results[0].rows[0][0] else { panic!("count is an integer") };
+        n as u64
+    };
+    let total = count(&mut h);
+    let id = st(&mut h).new_editor(Some(conn.clone()), "t.sql".into(), "SELECT 1; DELETE FROM order_items;".into());
+    st(&mut h).execute(id, ExecMode::Script, &ctx);
+    let rows = |s: &AppState| match &s.dialog {
+        Some(Dialog::ConfirmDangerous(q)) => q.items[0].1,
+        _ => panic!("no question"),
+    };
+    wait(&mut h, "row estimate", |s| rows(s) != RowEstimate::Pending);
+    assert_eq!(rows(st(&mut h)), RowEstimate::Rows(total));
+    shot(&mut h, "30-confirm-dangerous");
+    h.get_by_label("No").click();
+    h.run_steps(3);
+    assert!(st(&mut h).dialog.is_none());
+    assert!(st(&mut h).editors[&id].log.is_empty(), "not even the harmless statement ran");
+    assert_eq!(count(&mut h), total);
+
+    // switched off, only production connections still ask
+    st(&mut h).settings.confirm_dangerous = false;
+    st(&mut h).connections.iter_mut().find(|c| c.id == conn).unwrap().conn_type = ConnectionType::Prod;
+    st(&mut h).execute(id, ExecMode::Script, &ctx);
+    h.run_steps(3);
+    st(&mut h).active_editor = Some(id);
+    shot(&mut h, "31-confirm-dangerous-production");
+    h.get_by_label("Yes").click();
+    wait(&mut h, "confirmed script", |s| !s.editors[&id].running && s.editors[&id].log.len() == 2);
+    assert_eq!(count(&mut h), 0);
 }
 
 #[test]

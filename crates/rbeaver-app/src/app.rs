@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use egui::{Align2, Key, KeyboardShortcut, Modifiers, Rect, Sense, Stroke, Vec2, pos2};
+use rbeaver_core::ConnectionType;
 use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::{fonts, theme};
 use serde::{Deserialize, Serialize};
@@ -560,7 +561,15 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
         let enabled = editor.is_some();
         let g = fit::elided(ui.painter(), &name, font, if enabled { t.text } else { t.text_muted }, name_w);
         let (cr, cresp) = ui.allocate_exact_size(Vec2::new(g.size().x + 54.0, 30.0), if enabled { Sense::click() } else { Sense::hover() });
-        if cresp.hovered() && enabled {
+        let kind = current.as_deref().and_then(|c| s.connection(c)).map(|c| c.conn_type).unwrap_or_default();
+        let tint = match kind {
+            ConnectionType::Prod => Some(t.conn_prod),
+            ConnectionType::Test => Some(t.conn_test),
+            ConnectionType::Dev => None,
+        };
+        if let Some(c) = tint {
+            ui.painter().rect_filled(cr, t.radius, c);
+        } else if cresp.hovered() && enabled {
             ui.painter().rect_filled(cr, t.radius, t.elevated);
         }
         let engine = current.as_deref().map(|c| s.engine_of(c));
@@ -576,7 +585,7 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
             Icon::ChevronDown,
             t.text,
         );
-        let cresp = cresp.on_hover_text(format!("Active datasource (connection) of this script: {name}"));
+        let cresp = cresp.on_hover_text(format!("Active datasource (connection) of this script: {name} ({})", kind.label()));
         egui::Popup::menu(&cresp).show(|ui| {
             ui.set_min_width(260.0);
             for c in &s.connections {

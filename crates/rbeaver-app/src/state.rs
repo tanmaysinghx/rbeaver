@@ -8,10 +8,13 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use rbeaver_core::complete::Suggestion;
 use rbeaver_core::config::{self, Paths, Settings};
 use rbeaver_core::edit::{self, ChangeSet, TableSource};
+use rbeaver_core::guard;
 use rbeaver_core::history::{History, HistoryEntry};
 use rbeaver_core::scripts::ScriptStore;
 use rbeaver_core::sql;
-use rbeaver_core::{ConnectionConfig, DriverError, Engine, ForeignKey, HostKeyPrompt, ObjectNode, QueryResult, RoutineInfo, TableInfo};
+use rbeaver_core::{
+    ConnectionConfig, ConnectionType, DriverError, Engine, ForeignKey, HostKeyPrompt, ObjectNode, QueryResult, RoutineInfo, TableInfo,
+};
 use rbeaver_ui::Theme;
 use rbeaver_ui::grid::GridState;
 
@@ -145,6 +148,24 @@ pub enum ExecMode {
     Script,
     /// Ctrl+Shift+E: explain plan of the current statement.
     Explain,
+}
+
+/// How many rows a dangerous statement would hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowEstimate {
+    Pending,
+    Unknown,
+    Rows(u64),
+}
+
+/// Statements waiting for the user's confirmation, and why.
+#[derive(Debug, Clone)]
+pub struct DangerQuestion {
+    pub id: u64,
+    pub editor: u64,
+    pub conn: String,
+    pub statements: Vec<String>,
+    pub items: Vec<(guard::Danger, RowEstimate)>,
 }
 
 /// Things that change the dock layout; applied after the dock is drawn.
@@ -693,7 +714,38 @@ impl AppState {
                 statements.push("SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY())".into());
             }
         }
+        let prod = self.connection(&conn).is_some_and(|c| c.conn_type == ConnectionType::Prod);
+        if self.settings.confirm_dangerous || prod {
+            let dangers: Vec<_> = statements.iter().flat_map(|q| guard::dangers(q, engine)).collect();
+            if !dangers.is_empty() {
+                return self.ask_dangerous(editor, conn, statements, dangers);
+            }
+        }
         self.run_statements(editor, statements, ctx);
+    }
+
+    /// Hold `statements` back until the user confirms them, and look up how many rows they would hit.
+    fn ask_dangerous(&mut self, editor: u64, conn: String, statements: Vec<String>, dangers: Vec<guard::Danger>) {
+        let engine = self.engine_of(&conn);
+        let id = self.next_id;
+        self.next_id += 1;
+        let session = self.sessions.get(&conn).filter(|_| self.is_connected(&conn));
+        let items = dangers
+            .into_iter()
+            .enumerate()
+            .map(|(i, danger)| {
+                let query = guard::row_estimate_query(&danger, engine);
+                let rows = match (query, session) {
+                    (Some(sql), Some(s)) => {
+                        s.send(Request::EstimateRows { id, danger: i, sql });
+                        RowEstimate::Pending
+                    }
+                    _ => RowEstimate::Unknown,
+                };
+                (danger, rows)
+            })
+            .collect();
+        self.dialog = Some(crate::dialogs::Dialog::ConfirmDangerous(DangerQuestion { id, editor, conn, statements, items }));
     }
 
     /// Run `statements` for `editor` on its connection (connecting first if needed).
@@ -1124,6 +1176,14 @@ impl AppState {
                             };
                             self.toast = Some((text, false));
                         }
+                    }
+                }
+                Event::RowEstimate { id, danger, rows } => {
+                    if let Some(crate::dialogs::Dialog::ConfirmDangerous(q)) = &mut self.dialog
+                        && q.id == id
+                        && let Some((_, e)) = q.items.get_mut(danger)
+                    {
+                        *e = rows.map_or(RowEstimate::Unknown, RowEstimate::Rows);
                     }
                 }
                 Event::Finished { editor } => {

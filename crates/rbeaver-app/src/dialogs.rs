@@ -1,11 +1,11 @@
 //! Modal dialogs: new/edit connection wizard, preferences, shortcuts, about.
 
 use egui::{Align, Layout, RichText, Sense, Vec2};
-use rbeaver_core::{ConnectionConfig, DriverError, Engine, HostKeyPrompt};
+use rbeaver_core::{ConnectionConfig, ConnectionType, DriverError, Engine, HostKeyPrompt};
 use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::{Theme, Tokens, fonts, theme};
 
-use crate::state::AppState;
+use crate::state::{AppState, DangerQuestion, RowEstimate};
 
 /// DBeaver-compatible shortcuts: (category, command, keys).
 pub const SHORTCUTS: &[(&str, &str, &str)] = &[
@@ -104,6 +104,8 @@ enum BrowseTarget {
 pub enum Dialog {
     Connection(Box<ConnForm>),
     ConfirmDelete(String),
+    /// Statements that can destroy data, held back until confirmed.
+    ConfirmDangerous(DangerQuestion),
     Preferences,
     Shortcuts,
     About(AboutTab),
@@ -148,6 +150,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState) {
     let keep = match &mut dialog {
         Dialog::Connection(form) => connection(ctx, s, form, t),
         Dialog::ConfirmDelete(id) => confirm_delete(ctx, s, id.clone(), t),
+        Dialog::ConfirmDangerous(q) => confirm_dangerous(ctx, s, q, t),
         Dialog::Preferences => preferences(ctx, s, t),
         Dialog::Shortcuts => shortcuts_dialog(ctx, t),
         Dialog::About(tab) => about(ctx, s, tab, t),
@@ -483,6 +486,85 @@ fn confirm_delete(ctx: &egui::Context, s: &mut AppState, id: String, t: &Tokens)
         });
     });
     keep && !resp.should_close()
+}
+
+/// Ask before statements that can destroy data in one go. "No" (also Esc) runs nothing at all.
+fn confirm_dangerous(ctx: &egui::Context, s: &mut AppState, q: &DangerQuestion, t: &Tokens) -> bool {
+    /// More than this many statements are summed up.
+    const SHOWN: usize = 5;
+    let mut answer = None;
+    let (name, prod) = s.connection(&q.conn).map(|c| (c.name.clone(), c.conn_type == ConnectionType::Prod)).unwrap_or_default();
+    let resp = egui::Modal::new(egui::Id::new("confirm-dangerous")).frame(modal_frame(ctx, t)).show(ctx, |ui| {
+        ui.set_width(520.0);
+        if header(ui, t, "Confirm query execution", &name) {
+            answer = Some(false);
+        }
+        ui.add_space(12.0);
+        if prod {
+            egui::Frame::new().fill(t.conn_prod).corner_radius(t.radius).inner_margin(8).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("This is a production connection.").color(t.text));
+            });
+            ui.add_space(8.0);
+        }
+        for (danger, rows) in q.items.iter().take(SHOWN) {
+            ui.label(danger.describe());
+            let note = match rows {
+                RowEstimate::Pending => "Estimating the number of rows…".to_string(),
+                RowEstimate::Rows(1) => "About 1 row.".into(),
+                RowEstimate::Rows(n) => format!("About {} rows.", group_thousands(*n)),
+                RowEstimate::Unknown => String::new(),
+            };
+            if !note.is_empty() {
+                ui.label(RichText::new(note).size(11.5).color(t.text_muted));
+            }
+            ui.add_space(4.0);
+        }
+        if q.items.len() > SHOWN {
+            ui.label(format!("… and {} more dangerous statements.", q.items.len() - SHOWN));
+        }
+        if q.statements.len() > 1 {
+            ui.label(format!("The script has {} statements; none of them has run yet.", q.statements.len()));
+        }
+        ui.add_space(4.0);
+        ui.label("Are you sure you want to continue?");
+        ui.add_space(16.0);
+        hairline(ui, t.border);
+        ui.add_space(12.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let yes = egui::Button::new(RichText::new("Yes").color(t.on_accent).font(fonts::semibold(12.5)))
+                .fill(t.danger)
+                .stroke(egui::Stroke::NONE)
+                .min_size(Vec2::new(76.0, 28.0));
+            if ui.add(yes).clicked() {
+                answer = Some(true);
+            }
+            if ui.add(egui::Button::new("No").min_size(Vec2::new(76.0, 28.0))).clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    if answer == Some(true) {
+        // the script may have been moved to another connection behind the question
+        if s.editors.get(&q.editor).is_some_and(|d| d.conn.as_deref() == Some(q.conn.as_str())) {
+            s.run_statements(q.editor, q.statements.clone(), ctx);
+        }
+    }
+    answer.is_none() && !resp.should_close()
+}
+
+/// 1234567 → "1,234,567"
+fn group_thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Ask whether to trust an SSH server seen for the first time, in ssh's own words. `None` while undecided.
@@ -1013,8 +1095,21 @@ fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label:
             ui.label(RichText::new(format!("{secrets_label} · never written to connections.toml")).size(11.0).color(t.text_muted));
             ui.end_row();
         }
-        ui.label("");
-        ui.checkbox(&mut f.cfg.read_only, "Read-only connection");
+        ui.label(RichText::new("Connection type").color(t.text_secondary));
+        ui.horizontal(|ui| {
+            let kind = &mut f.cfg.conn_type;
+            let before = *kind;
+            egui::ComboBox::from_id_salt("connection-type").width(140.0).selected_text(kind.label()).show_ui(ui, |ui| {
+                for k in ConnectionType::ALL {
+                    ui.selectable_value(kind, k, k.label());
+                }
+            });
+            if *kind == ConnectionType::Prod && before != *kind {
+                f.cfg.read_only = true; // safe by default; can be unticked
+            }
+            ui.add_space(8.0);
+            ui.checkbox(&mut f.cfg.read_only, "Read-only connection");
+        });
         ui.end_row();
     });
     test_result(ui, f, t);
@@ -1370,6 +1465,12 @@ fn preferences(ctx: &egui::Context, s: &mut AppState, t: &Tokens) -> bool {
             ui.end_row();
             ui.label(RichText::new("Startup").color(t.text_secondary));
             changed |= ui.checkbox(&mut s.settings.show_splash, "Show splash screen").changed();
+            ui.end_row();
+            ui.label(RichText::new("SQL execution").color(t.text_secondary));
+            changed |= ui
+                .checkbox(&mut s.settings.confirm_dangerous, "Confirm dangerous queries")
+                .on_hover_text("DELETE / UPDATE without WHERE, TRUNCATE and DROP. Production connections always ask.")
+                .changed();
             ui.end_row();
         });
         if changed {

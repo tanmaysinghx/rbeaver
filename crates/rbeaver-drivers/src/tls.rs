@@ -1,4 +1,5 @@
-//! TLS client configuration shared by the network drivers (rustls + ring, pure Rust).
+//! TLS client configuration shared by the network drivers (rustls + aws-lc-rs, which offers the
+//! post-quantum key exchange X25519MLKEM768 first).
 //!
 //! The certificate check follows the connection's SSL mode (see [`rbeaver_core::SslConfig::cert_check`]):
 //! `None` encrypts only, `Chain` verifies the certificate chain but not the host name (libpq's verify-ca),
@@ -17,10 +18,7 @@ use rustls_pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 
 /// Build the rustls client configuration for `ssl`. Errors are user-facing ("can't read CA certificate …").
 pub fn client_config(ssl: &SslConfig) -> Result<ClientConfig, String> {
-    // ring is what the mysql crate and russh use too (aws-lc-rs is only built because oracledb asks for it). rustls
-    // deprecates it only for lacking post-quantum key exchange; that switch is tracked in PROGRESS.md (R1).
-    #[allow(deprecated)]
-    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let algorithms = provider.signature_verification_algorithms;
     let builder = ClientConfig::builder_with_provider(provider.clone()).with_safe_default_protocol_versions().map_err(|e| e.to_string())?;
     let builder = match ssl.cert_check() {
@@ -224,6 +222,14 @@ mod tests {
             let ssl = SslConfig { mode, ..Default::default() };
             assert!(client_config(&ssl).is_ok(), "{mode:?}");
         }
+    }
+
+    #[test]
+    fn offers_post_quantum_key_exchange_first() {
+        let config = client_config(&SslConfig { mode: SslMode::Require, ..Default::default() }).unwrap();
+        let groups: Vec<_> = config.crypto_provider().kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(groups[0], rustls::NamedGroup::X25519MLKEM768);
+        assert!(groups.contains(&rustls::NamedGroup::X25519), "servers without it still work: {groups:?}");
     }
 
     #[test]

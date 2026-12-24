@@ -90,6 +90,8 @@ pub struct Settings {
     pub show_null_as_text: bool,
     /// Show the splash screen while the workspace loads.
     pub show_splash: bool,
+    /// Ask before statements that can destroy data in one go (see [`crate::guard`]); production connections always ask.
+    pub confirm_dangerous: bool,
 }
 
 impl Default for Settings {
@@ -101,6 +103,7 @@ impl Default for Settings {
             fetch_size: 200,
             show_null_as_text: true,
             show_splash: true,
+            confirm_dangerous: true,
         }
     }
 }

@@ -5,8 +5,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
 use rbeaver_core::driver::CancelHandle;
-use rbeaver_core::sql::{TokenKind, begins_transaction, leading_keyword, tokenize};
-use rbeaver_core::{ConnectionConfig, Driver, DriverError, ForeignKey, ObjectNode, QueryResult, RoutineInfo, TableInfo};
+use rbeaver_core::sql::{TokenKind, begins_transaction, leading_keyword, tokenize, with_row_limit};
+use rbeaver_core::{
+    ConnectionConfig, ConnectionType, Driver, DriverError, Engine, ForeignKey, ObjectNode, QueryResult, RoutineInfo, TableInfo, Value,
+};
 
 pub enum Request {
     /// Run statements in order; stops at the first error.
@@ -28,6 +30,12 @@ pub enum Request {
         editor: u64,
         idx: usize,
         statements: Vec<String>,
+    },
+    /// Run a query from [`rbeaver_core::guard::row_estimate_query`] for question `id`.
+    EstimateRows {
+        id: u64,
+        danger: usize,
+        sql: String,
     },
     RefreshTree,
     TableInfo {
@@ -102,6 +110,12 @@ pub enum Event {
         sql: String,
         skip: usize,
         result: Result<QueryResult, DriverError>,
+    },
+    /// Answer to [`Request::EstimateRows`]; `None` when the engine doesn't know.
+    RowEstimate {
+        id: u64,
+        danger: usize,
+        rows: Option<u64>,
     },
     ForeignKeys {
         tab: u64,
@@ -191,6 +205,33 @@ fn execute(driver: &mut dyn Driver, tx: &mut Tx, sql: &str, fetch_size: usize) -
         tx.pending += 1;
     }
     Ok(r)
+}
+
+/// Run `run` with `sql`, limited to the rows that will be shown when `limit` names an engine (production connections).
+/// The result keeps the user's own statement.
+fn limited(
+    sql: &str,
+    limit: Option<Engine>,
+    rows: usize,
+    run: impl FnOnce(&str) -> Result<QueryResult, DriverError>,
+) -> Result<QueryResult, DriverError> {
+    // one row more than shown, so that the driver still notices there are others
+    let Some(short) = limit.filter(|_| rows < usize::MAX).and_then(|e| with_row_limit(sql, e, rows.saturating_add(1))) else {
+        return run(sql);
+    };
+    let mut r = run(&short)?;
+    r.sql = sql.trim().trim_end_matches(';').trim_end().to_string();
+    Ok(r)
+}
+
+/// The single number a row-estimate query returned, if the engine knows it.
+fn estimate(r: Result<QueryResult, DriverError>) -> Option<u64> {
+    match r.ok()?.rows.first()?.first()? {
+        Value::Int(n) => u64::try_from(*n).ok(),
+        Value::Float(n) if *n >= 0.0 => Some(*n as u64),
+        Value::Text(s) => s.trim().parse().ok(),
+        _ => None,
+    }
 }
 
 fn finish(driver: &mut dyn Driver, tx: &mut Tx, commit: bool) -> Result<(), String> {
@@ -283,6 +324,7 @@ pub fn spawn(config: ConnectionConfig, manual: bool, events: Sender<Event>, repa
                 Ok(d) => d,
                 Err(error) => return send(Event::ConnectFailed { conn: conn_id, error }),
             };
+            let limit = (config.conn_type == ConnectionType::Prod).then_some(config.engine);
             let version = driver.server_version().unwrap_or_default();
             match driver.list_objects() {
                 Ok(tree) => send(Event::Connected { conn: conn_id.clone(), version, tree, cancel: driver.cancel_handle() }),
@@ -295,7 +337,8 @@ pub fn spawn(config: ConnectionConfig, manual: bool, events: Sender<Event>, repa
                 match req {
                     Request::Execute { editor, statements, fetch_size } => {
                         for sql in statements {
-                            let r = execute(driver.as_mut(), &mut state, &sql, fetch_size).map_err(|e| (sql.clone(), e));
+                            let r = limited(&sql, limit, fetch_size, |q| execute(driver.as_mut(), &mut state, q, fetch_size))
+                                .map_err(|e| (sql.clone(), e));
                             let failed = r.is_err();
                             send(Event::Statement { editor, result: r });
                             if failed {
@@ -306,13 +349,16 @@ pub fn spawn(config: ConnectionConfig, manual: bool, events: Sender<Event>, repa
                         send(Event::Finished { editor });
                     }
                     Request::FetchMore { editor, idx, sql, skip, fetch_size } => {
-                        let result = driver.fetch_page(&sql, skip, fetch_size);
+                        let result = limited(&sql, limit, skip.saturating_add(fetch_size), |q| driver.fetch_page(q, skip, fetch_size));
                         send(Event::Fetched { editor, idx, sql, skip, result });
                     }
                     Request::Apply { editor, idx, statements } => {
                         let result = apply(driver.as_mut(), &mut state, &statements);
                         send(tx_event(&state));
                         send(Event::Applied { editor, idx, result });
+                    }
+                    Request::EstimateRows { id, danger, sql } => {
+                        send(Event::RowEstimate { id, danger, rows: estimate(driver.execute(&sql, 1)) });
                     }
                     Request::RefreshTree => {
                         let tree = driver.list_objects().map_err(|e| e.to_string());
@@ -380,7 +426,6 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rbeaver_core::Value;
     use rbeaver_drivers::sqlite::SqliteDriver;
 
     fn driver() -> SqliteDriver {
@@ -415,6 +460,25 @@ mod tests {
         execute(&mut d, &mut tx, "delete from t", 10).unwrap();
         finish(&mut d, &mut tx, true).unwrap();
         assert_eq!(count(&mut d), Value::Int(0));
+    }
+
+    #[test]
+    fn production_queries_only_ask_for_the_rows_shown() {
+        let mut d = driver();
+        let mut sent = Vec::new();
+        let mut run = |sql: &str, limit, rows: usize| {
+            limited(sql, limit, rows, |q| {
+                sent.push(q.to_string());
+                d.execute(q, rows)
+            })
+            .unwrap()
+        };
+        let r = run("select * from t;", Some(Engine::Sqlite), 1);
+        assert_eq!((r.rows.len(), r.truncated, r.sql.as_str()), (1, true, "select * from t"));
+        assert!(!run("select * from t", Some(Engine::Sqlite), 2).truncated);
+        run("select * from t", None, 1);
+        run("select * from t", Some(Engine::Sqlite), usize::MAX);
+        assert_eq!(sent, ["select * from t\nLIMIT 2", "select * from t\nLIMIT 3", "select * from t", "select * from t"]);
     }
 
     #[test]

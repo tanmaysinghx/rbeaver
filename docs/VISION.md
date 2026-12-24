@@ -108,6 +108,8 @@ both parse it. Change a colour here and both pick it up. `#RRGGBBAA` = colour wi
 | Grid date/time | `value_datetime` | `#006600` | `#5CA259` | resultset.color.datetime.foreground |
 | Grid boolean | `value_bool` | `#FF6400` | `#808080` | resultset.color.boolean.foreground |
 | Grid binary | `value_binary` | `#646464` | `#808000` | resultset.color.binary.foreground |
+| Connection type: Test | `conn_test` | `#C4FFB5` | `#2C4225` | ≈ org.jkiss.dbeaver.color.connectionType.qa.background |
+| Connection type: Production | `conn_prod` | `#F7C5C4` | `#5C2B2B` | ≈ org.jkiss.dbeaver.color.connectionType.prod.background |
 | Success | `success` | `#4FA143` | `#62A858` | ui.icons.positive |
 | Warning | `warning` | `#808000` | `#E6C850` | ui.general.color.warning.foreground |
 | Danger / error | `danger` | `#800000` | `#FF7878` | ui.general.color.error.foreground |
