@@ -306,7 +306,10 @@ fn missing_settings_and_unreachable_servers_are_explained() {
     c.ssh.user.clear();
     assert!(error(Tunnel::open(&c, &files.known_hosts())).contains("user name isn't set"));
     c.ssh.user = "deploy".into();
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // bound but not listening: nobody else gets the port while the test runs
+    let closed = tokio::net::TcpSocket::new_v4().unwrap();
+    closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let free = closed.local_addr().unwrap().port();
     c.ssh.port = free;
     assert!(error(Tunnel::open(&c, &files.known_hosts())).contains("can't reach 127.0.0.1"));
 }
@@ -361,8 +364,11 @@ fn a_driver_connects_through_the_tunnel() {
 #[test]
 fn an_unreachable_database_is_blamed_on_the_right_hop() {
     let files = Files::new("nodb");
-    let nowhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    let port = TestServer::new(nowhere).start(vec![ed25519(1)]);
+    // Bound but not listening, so it refuses connections. The port must stay taken: once released, another test's server
+    // may get it, and the driver would wait for an answer from that one.
+    let nowhere = tokio::net::TcpSocket::new_v4().unwrap();
+    nowhere.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = TestServer::new(nowhere.local_addr().unwrap()).start(vec![ed25519(1)]);
     let mut c = config(port);
     drop(open_trusted(&c, &files.known_hosts()).unwrap());
     let reason = |c: &ConnectionConfig| crate::connect_via(c, &files.known_hosts()).err().unwrap().to_string();
