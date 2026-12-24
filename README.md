@@ -194,8 +194,8 @@ RBeaver is **pre-release (v0.1 in development)**. Not production-ready yet:
 - **TLS** (PostgreSQL, MySQL, MariaDB: prefer / require / verify-ca / verify-full, client certificates) is implemented.
   On live MySQL, MariaDB and PostgreSQL servers the encrypted and unencrypted modes work and verify-full rejects an untrusted
   certificate.
-- **SSH tunnels** (password or private key, host key checked against `~/.ssh/known_hosts`) are tested against an SSH
-  server inside the test suite, not yet against a real one. SSH agents and jump servers aren't supported yet.
+- **SSH tunnels** (password, private key or SSH agent, jump servers, one-time codes; host key checked against `~/.ssh/known_hosts`) are tested against an SSH
+  server inside the test suite, not yet against a real one.
 - The **main window** matches DBeaver. The table editor, ER diagram, connection wizard and Preferences are being
   rebuilt to match next.
 - Menu items for features that don't exist yet are shown disabled.

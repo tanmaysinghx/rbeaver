@@ -49,7 +49,8 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
       without the ALTER SYSTEM privilege (the crate has no break call)
 - [~] SSH tunnel (password / private key, host-key check), DBeaver's SSH tab. Tested against an in-process SSH server;
       **not yet run against a real one**
-- [ ] SSH: Agent sign-in, jump servers, DBeaver's "Advanced settings", variables, server host certificates, one-time codes
+- [x] SSH: Agent sign-in, jump servers, one-time codes
+- [ ] SSH: DBeaver's "Advanced settings", variables, server host certificates
 - [ ] MySQL / MariaDB verify-full through a tunnel (the `mysql` crate checks the name it dials; refused with a hint for now)
 - [x] Live-server tests: PostgreSQL 17 (TLS on), MySQL 8.4, MariaDB 11.4 passed on GitHub (e0abccd). Not in the single
       pipeline (owner: keep it simple); run them locally with the `RBEAVER_*_TEST` variables
@@ -387,3 +388,7 @@ Still to fix (in order):
 - 2026-12-24 — ER diagram: context menus create and delete tables, columns and foreign keys. Changes are only collected; "Generate SQL"
   opens the script (`rbeaver-core/src/ddl.rs`, for every engine), and once it was run they disappear from the list. Shots 43, 44.
   Generator updated, not run.
+- 2026-12-24 — SSH: sign-in with the keys of the running agent (OpenSSH's, PuTTY's Pageant on Windows), any number of jump servers with
+  their own sign-in and keychain entry, and questions of the server such as one-time codes, also as a second step after a key or
+  password. A code is asked for in a dialog and the connection is made again with it. Tested against the in-process server and
+  agent only. Shots 28, 45. Generator updated, not run.

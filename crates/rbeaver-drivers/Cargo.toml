@@ -29,4 +29,5 @@ chrono = { version = "0.4", default-features = false }
 duckdb = { version = "1.20001", default-features = false, features = ["bundled", "parquet", "json"] }
 
 [dev-dependencies]
+futures-util = { version = "0.3", default-features = false }
 rand = "0.10"

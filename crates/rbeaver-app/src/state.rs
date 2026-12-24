@@ -16,7 +16,8 @@ use rbeaver_core::plan::{self, PlanNode};
 use rbeaver_core::scripts::ScriptStore;
 use rbeaver_core::sql;
 use rbeaver_core::{
-    ConnectionConfig, ConnectionType, DriverError, Engine, ForeignKey, HostKeyPrompt, ObjectNode, QueryResult, RoutineInfo, TableInfo,
+    ConnectionConfig, ConnectionType, DriverError, Engine, ForeignKey, HostKeyPrompt, ObjectNode, QueryResult, RoutineInfo, SshQuestion,
+    TableInfo,
 };
 use rbeaver_ui::Theme;
 use rbeaver_ui::grid::GridState;
@@ -298,6 +299,10 @@ pub struct AppState {
     pub queued: HashMap<String, Vec<(u64, Vec<String>)>>,
     /// Connections waiting for the user to confirm their SSH server's key.
     pub host_keys: Vec<(String, HostKeyPrompt)>,
+    /// Connections whose SSH server asks for something, such as a one-time code, and what is typed so far.
+    pub ssh_questions: Vec<(String, SshQuestion, String)>,
+    /// Answers given while a connection is being made (see `SshConfig::answers`).
+    pub ssh_answers: HashMap<String, Vec<(String, String)>>,
     pub expanded: HashSet<String>,
     pub nav_filter: String,
     pub nav_selected: Option<String>,
@@ -407,6 +412,8 @@ impl AppState {
             events_rx,
             queued: HashMap::new(),
             host_keys: Vec::new(),
+            ssh_questions: Vec::new(),
+            ssh_answers: HashMap::new(),
             expanded: HashSet::new(),
             nav_filter: String::new(),
             nav_selected: None,
@@ -537,6 +544,7 @@ impl AppState {
             cfg.password = self.secrets.get(id).unwrap_or_default();
         }
         self.fill_ssh_password(&mut cfg);
+        cfg.ssh.answers = self.ssh_answers.get(id).cloned().unwrap_or_default();
         self.conn_state.insert(id.to_string(), ConnState::Connecting);
         self.expanded.insert(id.to_string());
         let manual = self.tx.get(id).is_some_and(|t| t.manual);
@@ -544,11 +552,31 @@ impl AppState {
         self.sessions.insert(id.to_string(), session);
     }
 
-    /// Take the saved SSH password or passphrase from the secret store, unless one was typed.
+    /// Take the saved SSH passwords and passphrases from the secret store, unless they were typed.
     pub fn fill_ssh_password(&self, cfg: &mut ConnectionConfig) {
-        if cfg.ssh.enabled && cfg.ssh.save_credentials && cfg.ssh.password.is_empty() {
-            cfg.ssh.password = self.secrets.get(&secrets::ssh_key(&cfg.id)).unwrap_or_default();
+        if cfg.ssh.enabled {
+            for (key, server) in secrets::ssh_secrets(cfg) {
+                if server.save && server.password.is_empty() {
+                    *server.password = self.secrets.get(&key).unwrap_or_default();
+                }
+            }
         }
+    }
+
+    /// The user's answer to the oldest question of an SSH server (`None` = cancelled): connect again with it.
+    pub fn answer_ssh_question(&mut self, answer: Option<String>, ctx: &egui::Context) {
+        if self.ssh_questions.is_empty() {
+            return;
+        }
+        let (conn, q, _) = self.ssh_questions.remove(0);
+        let Some(text) = answer else {
+            self.ssh_answers.remove(&conn);
+            return self.connect_failed(conn, q.to_string());
+        };
+        let answers = self.ssh_answers.entry(conn.clone()).or_default();
+        answers.retain(|(key, _)| *key != q.key());
+        answers.push((q.key(), text));
+        self.connect(&conn, ctx);
     }
 
     pub fn disconnect(&mut self, id: &str) {
@@ -558,6 +586,8 @@ impl AppState {
         self.conn_state.remove(id);
         self.queued.remove(id);
         self.host_keys.retain(|(conn, _)| conn != id);
+        self.ssh_questions.retain(|(conn, ..)| conn != id);
+        self.ssh_answers.remove(id);
         if let Some(t) = self.tx.get_mut(id) {
             t.pending = 0;
         }
@@ -602,13 +632,25 @@ impl AppState {
         {
             self.toast = Some((format!("Password not saved to the keychain ({e}); it is kept for this session only."), false));
         }
-        let ssh_key = secrets::ssh_key(&cfg.id);
-        if !cfg.ssh.save_credentials {
-            self.secrets.delete(&ssh_key);
-        } else if !cfg.ssh.password.is_empty()
-            && let Err(e) = self.secrets.set(&ssh_key, &cfg.ssh.password)
-        {
-            self.toast = Some((format!("SSH password not saved to the keychain ({e}); it is kept for this session only."), false));
+        cfg.ssh.answers.clear();
+        let mut kept = Vec::new();
+        for (key, server) in secrets::ssh_secrets(&mut cfg) {
+            if !server.save {
+                self.secrets.delete(&key);
+            } else if !server.password.is_empty()
+                && let Err(e) = self.secrets.set(&key, server.password)
+            {
+                self.toast = Some((format!("SSH password not saved to the keychain ({e}); it is kept for this session only."), false));
+            }
+            kept.push(key);
+        }
+        // the passwords of jump servers that were removed
+        if let Some(mut old) = self.connection(&cfg.id).cloned() {
+            for (key, _) in secrets::ssh_secrets(&mut old) {
+                if !kept.contains(&key) {
+                    self.secrets.delete(&key);
+                }
+            }
         }
         if let Some(existing) = self.connections.iter_mut().find(|c| c.id == cfg.id) {
             *existing = cfg;
@@ -659,7 +701,11 @@ impl AppState {
         }
         self.disconnect(id);
         self.secrets.delete(id);
-        self.secrets.delete(&secrets::ssh_key(id));
+        if let Some(mut old) = self.connection(id).cloned() {
+            for (key, _) in secrets::ssh_secrets(&mut old) {
+                self.secrets.delete(&key);
+            }
+        }
         self.connections.retain(|c| c.id != id);
         for doc in self.editors.values_mut() {
             if doc.conn.as_deref() == Some(id) {
@@ -1244,6 +1290,7 @@ impl AppState {
             any = true;
             match ev {
                 Event::Connected { conn, version, tree, cancel } => {
+                    self.ssh_answers.remove(&conn);
                     if let Some(s) = self.sessions.get_mut(&conn) {
                         s.cancel = Some(cancel);
                     }
@@ -1265,7 +1312,11 @@ impl AppState {
                     match error {
                         // queued statements wait for the answer
                         DriverError::HostKey(key) => self.host_keys.push((conn, *key)),
-                        e => self.connect_failed(conn, e.to_string()),
+                        DriverError::SshQuestion(q) => self.ssh_questions.push((conn, *q, String::new())),
+                        e => {
+                            self.ssh_answers.remove(&conn);
+                            self.connect_failed(conn, e.to_string());
+                        }
                     }
                 }
                 Event::Tree { conn, tree } => match tree {

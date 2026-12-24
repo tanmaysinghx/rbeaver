@@ -171,15 +171,18 @@ pub enum SshAuth {
     #[default]
     Password,
     PublicKey,
+    /// The keys of the running SSH agent.
+    Agent,
 }
 
 impl SshAuth {
-    pub const ALL: [SshAuth; 2] = [SshAuth::Password, SshAuth::PublicKey];
+    pub const ALL: [SshAuth; 3] = [SshAuth::Password, SshAuth::PublicKey, SshAuth::Agent];
 
     pub fn label(self) -> &'static str {
         match self {
             SshAuth::Password => "Password",
             SshAuth::PublicKey => "Public Key",
+            SshAuth::Agent => "Agent",
         }
     }
 }
@@ -200,6 +203,14 @@ pub struct SshConfig {
     /// The SSH password, or the private key's passphrase. In memory only, like the database password.
     #[serde(skip)]
     pub password: String,
+    /// What the user answered to the server's questions, such as a one-time code: (`SshQuestion::key`, answer). Good for
+    /// one attempt to connect.
+    #[serde(skip)]
+    pub answers: Vec<(String, String)>,
+    /// Servers to go through to reach this one, the first is reached directly (DBeaver's "Jump servers"). Their own
+    /// `jumps`, `enabled` and `answers` aren't used.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub jumps: Vec<SshConfig>,
 }
 
 impl Default for SshConfig {
@@ -213,6 +224,8 @@ impl Default for SshConfig {
             key_file: String::new(),
             save_credentials: true,
             password: String::new(),
+            answers: Vec::new(),
+            jumps: Vec::new(),
         }
     }
 }

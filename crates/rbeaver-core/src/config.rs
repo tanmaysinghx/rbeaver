@@ -251,6 +251,10 @@ pub fn share_with_team(file: &Path, c: &ConnectionConfig) -> Result<(), ConfigEr
     c.user.clear();
     c.ssh.user.clear();
     c.ssh.key_file.clear();
+    for jump in &mut c.ssh.jumps {
+        jump.user.clear();
+        jump.key_file.clear();
+    }
     c.ssl.client_cert.clear();
     c.ssl.client_key.clear();
     match list.connections.iter_mut().find(|o| o.name == c.name) {

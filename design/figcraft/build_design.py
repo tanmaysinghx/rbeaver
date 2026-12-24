@@ -898,6 +898,17 @@ def host_key_dialog(b: B, mode, x, y):
     button(b, r, "Yes", primary=True)
 
 
+def ssh_question_dialog(b: B, mode, x, y):
+    """What an SSH server asks during sign-in besides the password, in its own words. After a wrong answer the same
+    dialog has "The server didn't accept the answer. Try again." in red above the question."""
+    outer, dlg = scrim_dialog(b, mode, x, y, f"SSH sign-in — {mode}", 460, 240)
+    dialog_header(b, dlg, "SSH sign-in", "deploy@bastion.internal:22")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=10)
+    field(b, body, "Verification code:", "••••••", focus=True)
+    dialog_footer(b, dlg, left=(), right=(("Cancel", False), ("OK", True)))
+    return outer
+
+
 def dangerous_query_dialog(b: B, mode, x, y):
     """Before DELETE / UPDATE without WHERE, TRUNCATE and DROP. The red line only for production connections; "No" and
     Esc run nothing. In the main toolbar the active connection has the same colour (conn_prod, or conn_test)."""
@@ -1123,8 +1134,9 @@ def connection_settings(b: B, mode, x, y, tab="Main"):
                color="text_secondary")
     elif tab == "SSH":
         # reference: light-17-connect-ssh-tab, light-18-connect-ssh-auth-methods. "+ SSH" at the right of the tab row
-        # adds this tab, the x on the tab removes it. Password shows one "Password" field instead of the key fields.
-        # Not built yet: Agent, "Jump servers", "Advanced settings", variables, the documentation link.
+        # adds this tab, the x on the tab removes it. Password shows one "Password" field instead of the key fields, Agent
+        # shows none. "Jump servers" opens to the same fields for each server, in the order they are gone through.
+        # Not built yet: "Advanced settings", variables, the documentation link.
         b.text(body, "Settings", size=12, weight=W_SEMI)
         r = b.frame(body, "r1", sh="fill", sv="hug", layout="horizontal", gap=12)
         field(b, r, "Host/IP:", "bastion.internal", mono=True)
@@ -1135,6 +1147,7 @@ def connection_settings(b: B, mode, x, y, tab="Main"):
         r = b.frame(body, "r2", sh="fill", sv="hug", layout="horizontal", gap=12, cross="center")
         field(b, r, "Passphrase:", "••••••••")
         checkbox(b, r, "Save credentials", True)
+        b.text(body, "▸  Jump servers", size=12.5)
         button(b, body, "Test tunnel configuration")
     else:  # SSL
         checkbox(b, body, "Use SSL", True)
@@ -2117,6 +2130,7 @@ def build(tokens) -> list[dict]:
         compare_dialog(b, m, i * STEP, 10 * (1080 + GAP), data=True)
         git_dialog(b, m, i * STEP, 11 * (1080 + GAP))
         git_dialog(b, m, i * STEP, 12 * (1080 + GAP), history=True)
+        ssh_question_dialog(b, m, i * STEP, 13 * (1080 + GAP))
     page("Table editor")
     table_editor(b, "Light", 0, 0)
     table_editor(b, "Dark", STEP, 0)

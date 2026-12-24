@@ -29,6 +29,7 @@ pub use connection::{
     CertCheck, ConnectionConfig, ConnectionType, Engine, OracleConfig, OracleConnect, OracleRole, SshAuth, SshConfig, SslConfig, SslMode,
 };
 pub use driver::{
-    ColumnInfo, Driver, DriverError, ForeignKey, HostKeyPrompt, IndexInfo, ObjectKind, ObjectNode, RoutineInfo, RoutineParam, TableInfo,
+    ColumnInfo, Driver, DriverError, ForeignKey, HostKeyPrompt, IndexInfo, ObjectKind, ObjectNode, RoutineInfo, RoutineParam, SshQuestion,
+    TableInfo,
 };
 pub use result::{Column, QueryResult, Value};

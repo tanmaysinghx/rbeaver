@@ -916,6 +916,12 @@ fn connection_dialog_has_dbeavers_ssh_page() {
         user: "deploy".into(),
         auth: rbeaver_core::SshAuth::PublicKey,
         key_file: "~/.ssh/id_ed25519".into(),
+        jumps: vec![rbeaver_core::SshConfig {
+            host: "gate.example.com".into(),
+            user: "deploy".into(),
+            auth: rbeaver_core::SshAuth::Agent,
+            ..Default::default()
+        }],
         ..Default::default()
     };
     st(&mut h).dialog = Some(Dialog::edit_connection(cfg));
@@ -960,6 +966,41 @@ fn unknown_ssh_host_keys_are_confirmed_by_the_user() {
     assert!(s.editors[&editor].error.as_ref().unwrap().contains("can't be established"));
 }
 
+/// A one-time code: asked for in a dialog, sent with the next attempt, forgotten when the connection is given up.
+#[test]
+fn ssh_servers_can_ask_for_a_code() {
+    let mut h = app();
+    let mut cfg = rbeaver_core::ConnectionConfig::new("prod-postgres", rbeaver_core::Engine::Postgres);
+    cfg.ssh.enabled = true;
+    let id = cfg.id.clone();
+    let s = st(&mut h);
+    s.add_connection(cfg);
+    let q = rbeaver_core::SshQuestion {
+        user: "deploy".into(),
+        host: "bastion.internal".into(),
+        port: 22,
+        prompt: "Verification code:".into(),
+        echo: false,
+        rejected: true,
+    };
+    let ask = |s: &mut AppState| {
+        let error = rbeaver_core::DriverError::SshQuestion(Box::new(q.clone()));
+        s.events_tx.send(crate::worker::Event::ConnectFailed { conn: id.clone(), error }).unwrap();
+    };
+    ask(s);
+    h.run_steps(3);
+    st(&mut h).ssh_questions[0].2 = "123456".into();
+    shot(&mut h, "45-ssh-question");
+    h.get_by_label("OK").click();
+    h.run_steps(1);
+    assert_eq!(st(&mut h).ssh_answers.get(&id), Some(&vec![(q.key(), "123456".to_string())]));
+    ask(st(&mut h));
+    wait(&mut h, "the question again", |s| !s.ssh_questions.is_empty());
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(st(&mut h).ssh_questions.is_empty());
+}
+
 /// The SSH password follows the same rule as the database password: secret store only, gone with the connection.
 #[test]
 fn ssh_passwords_stay_in_the_secret_store() {
@@ -976,6 +1017,16 @@ fn ssh_passwords_stay_in_the_secret_store() {
     reloaded.ssh.password.clear();
     s.fill_ssh_password(&mut reloaded);
     assert_eq!(reloaded.ssh.password, "tunnel-pw");
+
+    // jump servers have their own, and it goes when they do
+    let jump = rbeaver_core::SshConfig { host: "gate".into(), user: "me".into(), password: "jump-pw".into(), ..Default::default() };
+    cfg.ssh.jumps = vec![jump];
+    s.add_connection(cfg.clone());
+    assert_eq!(s.secrets.get(&format!("{key}.me@gate:22")).as_deref(), Some("jump-pw"));
+    assert!(!std::fs::read_to_string(s.paths.as_ref().unwrap().connections_file()).unwrap().contains("jump-pw"));
+    cfg.ssh.jumps.clear();
+    s.add_connection(cfg.clone());
+    assert_eq!(s.secrets.get(&format!("{key}.me@gate:22")), None);
 
     cfg.ssh.save_credentials = false;
     s.add_connection(cfg.clone());

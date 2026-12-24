@@ -49,6 +49,7 @@ enum Fail {
 impl From<DriverError> for Fail {
     fn from(e: DriverError) -> Self {
         match e {
+            DriverError::SshQuestion(q) => Fail::Run(format!("{q}\nThe command line can't answer it; connect in RBeaver instead.")),
             DriverError::HostKey(k) => Fail::Run(format!("{k}\nConnect once in RBeaver to check and accept the key.")),
             e => Fail::Run(e.to_string()),
         }
@@ -219,7 +220,9 @@ fn run(args: &[String], input: Option<&mut dyn Read>, out: &mut dyn Write, notes
             let saved = |key: &str| if o.portable.is_some() { None } else { secrets::Keychain.get(key) };
             cfg.password = std::env::var("RBEAVER_PASSWORD").ok().or_else(|| saved(&cfg.id)).unwrap_or_default();
             if cfg.ssh.enabled {
-                cfg.ssh.password = saved(&secrets::ssh_key(&cfg.id)).unwrap_or_default();
+                for (key, server) in secrets::ssh_secrets(&mut cfg) {
+                    *server.password = saved(&key).unwrap_or_default();
+                }
             }
         }
         Ok((rbeaver_drivers::connect(&cfg)?, cfg))
