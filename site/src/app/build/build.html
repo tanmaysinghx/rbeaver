@@ -1,12 +1,12 @@
 <section class="band" id="build">
   <img src="img/rbeaver.webp" width="512" height="512" loading="lazy" alt="RBeaver’s icon: a beaver holding a stack of database disks inside a gear" />
   <div>
-    <h2>Or build it in three commands</h2>
-    <p>You need Rust 1.89 or newer and a C compiler. The last command opens a sample shop database, so there is nothing to set up.</p>
+    <h2>{{ released ? 'Or build' : 'Build' }} it in three commands</h2>
+    <p>You need Rust 1.95 or newer and a C and C++ compiler. The first build takes about 15 minutes. The last command opens a sample shop database, so there is nothing to set up.</p>
     <div class="code">
       <pre #code>{{ commands }}</pre>
       <button id="copy" type="button" (click)="copy()">{{ copied() ? 'Copied' : 'Copy' }}</button>
     </div>
-    <p>Linux also needs a few windowing packages, listed in the <a [href]="readme">README</a>.</p>
+    <p>Linux also needs a few windowing packages, listed in the <a routerLink="/docs/build">build guide</a>.</p>
   </div>
 </section>

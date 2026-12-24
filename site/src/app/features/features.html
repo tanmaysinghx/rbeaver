@@ -9,9 +9,24 @@
   <article>
     <div>
       <h2>See how your tables connect</h2>
-      <p>Open an ER diagram of a schema, drag the tables where you want them, and pick one to highlight its relations.</p>
+      <p>Open an ER diagram of a schema and pick a table to highlight its relations. Add tables, columns and keys right in the diagram, and RBeaver writes the script.</p>
     </div>
     <img src="img/diagram.webp" width="834" height="450" loading="lazy" alt="ER diagram of five tables, with the relations of the orders table highlighted" />
+  </article>
+  <article>
+    <div>
+      <h2>Get asked before you delete everything</h2>
+      <p>RBeaver stops at a DELETE or UPDATE without WHERE, a TRUNCATE or a DROP, and tells you about how many rows it would hit. Production connections are coloured, start read-only and hide emails, passwords and card numbers.</p>
+    </div>
+    <img class="small" src="img/docs/confirm.webp" width="556" height="302" loading="lazy" alt="A question before running a DELETE without WHERE on a production connection: about 12,433 rows would be removed" />
+  </article>
+  <article>
+    <div>
+      <h2>Join two databases and a CSV file</h2>
+      <p>Name a table with its connection, and RBeaver fetches it for you. DuckDB is built in, so CSV, Parquet and JSON files are tables too.</p>
+      <p><a routerLink="/docs/files-and-joins">How it works</a></p>
+    </div>
+    <pre tabindex="0">{{ join }}</pre>
   </article>
   <ul>
     @for (f of more; track f.title) {

@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://rbeaver.tanmaysinghx.com/sitemap.xml

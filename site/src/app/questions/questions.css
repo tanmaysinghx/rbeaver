@@ -1,0 +1,7 @@
+dl { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 40px; margin-top: 42px; }
+dt { font-weight: 700; font-size: 20px; line-height: 1.3; }
+dd { margin-top: 8px; color: var(--soft); }
+a { display: block; width: fit-content; margin-top: 6px; padding: 6px 0; color: var(--ink); }
+
+@media (max-width: 860px) { dl { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 560px) { dl { grid-template-columns: minmax(0, 1fr); gap: 28px; } }

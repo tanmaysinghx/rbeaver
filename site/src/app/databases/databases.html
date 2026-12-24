@@ -1,6 +1,6 @@
 <section class="band" id="databases">
   <h2>Where each database stands</h2>
-  <p class="lead">RBeaver is young, so here is how far each driver has been proven.</p>
+  <p class="lead">RBeaver is young, so here is how far each driver has been proven. <a routerLink="/docs/databases">Notes on each database</a></p>
   <ul>
     @for (db of databases; track db.name) {
       <li [class]="db.stage">
