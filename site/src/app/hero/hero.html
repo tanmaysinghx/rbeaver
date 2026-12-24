@@ -3,8 +3,8 @@
     <h1>The DBeaver you know, rebuilt in Rust</h1>
     <div>
       <p>RBeaver is a native database client with DBeaver Community’s layout, menus and shortcuts. It needs no JVM and no web view.</p>
-      <p class="actions"><a class="btn" href="#download">Download</a><a class="btn line" [href]="repo">View the code</a></p>
-      <p class="note">Pre-release 0.1, free and open source. For Windows, macOS and Linux.</p>
+      <p class="actions"><a class="btn" href="/#download">Download</a><a class="btn line" routerLink="/docs">Read the docs</a></p>
+      <p class="note">{{ version ? 'Pre-release ' + version : 'Pre-release' }}, free and open source. {{ macos ? 'For Windows, macOS and Linux.' : 'For Windows and Linux, macOS is coming soon.' }}</p>
     </div>
   </div>
   <figure class="compare" [style.--x.%]="split()">

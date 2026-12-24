@@ -206,7 +206,8 @@ Still to fix (in order):
       open — over budget, mostly the wgpu baseline; cold start not measured yet)
 - [~] Packaging (Windows installer/zip, universal dmg, AppImage/deb/tar.gz: `packaging/`, `pipeline.yml`; all three build on
       GitHub). Left: code signing, third-party licence list, auto-update check
-- [~] Website / landing page (Angular app in `site/`; live on rbeaver.tanmaysinghx.com once its certificate is issued)
+- [x] Website (Angular app in `site/`, live on rbeaver.tanmaysinghx.com) with documentation: 20 pages from `docs/guide/`, search,
+      sitemap, 404 page. Download buttons appear once a release is published
 - [ ] v0.1.0 release
 
 ---
@@ -399,3 +400,11 @@ Still to fix (in order):
   follows whatever tab is in front, not only scripts. Toolbar buttons have names for screen readers. Shots 13–16, 46–49.
 - 2026-12-24 — Preferences rebuilt after DBeaver's (refs 10–12): tree of pages with a filter, "Restore Defaults" and "Apply" per page.
   Changes wait for "Apply", "Cancel" drops them (before, everything took effect at once). `rbeaver-app/src/prefs.rs`, shots 50–52.
+- 2026-12-24 — Website: documentation of 20 pages in `docs/guide/`, written from the source code, rendered at build time with checked
+  links, search and a page address each; the home page now shows today's features and the true state of the drivers (three were still
+  "Planned"). Download buttons led to a 404 because nothing is released: they now show only when a release exists, and publishing one
+  builds the site again (that step has not run yet). Checked in Chrome at 390 / 768 / 1440 px, also without JavaScript.
+- 2026-12-24 — Pipeline: macOS no longer holds anything up. A release is published with Windows and Linux, the .dmg is added when a Mac
+  has built it, and the website says "Coming soon" until then. Tests and packages run side by side, a failed run keeps its build
+  cache, website changes skip the app's tests, and macOS runs for releases only. The app doesn't offer an update that has no file for
+  its system. Version 0.2.0. None of the new steps has run on GitHub yet.

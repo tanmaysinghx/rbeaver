@@ -28,22 +28,32 @@ RBEAVER_SHOTS=/tmp/rbeaver-shots cargo test -p rbeaver-app
 RBEAVER_PG_TEST=postgres://user:pass@localhost/postgres RBEAVER_MYSQL_TEST=mysql://root:pass@localhost:3306/test cargo test -p rbeaver-drivers live_server
 ```
 
-CI runs the same on Linux, macOS and Windows.
+CI runs the same on Linux and Windows, unless only the website or the guide changed. macOS is tested for releases and when the
+workflow is started by hand.
 
 ## Making a release
 
 1. Set `version` in `Cargo.toml`, run `cargo check` so `Cargo.lock` follows, and merge it into `main` with CI green.
-2. Tag that commit and push the tag: `git tag v0.1.0`, then `git push origin v0.1.0`.
+2. Tag that commit and push the tag: `git tag v0.2.0`, then `git push origin v0.2.0`.
 
-The pipeline (`.github/workflows/pipeline.yml`) tests the app, builds the Windows, macOS and Linux downloads and publishes them as a GitHub release once
-all three have succeeded. The website's download buttons always point to the latest release. A tag with a hyphen
+The pipeline (`.github/workflows/pipeline.yml`) tests the app, builds the downloads and publishes them as a GitHub release once
+Windows and Linux have succeeded. macOS runs on its own: its download is added to the release when it is done, and until then the
+website says "Coming soon". If it fails, use "Re-run failed jobs"; the release isn't affected. It then publishes the website again, whose download buttons point to the latest release. A tag with a hyphen
 (`v0.2.0-beta.1`) becomes a pre-release, which those buttons skip. To try packaging without releasing, run the
 workflow by hand from the Actions tab.
 
 ## The website
 
 `site/` is an Angular app. `npm install` and `npm start` in that folder run it locally; every push to `main` publishes it.
-It is one page, rendered to HTML when it is built, so GitHub Pages can serve it without a server.
+Every page is rendered to HTML when the site is built, so GitHub Pages can serve it without a server.
+
+The documentation is Markdown in `docs/guide/`. Change it together with what it describes. `site/tools/prepare.mjs` turns it
+into pages, the search index and the sitemap, and stops the build when a link, section or picture doesn't exist. A new page
+also goes into the list `GROUPS` in that file. Pictures are `.webp` files in `site/public/img/docs/`, cut from the
+screenshots that the UI tests make.
+
+The download buttons show only when a release exists: the pipeline passes its tag as `RELEASE`. To see them locally, run
+`RELEASE=v0.2.0 RELEASE_MACOS=true npm start`.
 
 ## Adding a driver
 

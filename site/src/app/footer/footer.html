@@ -1,5 +1,6 @@
 <footer>
   <p>
+    <a routerLink="/docs">Documentation</a>
     @for (link of links; track link.label) {
       <a [href]="link.url">{{ link.label }}</a>
     }

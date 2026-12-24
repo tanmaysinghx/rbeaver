@@ -1,0 +1,65 @@
+<a class="skip" [href]="address(page().slug) + '#main'">Skip to content</a>
+<div class="docs">
+  <aside>
+    <form role="search" class="search" (submit)="openFirst($event)">
+      <label for="docs-search">Search the docs</label>
+      <input #box id="docs-search" type="search" autocomplete="off" placeholder="Type / to search" [value]="query()" (focus)="load()" (input)="type($event)" />
+      @if (query().trim()) {
+        <div class="hits" aria-live="polite">
+          @for (hit of hits(); track hit.slug + hit.id) {
+            <a [routerLink]="address(hit.slug)" [fragment]="hit.id || undefined" (click)="close()">
+              <b>{{ hit.title || hit.page }}</b>
+              @if (hit.title) {
+                <i>{{ hit.page }}</i>
+              }
+              <span>{{ hit.before }}<mark>{{ hit.match }}</mark>{{ hit.after }}</span>
+            </a>
+          } @empty {
+            <p>{{ failed() ? 'The search couldn’t be loaded. Check your connection and try again.' : ready() ? 'Nothing found for “' + query().trim() + '”.' : 'Searching…' }}</p>
+          }
+        </div>
+      }
+    </form>
+    <nav class="wide" aria-label="Documentation"><ng-container [ngTemplateOutlet]="menu" /></nav>
+    <details class="narrow">
+      <summary>All pages</summary>
+      <nav aria-label="Documentation"><ng-container [ngTemplateOutlet]="menu" /></nav>
+    </details>
+  </aside>
+
+  <main id="main">
+    <article class="prose" (click)="click($event)">
+      <h1>{{ page().title }}</h1>
+      <div [innerHTML]="html()"></div>
+    </article>
+    <p class="edit"><a [href]="source()">Improve this page on GitHub</a></p>
+    <nav class="turn" aria-label="Previous and next page">
+      @if (previous(); as p) {
+        <a [routerLink]="address(p.slug)"><span>Previous</span>{{ p.title }}</a>
+      }
+      @if (next(); as p) {
+        <a class="next" [routerLink]="address(p.slug)"><span>Next</span>{{ p.title }}</a>
+      }
+    </nav>
+  </main>
+
+  @if (content().toc.length > 1) {
+    <nav class="toc" aria-label="On this page">
+      <b>On this page</b>
+      @for (h of content().toc; track h.id) {
+        <a [routerLink]="address(page().slug)" [fragment]="h.id">{{ h.title }}</a>
+      }
+    </nav>
+  }
+</div>
+
+<ng-template #menu>
+  @for (g of groups; track g.title) {
+    <b>{{ g.title }}</b>
+    <ul>
+      @for (p of g.pages; track p.slug) {
+        <li><a [routerLink]="address(p.slug)" [attr.aria-current]="p.slug === page().slug ? 'page' : null">{{ p.title }}</a></li>
+      }
+    </ul>
+  }
+</ng-template>

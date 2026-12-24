@@ -1,23 +1,44 @@
 <section class="band tint" id="download">
   <h2>Download RBeaver</h2>
-  <p class="lead">This is an early version, so please don’t point it at production data yet.</p>
+  @if (version) {
+    <p class="lead">Version {{ version }} is an early version, so please don’t point it at production data yet.</p>
+  } @else {
+    <p class="lead">
+      The first release isn’t out yet. Until then you can <a href="/#build">build RBeaver yourself</a> in three commands. The downloads
+      will appear here.
+    </p>
+  }
   <ul>
     @for (os of systems; track os.name) {
       <li>
         <h3>{{ os.name }}</h3>
         <p>{{ os.needs }}</p>
-        <a class="btn" [href]="os.main.url">{{ os.main.label }}</a>
-        @if (os.others.length) {
-          <p>
-            Or
-            @for (file of os.others; track file.url; let last = $last) {
-              <a [href]="file.url">{{ file.label }}</a>{{ last ? '' : ' or ' }}
-            }
-          </p>
+        @if (os.soon) {
+          <p class="soon">Coming soon</p>
+          <p class="first">Until then you can <a href="/#build">build it yourself</a>.</p>
+        } @else if (version) {
+          <a class="btn" [href]="os.main.url">{{ os.main.label }}</a>
+          @if (os.others.length) {
+            <p>
+              Or
+              @for (file of os.others; track file.url; let last = $last) {
+                <a [href]="file.url">{{ file.label }}</a>{{ last ? '' : ' or ' }}
+              }
+            </p>
+          }
+          <p class="first"><b>First start:</b> {{ os.firstStart }}</p>
+        } @else {
+          <p class="first">{{ os.kinds }}</p>
         }
-        <p class="first"><b>First start:</b> {{ os.firstStart }}</p>
       </li>
     }
   </ul>
-  <p class="lead">Windows and macOS ask for permission because the downloads aren’t signed by a registered publisher yet. <a [href]="releases">All versions and checksums</a></p>
+  @if (version) {
+    <p class="lead">
+      Your system may ask for permission on the first start, because the downloads aren’t signed by a registered publisher yet.
+      <a routerLink="/docs/install">Step-by-step instructions</a> or <a [href]="releases">all versions and checksums</a>
+    </p>
+  } @else {
+    <p class="lead">To hear about it, open the <a [href]="repo">repository</a> and choose Watch, then Custom, then Releases.</p>
+  }
 </section>

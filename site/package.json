@@ -1,7 +1,9 @@
 {
   "name": "rbeaver-website",
   "scripts": {
+    "prestart": "node tools/prepare.mjs",
     "start": "ng serve",
+    "prebuild": "node tools/prepare.mjs",
     "build": "ng build"
   },
   "private": true,
@@ -21,6 +23,7 @@
     "@angular/cli": "^22.3.2",
     "@angular/compiler-cli": "^22.3.0",
     "@types/node": "^24.0.0",
+    "marked": "18.4.1",
     "typescript": "~6.0.2"
   }
 }

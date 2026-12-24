@@ -1,0 +1,14 @@
+<section class="band" id="questions">
+  <h2>Questions people ask first</h2>
+  <dl>
+    @for (x of questions; track x.q) {
+      <div>
+        <dt>{{ x.q }}</dt>
+        <dd>
+          {{ x.a }}
+          <a [routerLink]="x.page" [fragment]="x.fragment">{{ x.link }}</a>
+        </dd>
+      </div>
+    }
+  </dl>
+</section>
