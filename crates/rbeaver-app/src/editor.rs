@@ -54,6 +54,7 @@ fn char_of_byte(s: &str, byte: usize) -> usize {
 enum ResAction {
     Exec(crate::state::ExecMode),
     Format,
+    Assistant,
     ApplyFilter(usize),
     SaveChanges(usize),
     Rerun(usize),
@@ -127,6 +128,7 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
             ResAction::Exec(mode) => s.execute(id, mode, &ctx),
             ResAction::Format => format_sql(s, id),
             ResAction::ApplyFilter(i) => s.apply_filter(id, i, &ctx),
+            ResAction::Assistant => s.actions.push(crate::state::Action::ShowAi),
             ResAction::SaveChanges(i) => s.apply_changes(id, i),
             ResAction::Rerun(i) => {
                 if let Some(sql) = s.editors.get(&id).and_then(|d| d.results.get(i)).map(|r| r.sql.clone()) {
@@ -199,7 +201,9 @@ fn side_toolbar(ui: &mut egui::Ui, t: &Tokens, doc: &EditorDoc, connected: bool,
     if icon_button(ui, slot(3), Icon::Plan, t.accent, "Explain execution plan (Shift+Ctrl+E)", can_run && connected).clicked() {
         actions.push(ResAction::Exec(crate::state::ExecMode::Explain));
     }
-    icon_button(ui, slot(4), Icon::Ai, t.accent, "AI assistant (Ctrl+I)", false);
+    if icon_button(ui, slot(4), Icon::Ai, t.accent, "AI assistant (Ctrl+I)", true).clicked() {
+        actions.push(ResAction::Assistant);
+    }
     icon_button(ui, slot(5), Icon::Console, t.accent, "Open SQL console (Ctrl+Alt+Enter)", false);
     // bottom group; in a short editor only the buttons clear of the top group are shown
     let fits = |i: usize| r.bottom() - 18.0 - i as f32 * 27.0 >= r.top() + 18.0 + 6.0 * 27.0;

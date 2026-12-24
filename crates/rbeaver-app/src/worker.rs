@@ -139,6 +139,11 @@ pub enum Event {
         conn: String,
         error: String,
     },
+    /// News from the AI assistant for one conversation.
+    Ai {
+        chat: u64,
+        update: crate::ai::Update,
+    },
     /// The newest release, if there is one ("Check for Updates" when `manual`).
     UpdateChecked {
         manual: bool,

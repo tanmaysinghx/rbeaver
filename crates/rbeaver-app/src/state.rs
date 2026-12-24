@@ -31,7 +31,7 @@ pub enum Tab {
     Projects,
     /// "Files" view under the navigator (Bookmarks / Dashboards / Diagrams / Scripts).
     Files,
-    /// "AI Chat" view on the right (shell only for now).
+    /// "AI Chat" view on the right.
     AiChat,
     Editor(u64),
     /// Table editor (columns / keys / indexes / DDL).
@@ -199,6 +199,8 @@ pub enum Action {
         schema: Option<String>,
     },
     CloseTab(Tab),
+    /// Bring up the AI Chat view, ready to type.
+    ShowAi,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -317,6 +319,7 @@ pub struct AppState {
     pub update: Option<crate::update::Release>,
     pub update_status: crate::update::Status,
     pub update_source: crate::update::Source,
+    pub ai: crate::ai::Assistant,
     /// Close the window: the new version is taking over.
     pub quit: bool,
 }
@@ -412,6 +415,7 @@ impl AppState {
             update: None,
             update_status: Default::default(),
             update_source: Default::default(),
+            ai: Default::default(),
             quit: false,
         }
     }
@@ -753,6 +757,16 @@ impl AppState {
             .or_else(|| self.nav_selected.as_ref().and_then(|s| s.split('/').next().map(str::to_owned)))
             .or_else(|| self.connections.first().map(|c| c.id.clone()));
         self.new_script(conn, "", false);
+    }
+
+    /// The selection, else the statement under the caret.
+    pub fn current_sql(&self, editor: u64) -> Option<String> {
+        let doc = self.editors.get(&editor)?;
+        let (a, b) = (doc.selection.start.min(doc.selection.end), doc.selection.start.max(doc.selection.end));
+        let engine = doc.conn.as_deref().map_or(Engine::Sqlite, |c| self.engine_of(c));
+        let selected = doc.sql.get(a..b).map(str::trim).filter(|q| !q.is_empty());
+        let sql = selected.or_else(|| sql::statement_at_for(&doc.sql, doc.cursor(), engine).map(|r| doc.sql[r].trim()))?;
+        (!sql.is_empty()).then(|| sql.to_string())
     }
 
     pub fn execute(&mut self, editor: u64, mode: ExecMode, ctx: &egui::Context) {
@@ -1260,6 +1274,7 @@ impl AppState {
                         }
                     }
                 }
+                Event::Ai { chat, update } => self.ai.apply(chat, update),
                 Event::UpdateChecked { manual, result } => self.update_checked(manual, result),
                 Event::UpdateProgress(got, total) => self.update_status = update::Status::Downloading(got, total),
                 Event::UpdateReady(result) => match result {

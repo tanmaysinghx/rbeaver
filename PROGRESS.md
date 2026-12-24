@@ -78,7 +78,8 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
 - [x] Column masking (email, password, card numbers) in grid, value panel, record / text views and exports
 
 ### R5 — Modern workflow
-- [ ] Working AI assistant in the AI Chat panel (schema-aware; write / explain / fix queries; key in the OS keychain)
+- [~] Working AI assistant in the AI Chat panel (schema-aware; write / explain / fix queries; key in the OS keychain).
+      **Tested against a mock service only: no real request has been sent yet**
 - [ ] Command palette `Ctrl+3` (actions, tables, scripts)
 - [ ] Git for the Scripts folder (commit, diff, history)
 - [ ] Schema compare → generated ALTER migration
@@ -347,3 +348,8 @@ Still to fix (in order):
 - 2026-12-24 — Column masking: email, password / secret and card-number columns show as dots on Production (preference: never /
   production / always), found by column name or by content, so a renamed column is caught too. It hides values on screen and in
   exports; it is not access control: the rows are still in memory and a query can transform a value past it.
+- 2026-12-24 — AI assistant (Claude, through Anthropic's Rust SDK): the Chat view answers with streaming text, knows table and
+  column names of the connection, can take the current query and its error along, and puts SQL into the editor on request; it
+  never runs anything. Off until set up in AI settings. Models: Opus 5.6 (default), Sonnet 5.6, Haiku 5.5. A question the
+  chosen model declines may be answered by a fallback model. Conversations are not saved between runs. The SDK needs Rust 1.94.1,
+  so the workspace's minimum went from 1.89 to 1.95.

@@ -100,6 +100,11 @@ pub struct Settings {
     pub skipped_version: String,
     /// When columns with email addresses, passwords and card numbers are hidden.
     pub mask_sensitive: crate::mask::MaskMode,
+    /// The AI assistant is set up; nothing is sent to it before that.
+    pub ai_enabled: bool,
+    pub ai_model: String,
+    /// Tell the assistant table and column names.
+    pub ai_send_schema: bool,
 }
 
 impl Default for Settings {
@@ -116,6 +121,9 @@ impl Default for Settings {
             last_update_check: 0,
             skipped_version: String::new(),
             mask_sensitive: Default::default(),
+            ai_enabled: false,
+            ai_model: "claude-opus-5-6".into(),
+            ai_send_schema: true,
         }
     }
 }

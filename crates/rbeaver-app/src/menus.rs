@@ -331,7 +331,9 @@ pub fn menu_bar(ui: &mut egui::Ui, s: &mut AppState, wb: &mut Workbench) {
             item(ui, None, "Select all rows", "Shift+Ctrl+Alt+A", false);
             item(ui, None, "Evaluate SQL expression", "Ctrl+Alt+'", false);
             sep(ui);
-            item(ui, Some(Icon::Ai), "AI assistant", "Ctrl+I", false);
+            if item(ui, Some(Icon::Ai), "AI assistant", "Ctrl+I", true) {
+                s.actions.push(Action::ShowAi);
+            }
             item(ui, Some(Icon::Panels), "Show multiple results in a single tab", "", false);
             sep(ui);
             if item(ui, Some(Icon::Plan), "Explain Execution Plan", "Shift+Ctrl+E", can_run)

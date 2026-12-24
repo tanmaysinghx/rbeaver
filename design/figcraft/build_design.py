@@ -929,6 +929,25 @@ def update_dialog(b: B, mode, x, y):
     return outer
 
 
+def ai_settings_dialog(b: B, mode, x, y):
+    """Opened by the gear in the AI Chat view, by "Set up AI assistant…" and by the ▾ of the toolbar's AI button.
+    "Turn off AI" shows only once it is set up."""
+    outer, dlg = scrim_dialog(b, mode, x, y, f"AI settings — {mode}", 560, 400)
+    dialog_header(b, dlg, "AI settings", "Claude, by Anthropic")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=10)
+    field(b, body, "API key", "Saved in the OS keychain", placeholder=True)
+    b.text(body, "Without a key, RBeaver uses your “ant auth login” sign-in or the ANTHROPIC_API_KEY variable.",
+           size=11.5, color="text_muted")
+    field(b, body, "Model", "Claude Opus 5.6  ▾", w=220)
+    checkbox(b, body, "Send table and column names with new conversations")
+    for line in ("Your questions, and any query you attach with its error message, go to Anthropic and are",
+                 "billed to your account. Rows and passwords are never sent. SQL from the assistant is never",
+                 "run by itself."):
+        b.text(body, line, size=12, color="text_secondary")
+    dialog_footer(b, dlg, left=("Turn off AI",), right=(("Cancel", False), ("Save", True)))
+    return outer
+
+
 def oracle_settings(b: B, mode, x, y, kind="Basic"):
     """DBeaver's Oracle page: Connection Type (Basic / TNS / Custom) decides the fields above the sign-in block.
     No SSL tab: TLS is chosen in the TNS entry or the custom connect string (tcps). SSH is offered for Basic only."""
@@ -1778,20 +1797,33 @@ def dbv_ai_chat(b, root):
         dbv_icon(b, bx, icon, 5, 5, color, size=14)
     c2 = dbv_box(b, st, "Conversation", 6, 81, 382, 22)
     dbv_icon(b, c2, "chat_new", 6, 3, "accent")
-    dbv_t(b, c2, "New conversation", 30, 11, size=12)
+    dbv_t(b, c2, "What is wrong?", 30, 11, size=12)
     dbv_icon(b, c2, "chev_d", 364, 5, "text_secondary", size=12)
     plus = dbv_box(b, st, "New", 396, 79, 26, 26, fill="button_bg", stroke="input_border")
     dbv_icon(b, plus, "plus", 6, 6, "success", size=14)
     b.rect(st, 418, 1, "border", x=6, y=115)
     b.rect(st, 418, 1, "border", x=6, y=910)
+    # The conversation. Questions sit in a filled box, answers are plain text, their SQL is framed with two buttons.
+    # Empty: "No AI profile configured" + "Set up AI assistant…", or once set up three starters for the current query
+    # (Explain this query / Fix this query / Make this query faster). While an answer arrives: spinner + "Thinking…" /
+    # "Writing…" below it, and the Send button is a red Stop. The prompt box grows with its text, up to six lines.
+    q = dbv_box(b, st, "Question", 6, 124, 418, 32, fill="elevated")
+    dbv_t(b, q, "What is wrong?", 8, 16, size=12)
+    dbv_t(b, st, "The column is called name, not nmae:", 6, 176, size=12)
+    a = dbv_box(b, st, "SQL", 6, 190, 418, 66, fill="input_bg", stroke="border")
+    dbv_t(b, a, "SELECT name FROM customers;", 8, 16, size=12)
+    for i, (label, bw) in enumerate((("Insert into editor", 108), ("Copy", 42))):
+        bt = dbv_box(b, a, label, 8 + i * 114, 38, bw, 20, fill="button_bg", stroke="input_border")
+        dbv_t(b, bt, label, 6, 10, size=12)
     ab = dbv_box(b, st, "Attach", 6, 918, 26, 30, fill="button_bg", stroke="input_border")
     dbv_icon(b, ab, "attach", 6, 7, "accent", size=14)
     inp = dbv_box(b, st, "Prompt", 38, 916, 354, 34, fill="input_bg", stroke="input_border")
     dbv_t(b, inp, "Press Ctrl+Enter to submit your query, press Enter to insert a new line", 8, 17, size=12, color="text_muted")
     sb = dbv_box(b, st, "Send", 398, 918, 26, 30, fill="button_bg", stroke="input_border")
     dbv_icon(b, sb, "send", 6, 7, "accent", size=14)
-    dbv_t(b, st, "Select AI profile", 6, 969, size=12)
-    dbv_t(b, st, "Select model", 130, 969, size=12, color="text_muted")
+    # "Select AI profile" / "Select model" (greyed) until the assistant is set up
+    dbv_t(b, st, "Claude", 6, 969, size=12)
+    dbv_t(b, st, "Claude Opus 5.6", 70, 969, size=12)
 
 
 def dbv_workspace(b, mode, x, y):
@@ -1902,6 +1934,7 @@ def build(tokens) -> list[dict]:
     for i, m in enumerate(MODES):
         dangerous_query_dialog(b, m, i * STEP, 3 * (1080 + GAP))
         update_dialog(b, m, i * STEP, 4 * (1080 + GAP))
+        ai_settings_dialog(b, m, i * STEP, 5 * (1080 + GAP))
     page("Table editor")
     table_editor(b, "Light", 0, 0)
     table_editor(b, "Dark", STEP, 0)

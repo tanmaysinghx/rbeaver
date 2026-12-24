@@ -342,6 +342,41 @@ fn sensitive_columns_are_hidden_on_production() {
 }
 
 #[test]
+fn the_assistant_answers_and_fills_the_editor() {
+    let api = anthropic::transport::mock::MockHttpClient::new();
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    let ctx = h.ctx.clone();
+    let id = run(&mut h, &conn, "SELECT nmae FROM customers");
+    st(&mut h).ai.client = Some(api.client());
+
+    // nothing is sent before the assistant is set up
+    st(&mut h).ai.input = "What is wrong?".into();
+    crate::ai_chat::send(st(&mut h), &ctx);
+    h.run_steps(3);
+    assert!(matches!(st(&mut h).dialog, Some(Dialog::AiSettings(_))) && api.requests().is_empty());
+    shot(&mut h, "34-ai-settings");
+    h.get_by_label("Save").click();
+    h.run_steps(3);
+    assert!(st(&mut h).settings.ai_enabled);
+
+    let answer = "The column is called name, not nmae:\n\n```sql\nSELECT name\nFROM customers;\n```\nNothing else needs to change.";
+    crate::ai::tests::reply(&api, &[serde_json::json!({"type": "text", "text": answer})], "end_turn");
+    st(&mut h).ai.attach = true;
+    crate::ai_chat::send(st(&mut h), &ctx);
+    wait(&mut h, "answer", |s| !s.ai.chat().is_running());
+    let sent = api.last_request().json();
+    let (system, question) = (sent["system"].to_string(), sent["messages"][0].to_string());
+    assert!(system.contains("customers(id"), "knows the schema: {system}");
+    assert!(question.contains("SELECT nmae") && question.contains("no such column"), "{question}");
+    shot(&mut h, "35-ai-answer");
+    h.get_by_label("Insert into editor").click();
+    h.run_steps(3);
+    assert!(st(&mut h).editors[&id].sql.ends_with("SELECT name\nFROM customers;"));
+    assert!(!st(&mut h).editors[&id].running, "nothing runs by itself");
+}
+
+#[test]
 fn dangerous_statements_wait_for_a_yes() {
     let mut h = app();
     let (_, conn) = open_demo(&mut h);

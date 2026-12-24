@@ -27,6 +27,7 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("Navigator", "Search objects", "Ctrl+Shift+O"),
     ("Navigator", "Open data / edit connection", "F4"),
     ("Navigator", "Refresh", "F5"),
+    ("Window", "AI assistant", "Ctrl+I"),
     ("Window", "Close tab", "Ctrl+W"),
     ("Window", "Exit", "Ctrl+Q"),
 ];
@@ -39,6 +40,7 @@ pub const CREDITS: &[(&str, &str, &str)] = &[
     ("rust-mysql-simple", "MySQL / MariaDB wire protocol", "MIT OR Apache-2.0"),
     ("rust-oracledb", "Oracle Database wire protocol (Oracle)", "UPL-1.0 OR Apache-2.0"),
     ("russh", "SSH tunnels", "Apache-2.0"),
+    ("anthropic-sdk-rust", "AI assistant (Anthropic)", "Apache-2.0"),
     ("keyring", "OS keychain access for passwords", "MIT OR Apache-2.0"),
     ("rust_xlsxwriter", "Excel export", "MIT OR Apache-2.0"),
     ("rfd", "Native file dialogs", "MIT"),
@@ -111,6 +113,7 @@ pub enum Dialog {
     /// Statements that can destroy data, held back until confirmed.
     ConfirmDangerous(DangerQuestion),
     Preferences,
+    AiSettings(AiForm),
     Shortcuts,
     About(AboutTab),
 }
@@ -118,6 +121,15 @@ pub enum Dialog {
 impl Dialog {
     pub fn new_connection() -> Self {
         Self::connection_form(ConnectionConfig::new("", Engine::Postgres), false)
+    }
+
+    pub fn ai_settings(s: &AppState) -> Self {
+        Dialog::AiSettings(AiForm {
+            key: String::new(),
+            has_key: s.secrets.get(crate::ai::KEY_ENTRY).is_some(),
+            model: s.settings.ai_model.clone(),
+            send_schema: s.settings.ai_send_schema,
+        })
     }
 
     pub fn edit_connection(cfg: ConnectionConfig) -> Self {
@@ -157,6 +169,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState) {
         Dialog::ConfirmDangerous(q) => confirm_dangerous(ctx, s, q, t),
         Dialog::Update => update_dialog(ctx, s, t),
         Dialog::Preferences => preferences(ctx, s, t),
+        Dialog::AiSettings(f) => ai_settings(ctx, s, f, t),
         Dialog::Shortcuts => shortcuts_dialog(ctx, t),
         Dialog::About(tab) => about(ctx, s, tab, t),
     };
@@ -615,6 +628,94 @@ fn update_dialog(ctx: &egui::Context, s: &mut AppState, t: &Tokens) -> bool {
     if skip {
         s.skip_update();
         keep = false;
+    }
+    keep && !resp.should_close()
+}
+
+/// Fields of the "AI settings" dialog.
+pub struct AiForm {
+    key: String,
+    has_key: bool,
+    model: String,
+    send_schema: bool,
+}
+
+fn ai_settings(ctx: &egui::Context, s: &mut AppState, f: &mut AiForm, t: &Tokens) -> bool {
+    let (mut keep, mut save, mut remove) = (true, false, false);
+    let resp = egui::Modal::new(egui::Id::new("ai-settings")).frame(modal_frame(ctx, t)).show(ctx, |ui| {
+        ui.set_width(520.0);
+        if header(ui, t, "AI settings", "Claude, by Anthropic") {
+            keep = false;
+        }
+        ui.add_space(12.0);
+        ui.label(RichText::new("API key").size(11.5).color(t.text_secondary));
+        let hint = if f.has_key { s.secrets.label() } else { "Optional" };
+        ui.add(egui::TextEdit::singleline(&mut f.key).password(true).hint_text(hint).font(fonts::mono(12.5)).desired_width(f32::INFINITY));
+        ui.label(
+            RichText::new("Without a key, RBeaver uses your “ant auth login” sign-in or the ANTHROPIC_API_KEY variable.")
+                .size(11.5)
+                .color(t.text_muted),
+        );
+        ui.add_space(8.0);
+        ui.label(RichText::new("Model").size(11.5).color(t.text_secondary));
+        let models = &crate::ai::MODELS;
+        let name = models.iter().find(|(id, _)| *id == f.model).map_or(f.model.clone(), |(_, n)| n.to_string());
+        egui::ComboBox::from_id_salt("ai-model").width(220.0).selected_text(name).show_ui(ui, |ui| {
+            for (id, name) in models {
+                ui.selectable_value(&mut f.model, id.to_string(), *name);
+            }
+        });
+        ui.add_space(8.0);
+        ui.checkbox(&mut f.send_schema, "Send table and column names with new conversations");
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(
+                "Your questions, and any query you attach with its error message, go to Anthropic and are billed to your account. \
+                 Rows and passwords are never sent. SQL from the assistant is never run by itself.",
+            )
+            .size(12.0)
+            .color(t.text_secondary),
+        );
+        ui.add_space(12.0);
+        hairline(ui, t.border);
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if s.settings.ai_enabled && ui.add(egui::Button::new("Turn off AI").min_size(Vec2::new(96.0, 28.0))).clicked() {
+                remove = true;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let ok = egui::Button::new(RichText::new("Save").color(t.on_accent).font(fonts::semibold(12.5)))
+                    .fill(t.accent)
+                    .stroke(egui::Stroke::NONE)
+                    .min_size(Vec2::new(80.0, 28.0));
+                save = ui.add(ok).clicked();
+                if ui.add(egui::Button::new("Cancel").min_size(Vec2::new(76.0, 28.0))).clicked() {
+                    keep = false;
+                }
+            });
+        });
+    });
+    if save {
+        keep = false;
+        let key = f.key.trim();
+        if !key.is_empty()
+            && let Err(e) = s.secrets.set(crate::ai::KEY_ENTRY, key)
+        {
+            s.toast = Some((format!("Couldn't save the key: {e}"), false));
+            return true;
+        }
+        s.settings.ai_enabled = true;
+        s.settings.ai_model = f.model.clone();
+        s.settings.ai_send_schema = f.send_schema;
+        s.save_settings();
+        s.ai.focus_input = true;
+    }
+    if remove {
+        keep = false;
+        s.secrets.delete(crate::ai::KEY_ENTRY);
+        s.settings.ai_enabled = false;
+        s.save_settings();
     }
     keep && !resp.should_close()
 }

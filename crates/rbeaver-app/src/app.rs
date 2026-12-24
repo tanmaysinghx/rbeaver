@@ -120,6 +120,12 @@ impl RBeaverApp {
                 hit.map(|p| i.events.remove(p)).is_some()
             })
         };
+        if ctx.memory(|m| m.has_focus(ai_chat::prompt_id())) && pressed(sc(cmd, Key::Enter)) {
+            ai_chat::send(&mut self.state, ctx);
+        }
+        if pressed(sc(cmd, Key::I)) {
+            self.state.actions.push(Action::ShowAi);
+        }
         let editor = self.state.active_editor;
         if let Some(id) = editor {
             if pressed(sc(cmd, Key::Enter)) {
@@ -216,6 +222,10 @@ impl RBeaverApp {
                 Action::OpenEr { conn, schema } => {
                     let id = self.state.new_er_tab(conn, schema);
                     self.wb.push(Tab::Er(id));
+                }
+                Action::ShowAi => {
+                    self.wb.show_view(Tab::AiChat);
+                    self.state.ai.focus_input = true;
                 }
                 Action::CloseTab(tab) => {
                     self.wb.close(tab);
@@ -508,7 +518,14 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
         }
         separator(ui);
         if ai {
-            tb(ui, Icon::Ai, t.accent, None, "AI assistant", false, Some(&mut |_ui: &mut egui::Ui| {}));
+            let mut settings = false;
+            let menu = &mut |ui: &mut egui::Ui| settings = ui.button("AI settings…").clicked();
+            if tb(ui, Icon::Ai, t.accent, None, "AI assistant (Ctrl+I)", true, Some(menu)).clicked() {
+                s.actions.push(Action::ShowAi);
+            }
+            if settings {
+                s.dialog = Some(Dialog::ai_settings(s));
+            }
             separator(ui);
         }
         if tb(
