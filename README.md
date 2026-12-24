@@ -35,7 +35,7 @@ keeps everything you already know, so there's nothing to relearn, and replaces w
 ## Features
 
 **Connections and navigation**
-- SQLite, PostgreSQL, MySQL, MariaDB and Oracle drivers, each running on its own background thread so the UI never blocks.
+- SQLite, PostgreSQL, MySQL, MariaDB, Oracle and ClickHouse drivers, each running on its own background thread so the UI never blocks.
 - Connections tree: databases → schemas → tables, views, indexes, functions, sequences and triggers, with a filter box
   and a "connected only" toggle.
 - TLS (PostgreSQL, MySQL, MariaDB) and SSH tunnels, set up on DBeaver's own connection tabs.
@@ -158,6 +158,8 @@ RBeaver is **pre-release (v0.1 in development)**. Not production-ready yet:
   Oracle 18c or later and the `ALTER SYSTEM` privilege; without them only the fetching of rows can be stopped.
 - **SQLite** is tested end to end. **MySQL** (8.0, 8.4), **MariaDB** (11.4) and **PostgreSQL** (17) pass a short set
   of tests on real servers.
+- **ClickHouse** is used through its HTTP interface. Reading, browsing and cancelling are tested on a public server; writing,
+  SSH tunnels and own certificates aren't tested yet.
 - **TLS** (PostgreSQL, MySQL, MariaDB: prefer / require / verify-ca / verify-full, client certificates) is implemented.
   On live MySQL, MariaDB and PostgreSQL servers the encrypted and unencrypted modes work and verify-full rejects an untrusted
   certificate.
@@ -175,7 +177,7 @@ RBeaver is **pre-release (v0.1 in development)**. Not production-ready yet:
 crates/
   rbeaver-core      connection model, config, Driver trait, SQL tokenizer/formatter, autocomplete,
                     grid edits → DML, export, history, script files, DBeaver import
-  rbeaver-drivers   SQLite, PostgreSQL, MySQL/MariaDB and Oracle drivers, plus the sample database
+  rbeaver-drivers   SQLite, PostgreSQL, MySQL/MariaDB, Oracle and ClickHouse drivers, plus the sample database
   rbeaver-ui        theme tokens, fonts, icons, SQL highlighting, the result grid
   rbeaver-app       the `rbeaver` binary: workbench, menus, navigator, editor, dialogs
 design/figcraft     generator for the FigCraft design file (the UI spec)

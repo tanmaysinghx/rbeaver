@@ -355,10 +355,13 @@ pub fn can_run_again(sql: &str) -> bool {
 }
 
 /// `sql` with a row limit added, if it is a query without one of its own. Keeps the server from producing (and sending)
-/// rows nobody will look at. Not for Oracle: its driver fetches in batches anyway.
+/// rows nobody will look at. Not for Oracle, whose driver fetches in batches, nor for ClickHouse, which is told the limit.
 pub fn with_row_limit(sql: &str, engine: Engine, rows: usize) -> Option<String> {
     let body = sql.trim().trim_end_matches(';').trim_end();
-    if engine == Engine::Oracle || !can_run_again(body) || !matches!(leading_keyword(body).as_str(), "SELECT" | "WITH") {
+    if matches!(engine, Engine::Oracle | Engine::ClickHouse)
+        || !can_run_again(body)
+        || !matches!(leading_keyword(body).as_str(), "SELECT" | "WITH")
+    {
         return None;
     }
     let mut depth = 0usize;

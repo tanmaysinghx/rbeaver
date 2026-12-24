@@ -1,11 +1,12 @@
 //! Database drivers. Each engine implements [`rbeaver_core::Driver`].
 //!
-//! Status: SQLite (bundled libsqlite3), PostgreSQL, MySQL/MariaDB and Oracle (pure-Rust wire protocols).
+//! Status: SQLite (bundled libsqlite3), PostgreSQL, MySQL/MariaDB, Oracle and ClickHouse (pure-Rust wire protocols).
 
 use std::sync::Arc;
 
 use rbeaver_core::{ConnectionConfig, Driver, DriverError, Engine, HostKeyPrompt};
 
+pub mod clickhouse;
 pub mod demo;
 pub mod mysql;
 pub mod oracle;
@@ -46,6 +47,7 @@ fn open(config: &ConnectionConfig, tunnel: Option<Arc<ssh::Tunnel>>) -> Result<B
         Engine::Postgres => Ok(Box::new(postgres::PostgresDriver::open(config, tunnel)?)),
         Engine::MySql | Engine::MariaDb => Ok(Box::new(mysql::MySqlDriver::open(config, tunnel)?)),
         Engine::Oracle => Ok(Box::new(oracle::OracleDriver::open(config, tunnel)?)),
+        Engine::ClickHouse => Ok(Box::new(clickhouse::ClickHouseDriver::open(config, tunnel)?)),
         other => Err(DriverError::Unsupported(format!("The {} driver", other.label()))),
     }
 }
@@ -66,5 +68,5 @@ pub fn trust_host_key(key: &HostKeyPrompt) -> Result<(), String> {
 
 /// Engines that `connect` can open today.
 pub fn is_supported(engine: Engine) -> bool {
-    matches!(engine, Engine::Sqlite | Engine::Postgres | Engine::MySql | Engine::MariaDb | Engine::Oracle)
+    matches!(engine, Engine::Sqlite | Engine::Postgres | Engine::MySql | Engine::MariaDb | Engine::Oracle | Engine::ClickHouse)
 }

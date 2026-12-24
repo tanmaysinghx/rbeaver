@@ -89,7 +89,7 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
 
 ### R6 — More engines and platform
 - [ ] SQL Server driver
-- [ ] ClickHouse driver
+- [x] ClickHouse driver (HTTP interface; reading and cancelling tested on a real server, writing not yet)
 - [ ] Oracle driver
 - [~] Installers (AppImage / .deb, .dmg, .exe) + update check. Update check, download and checksum tested against a local
       server; **installing a real update has never been run, nothing is published yet**
@@ -357,3 +357,6 @@ Still to fix (in order):
 - 2026-12-24 — Execution plan as a tree with cost bars and index advice (Shift+Ctrl+E). Read from PostgreSQL's text plan, MySQL's
   FORMAT=TREE, MariaDB's table, SQLite's query plan and Oracle's DBMS_XPLAN; only SQLite's was checked against a live database, the
   others against sample output written from their documentation.
+- 2026-12-24 — ClickHouse driver over its HTTP interface. Browsing, reading and cancelling were checked against ClickHouse's public demo
+  server; writing, SSH tunnels and own certificates were not. Its result grids are read-only: keys
+  aren't unique in ClickHouse and it has no transactions.
