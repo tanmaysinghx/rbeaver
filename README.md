@@ -198,7 +198,7 @@ RBeaver is **pre-release (v0.1 in development)**. Not production-ready yet:
   certificate.
 - **SSH tunnels** (password, private key or SSH agent, jump servers, one-time codes; host key checked against `~/.ssh/known_hosts`) are tested against an SSH
   server inside the test suite, not yet against a real one.
-- The **main window** matches DBeaver. The ER diagram, connection wizard and Preferences are being
+- The **main window** matches DBeaver. The ER diagram and the connection wizard are being
   rebuilt to match next.
 - Menu items for features that don't exist yet are shown disabled.
 

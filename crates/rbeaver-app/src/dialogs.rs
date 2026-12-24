@@ -1,10 +1,9 @@
 //! Modal dialogs: new/edit connection wizard, preferences, shortcuts, about.
 
 use egui::{Align, Layout, RichText, Sense, Vec2};
-use rbeaver_core::mask::MaskMode;
 use rbeaver_core::{ConnectionConfig, ConnectionType, DriverError, Engine, HostKeyPrompt, SshQuestion};
 use rbeaver_ui::icons::{self, Icon};
-use rbeaver_ui::{Theme, Tokens, fonts, theme};
+use rbeaver_ui::{Tokens, fonts, theme};
 
 use crate::state::{AppState, DangerQuestion, RowEstimate};
 use crate::update::{Method, Status};
@@ -117,7 +116,7 @@ pub enum Dialog {
     Update,
     /// Statements that can destroy data, held back until confirmed.
     ConfirmDangerous(DangerQuestion),
-    Preferences,
+    Preferences(Box<crate::prefs::PrefsForm>),
     AiSettings(AiForm),
     MockData(crate::mock_data::MockForm),
     Compare(Box<crate::compare::CompareForm>),
@@ -130,6 +129,10 @@ pub enum Dialog {
 impl Dialog {
     pub fn new_connection() -> Self {
         Self::connection_form(ConnectionConfig::new("", Engine::Postgres), false)
+    }
+
+    pub fn preferences(s: &AppState) -> Self {
+        Dialog::Preferences(Box::new(crate::prefs::PrefsForm::new(s)))
     }
 
     pub fn ai_settings(s: &AppState) -> Self {
@@ -184,7 +187,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState) {
         Dialog::ConfirmDelete(id) => confirm_delete(ctx, s, id.clone(), t),
         Dialog::ConfirmDangerous(q) => confirm_dangerous(ctx, s, q, t),
         Dialog::Update => update_dialog(ctx, s, t),
-        Dialog::Preferences => preferences(ctx, s, t),
+        Dialog::Preferences(f) => crate::prefs::show(ctx, s, f, t),
         Dialog::AiSettings(f) => ai_settings(ctx, s, f, t),
         Dialog::MockData(f) => crate::mock_data::show(ctx, s, f, t),
         Dialog::Compare(f) => crate::compare::show(ctx, s, f, t),
@@ -1727,128 +1730,4 @@ fn test(cfg: &ConnectionConfig, port: &str) -> Result<String, DriverError> {
         return Err(DriverError::Connect(format!("{path} does not exist yet (it will be created on Finish)")));
     }
     rbeaver_drivers::connect(&cfg)?.server_version()
-}
-
-fn preferences(ctx: &egui::Context, s: &mut AppState, t: &Tokens) -> bool {
-    let mut keep = true;
-    let resp = egui::Modal::new(egui::Id::new("preferences")).frame(modal_frame(ctx, t)).show(ctx, |ui| {
-        ui.set_width(760.0);
-        if header(ui, t, "Preferences", "Appearance · Editors · Data grid") {
-            keep = false;
-        }
-        ui.add_space(12.0);
-        ui.label(RichText::new("THEME").font(fonts::semibold(10.5)).color(t.accent));
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
-            for th in Theme::ALL {
-                if theme_card(ui, th, s.theme == th).clicked() {
-                    s.set_theme(th);
-                }
-            }
-        });
-        ui.add_space(16.0);
-        ui.label(RichText::new("FONTS & DATA").font(fonts::semibold(10.5)).color(t.accent));
-        ui.add_space(6.0);
-        let mut changed = false;
-        egui::Grid::new("prefs").num_columns(2).striped(false).spacing([18.0, 10.0]).show(ui, |ui| {
-            ui.label(RichText::new("UI font size").color(t.text_secondary));
-            changed |= ui.add(egui::Slider::new(&mut s.settings.ui_font_size, 11.0..=16.0).step_by(0.5).suffix(" px")).changed();
-            ui.end_row();
-            ui.label(RichText::new("Editor & grid font size").color(t.text_secondary));
-            changed |= ui.add(egui::Slider::new(&mut s.settings.editor_font_size, 11.0..=18.0).step_by(0.5).suffix(" px")).changed();
-            ui.end_row();
-            ui.label(RichText::new("Result fetch size").color(t.text_secondary));
-            changed |= ui.add(egui::DragValue::new(&mut s.settings.fetch_size).range(10..=100_000).speed(10)).changed();
-            ui.end_row();
-            ui.label(RichText::new("Startup").color(t.text_secondary));
-            changed |= ui.checkbox(&mut s.settings.show_splash, "Show splash screen").changed();
-            ui.end_row();
-            ui.label(RichText::new("Hide sensitive columns").color(t.text_secondary));
-            let mask = &mut s.settings.mask_sensitive;
-            let before = *mask;
-            egui::ComboBox::from_id_salt("mask-sensitive").width(200.0).selected_text(mask.label()).show_ui(ui, |ui| {
-                for m in MaskMode::ALL {
-                    ui.selectable_value(mask, m, m.label());
-                }
-            });
-            if *mask != before {
-                changed = true;
-                s.refresh_masks();
-            }
-            ui.end_row();
-            ui.label(RichText::new("Team connections").color(t.text_secondary));
-            let team =
-                ui.add(egui::TextEdit::singleline(&mut s.settings.team_file).hint_text("File shared with your team").desired_width(420.0));
-            if team
-                .on_hover_text("A connections.toml that your team keeps together, for example in Git. It never holds passwords.")
-                .lost_focus()
-            {
-                changed = true;
-                s.load_team();
-            }
-            ui.end_row();
-            ui.label(RichText::new("Updates").color(t.text_secondary));
-            changed |= ui
-                .checkbox(&mut s.settings.check_updates, "Check for updates automatically")
-                .on_hover_text("Asks GitHub once a day whether there is a newer release. Nothing about you or your databases is sent.")
-                .changed();
-            ui.end_row();
-            ui.label(RichText::new("SQL execution").color(t.text_secondary));
-            changed |= ui
-                .checkbox(&mut s.settings.confirm_dangerous, "Confirm dangerous queries")
-                .on_hover_text("DELETE / UPDATE without WHERE, TRUNCATE and DROP. Production connections always ask.")
-                .changed();
-            ui.end_row();
-        });
-        if changed {
-            s.theme_dirty = true;
-            s.save_settings();
-        }
-        ui.add_space(14.0);
-        hairline(ui, t.border);
-        ui.add_space(12.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("Apply and Close").color(t.on_accent).font(fonts::semibold(12.5)))
-                        .fill(t.accent)
-                        .stroke(egui::Stroke::NONE)
-                        .min_size(Vec2::new(124.0, 30.0)),
-                )
-                .clicked()
-            {
-                keep = false;
-            }
-        });
-    });
-    keep && !resp.should_close()
-}
-
-/// Miniature of the workspace drawn with the *previewed* theme's tokens.
-fn theme_card(ui: &mut egui::Ui, th: Theme, selected: bool) -> egui::Response {
-    let cur = theme::tokens(ui.ctx());
-    let p_t = th.tokens();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(236.0, 160.0), Sense::click());
-    let p = ui.painter();
-    let stroke = if selected { egui::Stroke::new(2.0, cur.focus) } else { egui::Stroke::new(1.0, cur.border) };
-    p.rect(rect, 6.0, cur.elevated, stroke, egui::StrokeKind::Inside);
-    let prev = egui::Rect::from_min_size(rect.min + Vec2::splat(10.0), Vec2::new(216.0, 112.0));
-    p.rect(prev, p_t.radius, p_t.app_bg, egui::Stroke::new(1.0, p_t.border), egui::StrokeKind::Inside);
-    p.rect_filled(egui::Rect::from_min_size(prev.min, Vec2::new(216.0, 12.0)), 0.0, p_t.menu_bg);
-    let nav = egui::Rect::from_min_max(prev.min + Vec2::new(0.0, 12.0), egui::pos2(prev.left() + 56.0, prev.bottom()));
-    p.rect_filled(nav, 0.0, p_t.panel);
-    for i in 0..5 {
-        p.rect_filled(egui::Rect::from_min_size(nav.min + Vec2::new(6.0, 8.0 + i as f32 * 9.0), Vec2::new(40.0, 4.0)), 2.0, p_t.text_muted);
-    }
-    let ed = egui::Rect::from_min_max(egui::pos2(nav.right(), nav.top()), prev.max);
-    p.rect_filled(ed, 0.0, p_t.editor_bg);
-    for (i, (c, w)) in
-        [(p_t.syn_keyword, 50.0), (p_t.syn_ident, 90.0), (p_t.syn_string, 70.0), (p_t.syn_function, 60.0)].into_iter().enumerate()
-    {
-        p.rect_filled(egui::Rect::from_min_size(ed.min + Vec2::new(8.0, 8.0 + i as f32 * 11.0), Vec2::new(w, 5.0)), 2.0, c);
-    }
-    p.rect_filled(egui::Rect::from_min_size(ed.min + Vec2::new(8.0, 56.0), Vec2::new(130.0, 14.0)), 2.0, p_t.selection);
-    p.text(egui::pos2(rect.left() + 12.0, rect.bottom() - 18.0), egui::Align2::LEFT_CENTER, th.label(), fonts::semibold(13.0), cur.text);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

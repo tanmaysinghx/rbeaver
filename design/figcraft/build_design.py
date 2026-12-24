@@ -1447,85 +1447,64 @@ SHORTCUTS = [
 ]
 
 
+PREFS = {
+    "General": (("check", "Automatic updates check"), ("note", "Asks GitHub once a day whether there is a newer release."),
+                ("check", "Show splash screen")),
+    "AI": (("note", "The assistant writes, explains and fixes queries. It is off until you set it up."), ("button", "AI settings…")),
+    "Connections": (("Team connections:", "File shared with your team"),),
+    "Data Editor": (("ResultSet fetch size:", "200"), ("Hide sensitive columns:", "On production connections  ▾")),
+    "SQL Editor": (("Editor and grid font size:", "13.5 px"),),
+    "Appearance": (("Theme:", "Light  ▾"), ("UI font size:", "13.5 px")),
+    "Confirmations": (("check", "Confirm dangerous queries"),),
+    "Keys": (),
+}
+
+
 def preferences(b: B, mode, x, y, page="Appearance"):
-    outer, dlg = scrim_dialog(b, mode, x, y, f"Preferences — {page} — {mode}", 1040, 720)
-    dialog_header(b, dlg, "Preferences", f"User settings › {page}")
+    """references: light-10-preferences, light-11-preferences-appearance, light-12-preferences-keys. The tree has the pages
+    RBeaver has settings for, by DBeaver's names. Changes wait in the dialog until "Apply"; "Cancel" drops them. AI and Keys
+    have no "Restore Defaults" / "Apply": AI opens its own dialog, the key bindings can't be changed yet."""
+    outer, dlg = scrim_dialog(b, mode, x, y, f"Preferences — {page} — {mode}", 900, 600)
     body = b.frame(dlg, "body", sh="fill", sv="fill", layout="horizontal")
-    nav = b.frame(body, "pages", w=220, sv="fill", fill="app_bg", stroke="border", sides="r", layout="vertical",
-                  pad=[8, 6, 8, 6], gap=2)
-    for p, depth in [("Appearance", 0), ("Editors", 0), ("SQL Editor", 1), ("Data Grid", 1), ("Connections", 0),
-                     ("Drivers", 0), ("Keys", 0), ("Network / Proxy", 0), ("Updates", 0)]:
-        on = p == page
-        r = b.frame(nav, p, h=28, sh="fill", fill="selection" if on else None, radius="r", layout="horizontal",
-                    pad=[0, 10, 0, 10 + 14 * depth], cross="center")
-        b.text(r, p, size=12.5, weight=W_SEMI if on else W_REG, color="text" if on else "text_secondary")
-    main = b.frame(body, "content", sh="fill", sv="fill", layout="vertical", pad=20, gap=16)
-    if page == "Appearance":
-        b.text(main, "Theme", size=12, weight=W_SEMI, color="accent", upper=True, spacing=0.6)
-        row = b.frame(main, "themes", sh="fill", sv="hug", layout="horizontal", gap=14)
-        for m, desc in (("Light", "DBeaver Light · default"), ("Dark", "DBeaver Dark")):
-            on = m == mode
-            card = b.frame(row, f"theme/{m}", w=236, sv="hug", fill="elevated", stroke="focus" if on else "border",
-                           radius=6, layout="vertical", pad=10, gap=8)
-            if on:
-                b.cmd("node.set", {"ids": [{"$ref": card}], "props": {"strokeWeight": 2}})
-            prev = b.frame(card, "preview", sh="fill", h=120, fill="app_bg", stroke="border", radius="r",
-                           layout="vertical")
-            b.set_mode(prev, m)
-            b.frame(prev, "menu", sh="fill", h=12, fill="menu_bg", stroke="border", sides="b")
-            pb = b.frame(prev, "body", sh="fill", sv="fill", layout="horizontal")
-            pn = b.frame(pb, "nav", w=56, sv="fill", fill="panel", stroke="border", sides="r", layout="vertical",
-                         pad=6, gap=5)
-            for _ in range(5):
-                b.rect(pn, 40, 4, "text_muted", radius=2)
-            pe = b.frame(pb, "editor", sh="fill", sv="fill", fill="editor_bg", layout="vertical", pad=8, gap=6)
-            for col, wd in (("syn_keyword", 50), ("syn_ident", 90), ("syn_string", 70), ("syn_function", 60)):
-                b.rect(pe, wd, 5, col, radius=2)
-            b.rect(pe, 120, 14, "selection", radius=2)
-            lr = b.frame(card, "label", sh="fill", h=20, layout="horizontal", gap=8, cross="center")
-            b.text(lr, m, size=13, weight=W_SEMI, sh="fill")
-            b.text(lr, desc, size=11.5, color="text_muted")
-        b.text(main, "Fonts & density", size=12, weight=W_SEMI, color="accent", upper=True, spacing=0.6)
-        r = b.frame(main, "fonts", sh="fill", sv="hug", layout="horizontal", gap=12)
-        field(b, r, "UI font", "Inter · 13 px")
-        field(b, r, "Editor & grid font", "JetBrains Mono · 13 px", mono=True)
-        field(b, r, "Row height", "Compact · 24 px", w=200)
-        checkbox(b, main, "Follow system light / dark", False)
-        checkbox(b, main, "Show NULL as [NULL]", True)
-        checkbox(b, main, "Zebra-stripe result rows", True)
-        checkbox(b, main, "Confirm dangerous queries", True)
-        field(b, main, "Hide sensitive columns", "On production connections  ▾", w=260)  # Never / … / Always
-        field(b, main, "Team connections", "File shared with your team", placeholder=True)  # a path; reloaded on leaving
-        checkbox(b, main, "Check for updates automatically", True)
-    else:
-        top = b.frame(main, "keymap", sh="fill", sv="hug", layout="horizontal", gap=12, cross="max")
-        field(b, top, "Keymap", "DBeaver (default)  ▾", w=260)
-        field(b, top, "Filter commands", "Type a command or shortcut…", placeholder=True)
-        warn = b.frame(main, "conflict", sh="fill", h=34, fill="pending", radius="r", layout="horizontal",
-                       pad=[0, 12, 0, 12], gap=8, cross="center")
-        b.icon(warn, "key", color="warning")
-        b.text(warn, "Ctrl+Shift+F is bound twice (Format SQL, Search objects). DBeaver resolves it by focus: "
-                     "editor → Format, navigator → Search.", size=12, color="text")
-        tbl = b.frame(main, "shortcuts", sh="fill", sv="fill", stroke="border", radius="r", layout="vertical")
-        hd = b.frame(tbl, "hd", sh="fill", h=28, fill="grid_header", stroke="border", sides="b", layout="horizontal",
-                     cross="center")
-        for n, w in (("Category", 150), ("Command", 330), ("Shortcut", 220)):
-            c = b.frame(hd, n, w=w, h=28, layout="horizontal", pad=[0, 10, 0, 10], cross="center")
-            b.text(c, n, size=12, weight=W_SEMI)
-        for i, (cat, cmd, keys, conflict) in enumerate(SHORTCUTS[:15]):
-            r = b.frame(tbl, cmd, sh="fill", h=26, fill="grid_alt" if i % 2 else None, stroke="grid_line",
-                        sides="b", layout="horizontal", cross="center")
-            c = b.frame(r, "cat", w=150, h=26, layout="horizontal", pad=[0, 10, 0, 10], cross="center")
-            b.text(c, cat, size=12, color="text_secondary")
-            c = b.frame(r, "cmd", w=330, h=26, layout="horizontal", pad=[0, 10, 0, 10], cross="center")
-            b.text(c, cmd, size=12.5)
-            c = b.frame(r, "keys", w=220, h=26, layout="horizontal", pad=[0, 10, 0, 10], gap=4, cross="center")
-            for k in keys.split("+"):
-                kc = b.frame(c, k, h=18, fill="elevated", stroke="warning" if conflict else "border", radius=3,
-                             layout="horizontal", pad=[0, 5, 0, 5], cross="center", sh="hug")
-                b.text(kc, k, size=11, mono=True, weight=W_MED)
-    dialog_footer(b, dlg, left=("Restore defaults",), right=(("Apply", False), ("Apply and Close", True),
-                                                             ("Cancel", False)))
+    nav = b.frame(body, "pages", w=190, sv="fill", fill="panel", stroke="border", sides="r", layout="vertical",
+                  pad=[8, 0, 0, 0])
+    flt = b.frame(nav, "filter", w=174, h=28, fill="input_bg", stroke="border", radius="r", layout="horizontal",
+                  pad=[0, 8, 0, 8], cross="center")
+    b.text(flt, "type filter text", size=13, color="text_muted")
+    for p, depth in [("General", 0), ("AI", 0), ("Connections", 0), ("▾ Editors", 0), ("Data Editor", 1), ("SQL Editor", 1),
+                     ("▾ User Interface", 0), ("Appearance", 1), ("Confirmations", 1), ("Keys", 1)]:
+        r = b.frame(nav, p, h=25, sh="fill", fill="selection" if p == page else None, layout="horizontal",
+                    pad=[0, 8, 0, 22 + 16 * depth], cross="center")
+        b.text(r, p, size=13)
+    main = b.frame(body, "content", sh="fill", sv="fill", layout="vertical", pad=14, gap=8)
+    b.text(main, page, size=14, weight=W_SEMI)
+    b.frame(main, "separator", sh="fill", h=1, fill="border")
+    for label, value in PREFS[page]:
+        if label == "check":
+            checkbox(b, main, value, True)
+        elif label == "note":
+            b.text(main, value, size=12, color="text_secondary")
+        elif label == "button":
+            button(b, main, value)
+        else:
+            r = b.frame(main, label, sh="fill", h=28, layout="horizontal", cross="center")
+            c = b.frame(r, "label", w=190, h=28, layout="horizontal", cross="center")
+            b.text(c, label, size=13)
+            field(b, r, "", value, w=220)
+    if page == "Keys":
+        b.text(main, "Scheme: DBeaver", size=13)
+        field(b, main, "", "type filter text", placeholder=True)
+        for cat, cmd, keys, _ in [("Category", "Command", "Binding", False)] + list(SHORTCUTS[:15]):
+            r = b.frame(main, cmd, sh="fill", h=25, layout="horizontal", cross="center")
+            for v, w in ((cmd, 300), (keys, 200), (cat, 150)):
+                c = b.frame(r, v, w=w, h=25, layout="horizontal", cross="center")
+                b.text(c, v, size=13, color="text_secondary" if cmd == "Command" else "text")
+    b.frame(main, "spacer", sh="fill", sv="fill")
+    if page not in ("AI", "Keys"):
+        r = b.frame(main, "page buttons", sh="fill", h=28, layout="horizontal", gap=8, main="max")
+        button(b, r, "Restore Defaults")
+        button(b, r, "Apply")
+    dialog_footer(b, dlg, left=(), right=(("Cancel", False), ("Apply and Close", True)))
     return outer
 
 
@@ -2148,9 +2127,9 @@ def build(tokens) -> list[dict]:
             er_form_dialog(b, m, i * STEP, (2 + j) * (1080 + GAP), kind)
         er_menus(b, m, i * STEP, 5 * (1080 + GAP))
     page("Preferences")
-    preferences(b, "Light", 0, 0, "Appearance")
-    preferences(b, "Light", STEP, 0, "Keys")
-    preferences(b, "Dark", 2 * STEP, 0, "Keys")
+    for i, m in enumerate(MODES):
+        for j, p in enumerate(PREFS):
+            preferences(b, m, i * STEP, j * (1080 + GAP), p)
     page("Welcome")
     welcome(b, "Light", 0, 0)
     welcome(b, "Dark", STEP, 0)

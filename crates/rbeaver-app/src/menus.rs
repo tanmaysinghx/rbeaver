@@ -444,7 +444,7 @@ pub fn menu_bar(ui: &mut egui::Ui, s: &mut AppState, wb: &mut Workbench) {
             sub(ui, None, "Navigation", false, |_| {});
             sep(ui);
             if item(ui, None, "Preferences", "", true) {
-                s.dialog = Some(Dialog::Preferences);
+                s.dialog = Some(Dialog::preferences(s));
             }
         });
         top(ui, "Help", 0, |ui| {

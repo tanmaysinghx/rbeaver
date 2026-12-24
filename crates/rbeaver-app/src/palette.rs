@@ -109,7 +109,7 @@ const COMMANDS: &[(&str, &str, Needs, Run)] = &[
     ("Reset Perspective", "", Needs::Nothing, |_, wb, _| wb.reset()),
     ("Light theme", "", Needs::Nothing, |s, _, _| s.set_theme(Theme::Light)),
     ("Dark theme", "", Needs::Nothing, |s, _, _| s.set_theme(Theme::Dark)),
-    ("Preferences", "", Needs::Nothing, |s, _, _| s.dialog = Some(Dialog::Preferences)),
+    ("Preferences", "", Needs::Nothing, |s, _, _| s.dialog = Some(Dialog::preferences(s))),
     ("Show Key Assist", "Shift+Ctrl+L", Needs::Nothing, |s, _, _| s.dialog = Some(Dialog::Shortcuts)),
     ("Check for Updates", "", Needs::Nothing, |s, _, c| s.check_for_updates(true, c)),
 ];

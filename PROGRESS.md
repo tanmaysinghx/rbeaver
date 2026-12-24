@@ -154,7 +154,7 @@ Still to fix (in order):
       drivers don't read them: description, triggers, virtual columns, length, auto increment
 - [ ] FigCraft + app: ER diagram → ref 05
 - [ ] FigCraft + app: Connection wizard ("Select a driver" step, Main / Advanced / Driver properties, "+ SSH, SSL, …") → refs 06–08
-- [ ] FigCraft + app: Preferences (General / Appearance / Keys pages) → refs 10–12
+- [x] FigCraft + app: Preferences (General / Appearance / Keys pages) → refs 10–12. The key bindings are shown, not editable
 - [ ] Workspace gaps: drag-and-drop docking of views, toolbar ▾ menu contents, "Execute in new tab", fetch-all, editor
       horizontal scrollbar, Projects view (drawn without a reference shot), AI Chat is a shell only
 
@@ -397,3 +397,5 @@ Still to fix (in order):
   References, the toolbar at the bottom. New and deleted columns and foreign keys share the diagram's pending changes; "Save" opens
   the script. The Data page is the results grid with everything it can do. The main toolbar (commit, rollback, connection) now
   follows whatever tab is in front, not only scripts. Toolbar buttons have names for screen readers. Shots 13–16, 46–49.
+- 2026-12-24 — Preferences rebuilt after DBeaver's (refs 10–12): tree of pages with a filter, "Restore Defaults" and "Apply" per page.
+  Changes wait for "Apply", "Cancel" drops them (before, everything took effect at once). `rbeaver-app/src/prefs.rs`, shots 50–52.

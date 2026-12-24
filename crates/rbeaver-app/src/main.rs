@@ -21,6 +21,7 @@ mod mock_data;
 mod navigator;
 mod palette;
 mod plan_view;
+mod prefs;
 mod routine;
 mod secrets;
 mod splash;

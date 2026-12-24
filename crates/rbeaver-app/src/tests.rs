@@ -20,6 +20,7 @@ use crate::dialogs::{AboutTab, Dialog};
 use crate::er_edit::{ErForm, New};
 use crate::git::GitForm;
 use crate::mock_data::MockForm;
+use crate::prefs::{Page, PrefsForm};
 use crate::state::{Action, AppState, ExecMode, ResultView, RowEstimate, Tab, TableView};
 
 type App<'a> = Harness<'a, RBeaverApp>;
@@ -379,6 +380,41 @@ fn the_assistant_answers_and_fills_the_editor() {
     h.run_steps(3);
     assert!(st(&mut h).editors[&id].sql.ends_with("SELECT name\nFROM customers;"));
     assert!(!st(&mut h).editors[&id].running, "nothing runs by itself");
+}
+
+/// Nothing changes before "Apply"; Cancel drops the draft.
+#[test]
+fn preferences_wait_for_apply() {
+    let mut h = app();
+    let open = |h: &mut App<'_>, page: Page| {
+        let mut form = PrefsForm::new(st(h));
+        form.page = page;
+        form.draft.fetch_size = 500;
+        form.draft.theme = "dark".into();
+        st(h).dialog = Some(Dialog::Preferences(Box::new(form)));
+        h.run_steps(3);
+    };
+    for (page, name) in
+        [(Page::General, "50-preferences"), (Page::Appearance, "51-preferences-appearance"), (Page::Keys, "52-preferences-keys")]
+    {
+        open(&mut h, page);
+        shot(&mut h, name);
+    }
+    h.get_by_label("Data Editor").click();
+    h.run_steps(2);
+    h.get_by_label("ResultSet fetch size:");
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    let s = st(&mut h);
+    assert!(s.dialog.is_none());
+    assert_eq!((s.settings.fetch_size, s.theme), (200, Theme::Light));
+    open(&mut h, Page::ResultSets);
+    h.get_by_label("Restore Defaults").click();
+    h.run_steps(2);
+    h.get_by_label("Apply and Close").click();
+    h.run_steps(2);
+    let s = st(&mut h);
+    assert_eq!((s.settings.fetch_size, s.theme), (200, Theme::Dark), "only the page's own settings go back");
 }
 
 #[test]
