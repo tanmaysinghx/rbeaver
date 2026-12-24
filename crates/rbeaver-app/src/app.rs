@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::dialogs::{self, Dialog};
 use crate::fit;
-use crate::state::{Action, AppState, ExecMode, Tab};
+use crate::state::{Action, AppState, Closing, ExecMode, Tab};
 use crate::workbench::Workbench;
 use crate::{ai_chat, editor, er, files_view, menus, navigator, palette, routine, splash, table, workbench};
 
@@ -230,7 +230,9 @@ impl RBeaverApp {
                     self.wb.show_view(Tab::AiChat);
                     self.state.ai.focus_input = true;
                 }
-                Action::CloseTab(tab) => {
+                Action::CloseTab(tab) => self.state.ask_close(Closing::Tab(tab)),
+                Action::Close(Closing::Result(id, i)) => self.state.close_result(id, i),
+                Action::Close(Closing::Tab(tab)) => {
                     self.wb.close(tab);
                     match tab {
                         Tab::Editor(id) => {

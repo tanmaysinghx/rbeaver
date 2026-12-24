@@ -927,6 +927,19 @@ def dangerous_query_dialog(b: B, mode, x, y):
     return outer
 
 
+def confirm_close_dialog(b: B, mode, x, y):
+    """Closing (✕, Ctrl+W, File > Close) a result, script, table or diagram with changes that aren't in the database yet.
+    Cancel and Esc keep it open; without such changes nothing is asked."""
+    outer, dlg = scrim_dialog(b, mode, x, y, f"Unsaved changes — {mode}", 480, 170)
+    dialog_header(b, dlg, "Unsaved changes", "")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=8)
+    b.text(body, "“orders 1” has changes that aren't in the database yet. If you close it, they are lost.", size=12.5)
+    r = b.frame(body, "buttons", sh="fill", sv="hug", layout="horizontal", gap=8, main="max")
+    button(b, r, "Cancel")
+    button(b, r, "Close without saving", primary=True)
+    return outer
+
+
 def update_dialog(b: B, mode, x, y):
     """Opened by "Update" at the right end of the main toolbar (shown only while a new release waits, as in
     light-menu-08-help) and by Help > Check for Updates. A progress bar replaces nothing, it appears under the notes.
@@ -2110,6 +2123,7 @@ def build(tokens) -> list[dict]:
         git_dialog(b, m, i * STEP, 11 * (1080 + GAP))
         git_dialog(b, m, i * STEP, 12 * (1080 + GAP), history=True)
         ssh_question_dialog(b, m, i * STEP, 13 * (1080 + GAP))
+        confirm_close_dialog(b, m, i * STEP, 14 * (1080 + GAP))
     page("Table editor")
     table_editor(b, "Light", 0, 0)
     table_editor(b, "Dark", STEP, 0)

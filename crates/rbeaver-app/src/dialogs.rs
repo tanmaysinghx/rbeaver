@@ -5,7 +5,7 @@ use rbeaver_core::{ConnectionConfig, ConnectionType, DriverError, Engine, HostKe
 use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::{Tokens, fonts, theme};
 
-use crate::state::{AppState, DangerQuestion, RowEstimate};
+use crate::state::{AppState, Closing, DangerQuestion, RowEstimate};
 use crate::update::{Method, Status};
 
 /// DBeaver-compatible shortcuts: (category, command, keys).
@@ -112,6 +112,8 @@ enum BrowseTarget {
 pub enum Dialog {
     Connection(Box<ConnForm>),
     ConfirmDelete(String),
+    /// Something with changes that aren't in the database yet is about to be closed.
+    ConfirmClose(Closing),
     /// A new release: what changed, and the button that installs it.
     Update,
     /// Statements that can destroy data, held back until confirmed.
@@ -185,6 +187,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState) {
     let keep = match &mut dialog {
         Dialog::Connection(form) => connection(ctx, s, form, t),
         Dialog::ConfirmDelete(id) => confirm_delete(ctx, s, id.clone(), t),
+        Dialog::ConfirmClose(what) => confirm_close(ctx, s, *what, t),
         Dialog::ConfirmDangerous(q) => confirm_dangerous(ctx, s, q, t),
         Dialog::Update => update_dialog(ctx, s, t),
         Dialog::Preferences(f) => crate::prefs::show(ctx, s, f, t),
@@ -519,6 +522,41 @@ fn confirm_delete(ctx: &egui::Context, s: &mut AppState, id: String, t: &Tokens)
                 .clicked()
             {
                 s.delete_connection(&id);
+                keep = false;
+            }
+            if ui.add(egui::Button::new("Cancel").min_size(Vec2::new(76.0, 28.0))).clicked() {
+                keep = false;
+            }
+        });
+    });
+    keep && !resp.should_close()
+}
+
+/// Ask before closing what holds unsaved changes. Cancel (also Esc) keeps it open.
+fn confirm_close(ctx: &egui::Context, s: &mut AppState, what: Closing, t: &Tokens) -> bool {
+    let name = match what {
+        Closing::Tab(tab) => crate::app::tab_title(s, tab).1,
+        Closing::Result(id, i) => s.editors.get(&id).map(|d| d.result_name(i)).unwrap_or_default(),
+    };
+    let mut keep = true;
+    let resp = egui::Modal::new(egui::Id::new("confirm-close")).frame(modal_frame(ctx, t)).show(ctx, |ui| {
+        ui.set_width(440.0);
+        if header(ui, t, "Unsaved changes", "") {
+            keep = false;
+        }
+        ui.add_space(12.0);
+        ui.label(format!("“{name}” has changes that aren't in the database yet. If you close it, they are lost."));
+        ui.add_space(16.0);
+        hairline(ui, t.border);
+        ui.add_space(12.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let close = egui::Button::new(RichText::new("Close without saving").color(t.on_accent).font(fonts::semibold(12.5)))
+                .fill(t.danger)
+                .stroke(egui::Stroke::NONE)
+                .min_size(Vec2::new(80.0, 28.0));
+            if ui.add(close).clicked() {
+                s.actions.push(crate::state::Action::Close(what));
                 keep = false;
             }
             if ui.add(egui::Button::new("Cancel").min_size(Vec2::new(76.0, 28.0))).clicked() {

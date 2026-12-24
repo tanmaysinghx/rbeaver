@@ -276,12 +276,16 @@ fn header(
 ) -> HeaderOut {
     let mut out = HeaderOut::default();
     let r = ui.max_rect();
+    // first, so that it lies under the tabs and buttons: egui gives a click to the last widget under the pointer
+    if ui.interact(r, ui.id().with("hdr-bg"), Sense::click()).clicked() {
+        out.clicked = true;
+    }
     let p = ui.painter().clone();
     p.rect_filled(r.shrink(1.0), 0.0, t.app_bg);
     p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, t.border));
     let font = egui::FontId::proportional(fonts::UI_SIZE);
     let mut x = r.left() + 1.0;
-    let closable = |tab: Tab| editors || matches!(tab, Tab::Navigator | Tab::Files | Tab::AiChat);
+    let closable = |tab: Tab| editors || matches!(tab, Tab::Navigator | Tab::Files | Tab::AiChat) || tab == active;
     let pad = |tab: Tab| 8.0 + 16.0 + 6.0 + if closable(tab) { 22.0 } else { 10.0 };
     let titles: Vec<(Icon, String)> = tabs.iter().map(|tab| crate::app::tab_title(s, *tab)).collect();
     let natural: Vec<f32> = tabs
@@ -319,6 +323,7 @@ fn header(
         let tr = Rect::from_min_size(pos2(x, r.top() + 1.0), Vec2::new(w, HEADER_H - 2.0));
         let resp = ui.interact(tr, ui.id().with(("tab", format!("{tab:?}"))), Sense::click());
         let selected = tab == active;
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, title));
         if selected {
             p.rect_filled(tr, 0.0, t.tab_active);
             p.vline(tr.right() - 0.5, tr.y_range(), Stroke::new(1.0, t.border));
@@ -333,7 +338,12 @@ fn header(
         p.galley(pos2(tr.left() + 30.0, tr.center().y - g.size().y / 2.0), g.clone(), t.text);
         let dirty = editors && matches!(tab, Tab::Editor(id) if s.editors.get(&id).is_some_and(|d| d.is_dirty() || d.running));
         let cr = Rect::from_center_size(pos2(tr.right() - 12.0, tr.center().y), Vec2::splat(14.0));
-        let cresp = ui.interact(cr, ui.id().with(("close", format!("{tab:?}"))), Sense::click());
+        let cresp = ui.interact(
+            cr.expand(3.0),
+            ui.id().with(("close", format!("{tab:?}"))),
+            if closable { Sense::click() } else { Sense::hover() },
+        );
+        cresp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, closable, format!("Close {title}")));
         if closable && (cresp.hovered() || (!dirty && (selected || resp.hovered()))) {
             icons::paint(&p, cr.shrink(2.0), Icon::Close, if cresp.hovered() { t.danger } else { t.text });
         } else if dirty {
@@ -392,6 +402,7 @@ fn header(
         rx -= 27.0;
         let resp =
             ui.interact(br, ui.id().with(("hdr-btn", tip)), if enabled { Sense::click() } else { Sense::hover() }).on_hover_text(tip);
+        resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tip));
         if resp.hovered() && enabled {
             p.rect_filled(br, t.radius, t.elevated);
         }
@@ -421,9 +432,6 @@ fn header(
             btn(Icon::Gear, "Configure Columns", t.accent, false);
         }
         Stack::Editors | Stack::Right => {}
-    }
-    if ui.interact(r, ui.id().with("hdr-bg"), Sense::click()).clicked() {
-        out.clicked = true;
     }
     out
 }

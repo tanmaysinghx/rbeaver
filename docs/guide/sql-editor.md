@@ -11,7 +11,7 @@ Press `Ctrl+]` for a new script. It runs on the connection shown in the toolbar;
 | The statement under the caret, or the selected text | `Ctrl+Enter` |
 | The whole script | `Alt+X` |
 
-Bars at the left of the text show where each statement begins and ends. Each result gets a tab of its own below the script. If the connection isn't open, RBeaver opens it first.
+Bars at the left of the text show where each statement begins and ends. Each result gets a tab of its own below the script; the ✕ on a tab closes that result. If the connection isn't open, RBeaver opens it first.
 
 To stop a running query, press `Ctrl+Shift+Backspace` or choose **SQL Editor ▸ Cancel active query**. The rest of the window keeps working while a query runs.
 

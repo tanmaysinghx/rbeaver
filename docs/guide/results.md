@@ -38,6 +38,8 @@ You can edit a result when RBeaver can tell which row is which:
 - **Save** sends everything in one transaction: either all changes are applied or none.
 - **Cancel** drops the changes.
 
+If you close a tab while changed rows aren't saved yet, RBeaver asks first.
+
 ## Export
 
 **Export data**, below the grid, copies the rows or saves them to a file:

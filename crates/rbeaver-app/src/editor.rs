@@ -11,7 +11,7 @@ use rbeaver_ui::{Tokens, fonts, grid, highlight, theme};
 
 use crate::export::{self, FileKind};
 use crate::fit;
-use crate::state::{AppState, Completion, EditorDoc, Presentation, ResultView};
+use crate::state::{AppState, Closing, Completion, EditorDoc, Presentation, ResultView};
 
 /// DBeaver's SQL editor gutter: statement bars and fold markers, no line numbers (DBeaver's default).
 const GUTTER: i8 = 45;
@@ -63,6 +63,7 @@ enum ResAction {
     Copy(usize, Format),
     SaveAs(usize, FileKind),
     InsertSql(String),
+    CloseResult(usize),
     ClearHistory,
 }
 
@@ -116,7 +117,7 @@ fn show(ui: &mut egui::Ui, s: &mut AppState, id: u64, only_data: bool) {
             open_completion(doc, cat);
         }
         let mut show_results = |ui: &mut egui::Ui, doc: &mut EditorDoc, actions: &mut Vec<ResAction>| {
-            results(ui, doc, t, id, engine, history, history_filter, &mut settings.fetch_size, actions)
+            results(ui, doc, t, id, engine, history, history_filter, &mut settings.fetch_size, !only_data, actions)
         };
         if only_data {
             egui::CentralPanel::default().frame(egui::Frame::new().fill(t.editor_chrome)).show(ui, |ui| {
@@ -186,6 +187,7 @@ fn show(ui: &mut egui::Ui, s: &mut AppState, id: u64, only_data: bool) {
                     doc.set_cursor = Some(doc.sql.len());
                 }
             }
+            ResAction::CloseResult(i) => s.ask_close(Closing::Result(id, i)),
             ResAction::ClearHistory => s.clear_history(),
         }
     }
@@ -198,11 +200,27 @@ const SIDE_W: f32 = 34.0;
 fn icon_button(ui: &mut egui::Ui, rect: Rect, icon: Icon, color: egui::Color32, tip: &str, enabled: bool) -> egui::Response {
     let t = theme::tokens(ui.ctx());
     let resp = ui.interact(rect, ui.id().with(("ib", tip)), if enabled { Sense::click() } else { Sense::hover() }).on_hover_text(tip);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tip));
     if resp.hovered() && enabled {
         ui.painter().rect_filled(rect, t.radius, t.elevated);
     }
     let c = if enabled { color } else { t.icon_secondary };
     icons::paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(16.0)), icon, c);
+    resp
+}
+
+/// The ✕ of a tab; register it after the tab itself, so that it lies on top.
+fn close_button(ui: &egui::Ui, center: egui::Pos2, name: &str, enabled: bool) -> egui::Response {
+    let t = theme::tokens(ui.ctx());
+    let r = Rect::from_center_size(center, Vec2::splat(20.0));
+    let resp = ui.interact(r, ui.id().with(name), if enabled { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, name));
+    let color = match enabled {
+        false => t.icon_secondary,
+        true if resp.hovered() => t.danger,
+        true => t.text,
+    };
+    icons::paint(ui.painter(), Rect::from_center_size(center, Vec2::splat(10.0)), Icon::Close, color);
     resp
 }
 
@@ -493,6 +511,7 @@ fn results(
     history: &History,
     history_filter: &mut String,
     fetch_size: &mut usize,
+    closable: bool,
     actions: &mut Vec<ResAction>,
 ) {
     let font = egui::FontId::proportional(fonts::UI_SIZE);
@@ -504,16 +523,13 @@ fn results(
             let mut x = r.left() + 2.0;
             for i in 0..doc.results.len() {
                 let res = &doc.results[i];
-                let name = match doc.meta.get(i).and_then(|m| m.source.as_ref()) {
-                    Some(src) if res.is_query() => format!("{} {}", src.table, i + 1),
-                    _ if doc.meta.get(i).is_some_and(|m| m.plan.is_some()) => format!("Execution plan - {}", i + 1),
-                    _ if res.is_query() => format!("Results {}", i + 1),
-                    _ => format!("Statistics {}", i + 1),
-                };
-                let g = ui.painter().layout_no_wrap(name, font.clone(), t.text);
-                let tr = Rect::from_min_size(pos2(x, r.top() + 1.0), Vec2::new(g.size().x + 54.0, RES_TABS_H - 1.0));
+                let name = doc.result_name(i);
+                let g = ui.painter().layout_no_wrap(name.clone(), font.clone(), t.text);
+                let width = g.size().x + if closable { 54.0 } else { 36.0 };
+                let tr = Rect::from_min_size(pos2(x, r.top() + 1.0), Vec2::new(width, RES_TABS_H - 1.0));
                 let resp = ui.interact(tr, ui.id().with(("res-tab", i)), Sense::click());
                 let active = doc.view == ResultView::Result(i);
+                resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, active, &name));
                 let p = ui.painter();
                 if active {
                     p.rect_filled(tr, 0.0, t.tab_active);
@@ -531,8 +547,13 @@ fn results(
                     t.accent,
                 );
                 p.galley(pos2(tr.left() + 25.0, tr.center().y - g.size().y / 2.0), g, t.text);
-                let cr = Rect::from_center_size(pos2(tr.right() - 13.0, tr.center().y), Vec2::splat(14.0));
-                icons::paint(p, cr.shrink(2.0), Icon::Close, t.text);
+                if closable {
+                    // not while rows are on their way: they are matched to their result by its position
+                    let at = pos2(tr.right() - 13.0, tr.center().y);
+                    if close_button(ui, at, &format!("Close {name}"), !doc.running).clicked() {
+                        actions.push(ResAction::CloseResult(i));
+                    }
+                }
                 if resp.clicked() {
                     doc.view = ResultView::Result(i);
                     doc.grid = Default::default();
@@ -1064,12 +1085,12 @@ fn value_panel(ui: &mut egui::Ui, doc: &mut EditorDoc, t: &Tokens, i: usize) {
     p.rect(tr, 0.0, t.tab_active, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
     icons::paint(&p, Rect::from_center_size(pos2(tr.left() + 13.0, tr.center().y), Vec2::splat(15.0)), Icon::Record, t.accent);
     p.galley(pos2(tr.left() + 26.0, tr.center().y - g.size().y / 2.0), g, t.text);
-    let cr = Rect::from_center_size(pos2(tr.right() - 12.0, tr.center().y), Vec2::splat(14.0));
-    if ui.interact(cr, ui.id().with("value-close"), Sense::click()).clicked() {
+    let minimize = Rect::from_center_size(pos2(hr.right() - 14.0, hr.center().y), Vec2::splat(22.0));
+    let closed = close_button(ui, pos2(tr.right() - 12.0, tr.center().y), "Close Value", true).clicked();
+    if icon_button(ui, minimize, Icon::Minimize, t.text, "Hide the panel", true).clicked() || closed {
         doc.value_panel = false;
+        doc.value_panel_forced = false;
     }
-    icons::paint(&p, cr.shrink(2.0), Icon::Close, t.text);
-    icons::paint(&p, Rect::from_center_size(pos2(hr.right() - 14.0, hr.center().y), Vec2::splat(14.0)), Icon::Minimize, t.text);
     // toolbar: Save ▾ (save value to file: not yet) and the kebab
     let (bar, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 28.0), Sense::hover());
     icons::paint(&p, Rect::from_center_size(pos2(bar.left() + 12.0, bar.center().y), Vec2::splat(15.0)), Icon::Save, t.success);

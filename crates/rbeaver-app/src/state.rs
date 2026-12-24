@@ -140,6 +140,48 @@ impl EditorDoc {
     pub fn is_dirty(&self) -> bool {
         self.script.is_some() && self.sql != self.saved
     }
+
+    /// Changed rows that aren't in the database yet.
+    fn has_row_changes(&self) -> bool {
+        self.meta.iter().any(|m| !m.changes.is_empty())
+    }
+
+    /// The title of a result's tab.
+    pub fn result_name(&self, i: usize) -> String {
+        let query = self.results.get(i).is_some_and(|r| r.is_query());
+        let meta = self.meta.get(i);
+        let kind = match meta.and_then(|m| m.source.as_ref()) {
+            Some(src) if query => src.table.as_str(),
+            _ if meta.is_some_and(|m| m.plan.is_some()) => "Execution plan -",
+            _ if query => "Results",
+            _ => "Statistics",
+        };
+        format!("{kind} {}", i + 1)
+    }
+
+    /// Close a result; the one on screen stays there, or its neighbour takes its place.
+    fn close_result(&mut self, i: usize) {
+        if self.running || i >= self.results.len() {
+            return;
+        }
+        self.results.remove(i);
+        self.meta.remove(i);
+        if let ResultView::Result(shown) = self.view {
+            if shown == i {
+                self.grid = GridState::default();
+            }
+            let shown = if shown > i { shown - 1 } else { shown };
+            self.view = ResultView::Result(shown.min(self.results.len().saturating_sub(1)));
+        }
+    }
+}
+
+/// What is about to be closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Closing {
+    Tab(Tab),
+    /// A result of an editor.
+    Result(u64, usize),
 }
 
 pub enum ConnState {
@@ -204,7 +246,10 @@ pub enum Action {
         conn: String,
         schema: Option<String>,
     },
+    /// Close a tab, asking first if that loses changes.
     CloseTab(Tab),
+    /// Close it whatever it holds.
+    Close(Closing),
     /// Bring up the AI Chat view, ready to type.
     ShowAi,
 }
@@ -967,6 +1012,29 @@ impl AppState {
             })
             .collect();
         self.dialog = Some(crate::dialogs::Dialog::ConfirmDangerous(DangerQuestion { id, editor, conn, statements, items }));
+    }
+
+    /// Close something, asking first if that loses changes which aren't in the database yet.
+    pub fn ask_close(&mut self, what: Closing) {
+        let rows = |id: &u64| self.editors.get(id).is_some_and(|d| d.has_row_changes());
+        let loses = match &what {
+            Closing::Tab(Tab::Editor(id)) => rows(id),
+            Closing::Tab(Tab::Table(id)) => self.tables.get(id).and_then(|t| t.data.as_ref()).is_some_and(rows),
+            Closing::Tab(Tab::Er(id)) => self.diagrams.get(id).is_some_and(|d| !d.edits.is_empty()),
+            Closing::Tab(_) => false,
+            Closing::Result(id, i) => self.editors.get(id).and_then(|d| d.meta.get(*i)).is_some_and(|m| !m.changes.is_empty()),
+        };
+        if loses {
+            self.dialog = Some(crate::dialogs::Dialog::ConfirmClose(what));
+        } else {
+            self.actions.push(Action::Close(what));
+        }
+    }
+
+    pub fn close_result(&mut self, editor: u64, i: usize) {
+        if let Some(doc) = self.editors.get_mut(&editor) {
+            doc.close_result(i);
+        }
     }
 
     /// Run `statements` for `editor` on its connection (connecting first if needed).
