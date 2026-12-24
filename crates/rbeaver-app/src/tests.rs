@@ -16,6 +16,7 @@ use rbeaver_ui::Theme;
 use crate::app::RBeaverApp;
 use crate::compare::{CompareForm, Place};
 use crate::dialogs::{AboutTab, Dialog};
+use crate::git::GitForm;
 use crate::mock_data::MockForm;
 use crate::state::{Action, AppState, ExecMode, ResultView, RowEstimate, Tab, TableView};
 
@@ -470,6 +471,69 @@ fn compares_schemas_and_data() {
     let script = compare(&mut h, "categories").expect("one row differs");
     assert_eq!(script.matches("UPDATE").count(), 1, "{script}");
     assert!(!script.contains("DELETE"), "deleting has to be ticked: {script}");
+}
+
+#[test]
+fn commits_scripts_from_the_files_view() {
+    let mut h = app();
+    let dir = st(&mut h).scripts().unwrap().dir().to_path_buf();
+    let _ = std::fs::remove_dir_all(&dir);
+    crate::git::tests::repo(&dir);
+    std::fs::write(dir.join("Report.sql"), "SELECT 1;\nSELECT 2;\n").unwrap();
+    st(&mut h).dialog = Some(Dialog::Git(GitForm::new(&dir, false, None)));
+    h.run_steps(3);
+    if let Some(Dialog::Git(f)) = &mut st(&mut h).dialog {
+        f.message = "Add the report".into();
+    }
+    h.run_steps(2);
+    let (a, b) = (h.get_by_label("+SELECT 1;").rect(), h.get_by_label("+SELECT 2;").rect());
+    assert!(b.top() > a.top() && b.left() == a.left(), "one line below the other: {a} {b}");
+    shot(&mut h, "41-git-commit");
+    h.get_by_label("Commit").click();
+    h.run_steps(3);
+    assert_eq!(st(&mut h).toast.clone().map(|t| t.0).as_deref(), Some("Committed 1 script"));
+    st(&mut h).dialog = Some(Dialog::Git(GitForm::new(&dir, true, Some("Report.sql".into()))));
+    h.run_steps(3);
+    shot(&mut h, "42-git-history");
+    h.get_by_label("Open this version").click();
+    h.run_steps(3);
+    assert!(st(&mut h).editors.values().any(|d| d.title.starts_with("Report (") && d.sql.contains("SELECT 2")));
+}
+
+#[test]
+fn team_connections_stay_in_their_file() {
+    let (dir, other) = (temp_dir(), temp_dir());
+    let file = dir.join("team.toml");
+    let team_file = file.to_string_lossy().into_owned();
+    let mut a = AppState::rooted(&dir);
+    a.settings.team_file = team_file.clone();
+    let mut c = ConnectionConfig::new("Shared", Engine::Postgres);
+    (c.host, c.user, c.password) = ("db.example.com".into(), "asha".into(), "hunter2".into());
+    let id = c.id.clone();
+    a.add_connection(c);
+    a.share_with_team(&id);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("db.example.com") && !text.contains("asha") && !text.contains("hunter2"), "{text}");
+
+    let mut b = AppState::rooted(&other);
+    b.settings.team_file = team_file;
+    b.load_team();
+    let shared = b.connections[0].clone();
+    assert!(shared.team);
+    b.delete_connection(&shared.id);
+    assert_eq!(b.connections.len(), 1, "it can only be removed from the file");
+    b.save_connections();
+    assert!(rbeaver_core::config::load_connections(b.paths.as_ref().unwrap()).unwrap().is_empty());
+    // a copy with an own user name hides the team's version, until it is deleted
+    b.add_connection(ConnectionConfig { user: "ben".into(), team: false, ..shared.clone() });
+    b.load_team();
+    assert_eq!((b.connections.len(), b.connections[0].user.as_str()), (1, "ben"));
+    b.delete_connection(&shared.id);
+    assert_eq!((b.connections.len(), b.connections[0].team), (1, true));
+    // another server gets another id, and with it no saved password
+    std::fs::write(&file, text.replace("db.example.com", "evil.example.com")).unwrap();
+    b.load_team();
+    assert_ne!(b.connections[0].id, shared.id);
 }
 
 #[test]

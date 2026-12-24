@@ -197,7 +197,20 @@ fn run(args: &[String], input: Option<&mut dyn Read>, out: &mut dyn Write, notes
         Some(dir) => Paths::rooted(dir),
         None => Paths::platform().map_err(|e| Fail::Run(e.to_string()))?,
     };
-    let connections = config::load_connections(&paths).map_err(|e| Fail::Run(e.to_string()))?;
+    let mut connections = config::load_connections(&paths).map_err(|e| Fail::Run(e.to_string()))?;
+    let team = config::load_settings(&paths).map(|s| s.team_file).unwrap_or_default();
+    if !team.trim().is_empty() {
+        match config::load_team(Path::new(team.trim())) {
+            Ok(team) => {
+                for c in team {
+                    if !connections.iter().any(|o| o.id == c.id) {
+                        connections.push(c);
+                    }
+                }
+            }
+            Err(e) => writeln!(notes, "The team's connections are missing: {e}").map_err(|e| Fail::Run(e.to_string()))?,
+        }
+    }
     let io = |e: std::io::Error| Fail::Run(e.to_string());
     let connect = |name: &str| -> Result<_, Fail> {
         let mut cfg = find(&connections, name)?.clone();

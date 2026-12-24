@@ -339,6 +339,7 @@ impl AppState {
         {
             s.save_connections();
         }
+        s.load_team();
         s
     }
 
@@ -346,6 +347,7 @@ impl AppState {
     pub fn rooted(dir: &std::path::Path) -> Self {
         let mut s = Self::with_paths(Some(Paths::rooted(dir)), Box::<Memory>::default());
         s.show_splash = false;
+        s.load_team();
         s
     }
 
@@ -587,7 +589,9 @@ impl AppState {
         }
     }
 
-    pub fn add_connection(&mut self, cfg: ConnectionConfig) {
+    pub fn add_connection(&mut self, mut cfg: ConnectionConfig) {
+        // a changed team connection becomes the user's own
+        cfg.team = false;
         if !cfg.password.is_empty()
             && let Err(e) = self.secrets.set(&cfg.id, &cfg.password)
         {
@@ -610,7 +614,44 @@ impl AppState {
         self.refresh_masks();
     }
 
+    /// Read the team's connections again. A connection the user has changed is their own and hides the team's version.
+    pub fn load_team(&mut self) {
+        let file = self.settings.team_file.trim().to_string();
+        let team = if file.is_empty() {
+            Vec::new()
+        } else {
+            config::load_team(std::path::Path::new(&file)).unwrap_or_else(|e| {
+                self.toast = Some((format!("Couldn't read the team's connections: {e}"), false));
+                Vec::new()
+            })
+        };
+        let gone: Vec<String> =
+            self.connections.iter().filter(|c| c.team && !team.iter().any(|t| t.id == c.id)).map(|c| c.id.clone()).collect();
+        for id in &gone {
+            self.disconnect(id);
+        }
+        self.connections.retain(|c| !c.team);
+        for c in team {
+            if self.connection(&c.id).is_none() {
+                self.connections.push(c);
+            }
+        }
+    }
+
+    pub fn share_with_team(&mut self, id: &str) {
+        let Some(c) = self.connection(id) else { return };
+        let name = c.name.clone();
+        self.toast = Some(match config::share_with_team(std::path::Path::new(self.settings.team_file.trim()), c) {
+            Ok(()) => (format!("Added {name} to the team's file, without user name and password"), true),
+            Err(e) => (format!("Couldn't write the team's file: {e}"), false),
+        });
+    }
+
     pub fn delete_connection(&mut self, id: &str) {
+        if self.connection(id).is_some_and(|c| c.team) {
+            self.toast = Some(("This connection comes from the team's file; remove it there.".into(), false));
+            return;
+        }
         self.disconnect(id);
         self.secrets.delete(id);
         self.secrets.delete(&secrets::ssh_key(id));
@@ -621,6 +662,8 @@ impl AppState {
             }
         }
         self.save_connections();
+        // the team's version of a connection the user had changed
+        self.load_team();
     }
 
     pub fn new_editor(&mut self, conn: Option<String>, title: String, sql: String) -> u64 {

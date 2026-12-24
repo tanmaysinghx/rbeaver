@@ -6,6 +6,8 @@ use egui::{Align2, Rect, Sense, Stroke, Vec2, pos2};
 use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::{Tokens, fonts, theme};
 
+use crate::dialogs::Dialog;
+use crate::git::GitForm;
 use crate::state::{Action, AppState};
 
 const ROW_H: f32 = 25.0;
@@ -89,6 +91,16 @@ fn resource_folders(ui: &mut egui::Ui, s: &mut AppState, t: &Tokens, prefix: &st
                 s.expanded.insert(key.clone());
             }
         }
+        if name == "Scripts" {
+            resp.context_menu(|ui| {
+                if ui.button("Commit…").clicked() {
+                    git(s, false, None);
+                }
+                if ui.button("Show in History").clicked() {
+                    git(s, true, None);
+                }
+            });
+        }
         if !open {
             continue;
         }
@@ -113,9 +125,22 @@ fn resource_folders(ui: &mut egui::Ui, s: &mut AppState, t: &Tokens, prefix: &st
                         open_script(s, f.path.clone(), conn.clone());
                         ui.close();
                     }
+                    ui.separator();
+                    if ui.button("Show in History").clicked() {
+                        git(s, true, Some(format!("{}.sql", f.name)));
+                    }
                 });
             }
         }
+    }
+}
+
+/// Open the dialog for committing the scripts, or for their history.
+fn git(s: &mut AppState, history: bool, file: Option<String>) {
+    // what is on screen is what gets committed
+    s.save_all_scripts();
+    if let Some(store) = s.scripts() {
+        s.dialog = Some(Dialog::Git(GitForm::new(store.dir(), history, file)));
     }
 }
 

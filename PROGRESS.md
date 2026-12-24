@@ -81,7 +81,7 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
 - [~] Working AI assistant in the AI Chat panel (schema-aware; write / explain / fix queries; key in the OS keychain).
       **Tested against a mock service only: no real request has been sent yet**
 - [x] Command palette `Ctrl+3` (actions, tables, scripts)
-- [ ] Git for the Scripts folder (commit, diff, history)
+- [x] Git for the Scripts folder (commit, diff, history)
 - [x] Schema compare → generated ALTER migration (tested on SQLite; the statements for the other engines in unit tests only)
 - [x] Data compare between two tables
 - [ ] Editable ER diagram → DDL
@@ -95,7 +95,7 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
       server; **installing a real update has never been run, nothing is published yet**
 - [ ] Plugin system (WebAssembly drivers / tools)
 - [x] `rbeaver-cli` companion (query / export with saved connections)
-- [ ] Shared team connection profiles (no secrets) via a file in git
+- [x] Shared team connection profiles (no secrets) via a file in git
 
 ## UI bug pass (resume here)
 QA run of the real app at 1280×900 on Xvfb (`--portable` scratch profile). Fixed so far:
@@ -370,3 +370,7 @@ Still to fix (in order):
   MySQL, Oracle and ClickHouse were never run on a server. CHECK rules, triggers, views and identity columns aren't compared.
 - 2026-12-24 — An SSH test could hang: the port it took for "nothing listens here" went to another test. It now keeps the port. Seen while
   looking: a server that accepts the connection but never answers still leaves RBeaver on "Connecting" without a time limit.
+- 2026-12-24 — Git for the Scripts folder: commit chosen scripts, see their changes and history, open an older version. Uses the installed
+  `git`; pushing and fetching are left to the user's own tools.
+- 2026-12-24 — Team connections from a shared file (Preferences), also in `rbeaver-cli`. The file never holds passwords or user names. A
+  password saved for a team connection is tied to its server and security settings, so changing the file can't send it elsewhere.

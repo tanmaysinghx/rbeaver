@@ -341,6 +341,9 @@ pub struct ConnectionConfig {
     /// Kept in memory only for this session; never written to the TOML file.
     #[serde(skip)]
     pub password: String,
+    /// Comes from the team's file (see [`crate::config::load_team`]) and isn't saved with the user's own.
+    #[serde(skip)]
+    pub team: bool,
 }
 
 impl ConnectionConfig {
@@ -360,6 +363,7 @@ impl ConnectionConfig {
             ssh: SshConfig::default(),
             oracle: OracleConfig::default(),
             password: String::new(),
+            team: false,
         }
     }
 

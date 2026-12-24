@@ -1038,6 +1038,30 @@ def compare_dialog(b: B, mode, x, y, data=False):
     return outer
 
 
+def git_dialog(b: B, mode, x, y, history=False):
+    """"Commit…" and "Show in History" (EGit's names) in the context menu of the Scripts folder in the Files view; the
+    history also of one script, where "Open this version" opens it in a new editor. Without a repository there is only
+    "Create Git repository"."""
+    title = "History" if history else "Commit changes"
+    outer, dlg = scrim_dialog(b, mode, x, y, f"{title} — {mode}", 860, 400 if history else 520)
+    dialog_header(b, dlg, title, "Report.sql" if history else "Scripts")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=10)
+    r = b.frame(body, "split", sh="fill", h=320 if not history else 240, layout="horizontal", gap=8)
+    lst = b.frame(r, "list", w=270, sv="fill", layout="vertical", gap=6)
+    if history:
+        b.text(lst, "Add the report", size=12.5)
+        b.text(lst, "2026-12-24 20:12 · Asha", size=11, color="text_muted")
+    else:
+        checkbox(b, lst, "Report.sql   new")
+    diff = b.frame(r, "diff", sh="fill", sv="fill", fill="editor_bg", stroke="border", layout="vertical", pad=6)
+    b.text(diff, "+SELECT 1;", size=12, color="success")
+    if not history:
+        field(b, body, "Commit message", "Add the report")
+    dialog_footer(b, dlg, left=(), right=(("Close", False), ("Open this version", True)) if history else
+                  (("Cancel", False), ("Commit", True)))
+    return outer
+
+
 def oracle_settings(b: B, mode, x, y, kind="Basic"):
     """DBeaver's Oracle page: Connection Type (Basic / TNS / Custom) decides the fields above the sign-in block.
     No SSL tab: TLS is chosen in the TNS entry or the custom connect string (tcps). SSH is offered for Basic only."""
@@ -1398,6 +1422,7 @@ def preferences(b: B, mode, x, y, page="Appearance"):
         checkbox(b, main, "Zebra-stripe result rows", True)
         checkbox(b, main, "Confirm dangerous queries", True)
         field(b, main, "Hide sensitive columns", "On production connections  ▾", w=260)  # Never / … / Always
+        field(b, main, "Team connections", "File shared with your team", placeholder=True)  # a path; reloaded on leaving
         checkbox(b, main, "Check for updates automatically", True)
     else:
         top = b.frame(main, "keymap", sh="fill", sv="hug", layout="horizontal", gap=12, cross="max")
@@ -2030,6 +2055,8 @@ def build(tokens) -> list[dict]:
         mock_data_dialog(b, m, i * STEP, 8 * (1080 + GAP))
         compare_dialog(b, m, i * STEP, 9 * (1080 + GAP))
         compare_dialog(b, m, i * STEP, 10 * (1080 + GAP), data=True)
+        git_dialog(b, m, i * STEP, 11 * (1080 + GAP))
+        git_dialog(b, m, i * STEP, 12 * (1080 + GAP), history=True)
     page("Table editor")
     table_editor(b, "Light", 0, 0)
     table_editor(b, "Dark", STEP, 0)

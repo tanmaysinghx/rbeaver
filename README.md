@@ -39,6 +39,8 @@ keeps everything you already know, so there's nothing to relearn, and replaces w
 - Connections tree: databases → schemas → tables, views, indexes, functions, sequences and triggers, with a filter box
   and a "connected only" toggle.
 - TLS (PostgreSQL, MySQL, MariaDB) and SSH tunnels, set up on DBeaver's own connection tabs.
+- Team connections: name a shared file in **Preferences** (for example in a Git repository) and its connections appear next to
+  your own. The file never holds passwords or user names.
 - Passwords live in the OS keychain (Secret Service, macOS Keychain, Windows Credential Manager), never in config files.
 - Import your existing connections from DBeaver (File ▸ Import).
 
@@ -49,6 +51,7 @@ keeps everything you already know, so there's nothing to relearn, and replaces w
 - Execute the statement under the caret (`Ctrl+Enter`) or the whole script (`Alt+X`), explain plan, cancel.
 - Scripts are real `.sql` files (`Script.sql`, `Script-1.sql`, …), listed under **Files ▸ Scripts**.
 - Execution log and persistent, searchable query history.
+- Commit your scripts to Git, see what changed and open older versions (menu of the **Scripts** folder).
 
 **Results**
 - Virtualised grid with DBeaver's look: row numbers, type badges, thousands separators, sorting, resizable columns.

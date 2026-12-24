@@ -117,6 +117,7 @@ pub enum Dialog {
     AiSettings(AiForm),
     MockData(crate::mock_data::MockForm),
     Compare(Box<crate::compare::CompareForm>),
+    Git(crate::git::GitForm),
     Shortcuts,
     About(AboutTab),
 }
@@ -175,6 +176,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState) {
         Dialog::AiSettings(f) => ai_settings(ctx, s, f, t),
         Dialog::MockData(f) => crate::mock_data::show(ctx, s, f, t),
         Dialog::Compare(f) => crate::compare::show(ctx, s, f, t),
+        Dialog::Git(f) => crate::git::show(ctx, s, f, t),
         Dialog::Shortcuts => shortcuts_dialog(ctx, t),
         Dialog::About(tab) => about(ctx, s, tab, t),
     };
@@ -1648,6 +1650,17 @@ fn preferences(ctx: &egui::Context, s: &mut AppState, t: &Tokens) -> bool {
             if *mask != before {
                 changed = true;
                 s.refresh_masks();
+            }
+            ui.end_row();
+            ui.label(RichText::new("Team connections").color(t.text_secondary));
+            let team =
+                ui.add(egui::TextEdit::singleline(&mut s.settings.team_file).hint_text("File shared with your team").desired_width(420.0));
+            if team
+                .on_hover_text("A connections.toml that your team keeps together, for example in Git. It never holds passwords.")
+                .lost_focus()
+            {
+                changed = true;
+                s.load_team();
             }
             ui.end_row();
             ui.label(RichText::new("Updates").color(t.text_secondary));

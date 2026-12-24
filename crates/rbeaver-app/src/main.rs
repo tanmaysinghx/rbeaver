@@ -13,6 +13,7 @@ mod er;
 mod export;
 mod files_view;
 mod fit;
+mod git;
 mod menus;
 mod mock_data;
 mod navigator;

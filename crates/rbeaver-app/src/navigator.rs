@@ -24,6 +24,7 @@ enum NavAction {
     Refresh(String),
     Edit(String),
     Delete(String),
+    Share(String),
     NewScript(String),
     OpenData {
         conn: String,
@@ -142,7 +143,7 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
             if resp.double_clicked() && state.is_none() {
                 actions.push(NavAction::Connect(key.clone()));
             }
-            conn_menu(&resp, &c, state.is_some(), &mut actions);
+            conn_menu(&resp, &c, state.is_some(), !s.settings.team_file.is_empty(), &mut actions);
             if !open {
                 continue;
             }
@@ -200,6 +201,7 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
             NavAction::OpenTable { conn, schema, table } => s.actions.push(Action::OpenTable { conn, schema, table }),
             NavAction::OpenRoutine { conn, schema, name } => s.actions.push(Action::OpenRoutine { conn, schema, name }),
             NavAction::OpenEr { conn, schema } => s.actions.push(Action::OpenEr { conn, schema }),
+            NavAction::Share(id) => s.share_with_team(&id),
             NavAction::Compare(p) => s.dialog = Some(Dialog::Compare(Box::new(CompareForm::new(!p.table.is_empty(), p)))),
             NavAction::MockData { conn, schema, table } => {
                 s.dialog = Some(Dialog::MockData(MockForm { conn, schema, table, rows: 100 }));
@@ -228,7 +230,7 @@ fn on_chevron(resp: &egui::Response, depth: usize) -> bool {
     resp.interact_pointer_pos().is_some_and(|p| (x0..x0 + 18.0).contains(&p.x))
 }
 
-fn conn_menu(resp: &egui::Response, c: &ConnectionConfig, connected: bool, actions: &mut Vec<NavAction>) {
+fn conn_menu(resp: &egui::Response, c: &ConnectionConfig, connected: bool, has_team: bool, actions: &mut Vec<NavAction>) {
     resp.context_menu(|ui| {
         if connected {
             if ui.button("Disconnect").clicked() {
@@ -252,6 +254,9 @@ fn conn_menu(resp: &egui::Response, c: &ConnectionConfig, connected: bool, actio
         ui.separator();
         if ui.add(egui::Button::new("Edit connection…").shortcut_text("F4")).clicked() {
             actions.push(NavAction::Edit(c.id.clone()));
+        }
+        if has_team && !c.team && ui.button("Share with team").clicked() {
+            actions.push(NavAction::Share(c.id.clone()));
         }
         if ui.button("Delete").clicked() {
             actions.push(NavAction::Delete(c.id.clone()));
