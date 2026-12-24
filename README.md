@@ -56,6 +56,7 @@ keeps everything you already know, so there's nothing to relearn, and replaces w
 - Results load page by page as you scroll, or all at once with **Fetch all data**.
 - Edit data in place: change cells, add or delete rows, preview the generated SQL, then **Save** in one transaction.
   Either every change is applied or none is.
+- Fill tables with made-up rows that respect foreign keys (**Generate mock data…** in the menu of a table).
 - Export to CSV, TSV, JSON, Markdown, SQL `INSERT` or XLSX, to the clipboard or a file.
 
 **Database work**
@@ -83,7 +84,7 @@ They aren't signed by a registered publisher yet, so Windows and macOS ask for p
 
 ## Build and run
 
-To build it yourself you need Rust 1.89 or newer and a C compiler (for the bundled
+To build it yourself you need Rust 1.95 or newer and a C compiler (for the bundled
 SQLite and the Oracle driver's crypto library).
 
 ```sh
@@ -114,6 +115,22 @@ sudo apt install libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxr
 | `--no-splash` | Skip the splash screen |
 | `-V`, `--version` | Print the version |
 | `-h`, `--help` | Print help |
+
+### Queries from the command line
+
+`rbeaver-cli` comes with every download except the `.AppImage`. It uses the connections saved in RBeaver, with the passwords from
+the keychain (or from the `RBEAVER_PASSWORD` variable):
+
+```sh
+rbeaver-cli list
+rbeaver-cli tables "Shop"
+rbeaver-cli query "Shop" "SELECT * FROM orders" --limit 20
+rbeaver-cli query "Shop" --file report.sql --output report.csv
+```
+
+It writes tables for reading, CSV, TSV, JSON, Markdown or `INSERT` statements. As in the app, `DELETE` and `UPDATE` without
+`WHERE`, `TRUNCATE` and `DROP` need a yes (`--force`), and sensitive columns of production connections are hidden
+(`--show-sensitive` shows them). `rbeaver-cli --help` lists every option.
 
 ### Where RBeaver keeps its files
 
@@ -179,7 +196,7 @@ crates/
                     grid edits → DML, export, history, script files, DBeaver import
   rbeaver-drivers   SQLite, PostgreSQL, MySQL/MariaDB, Oracle and ClickHouse drivers, plus the sample database
   rbeaver-ui        theme tokens, fonts, icons, SQL highlighting, the result grid
-  rbeaver-app       the `rbeaver` binary: workbench, menus, navigator, editor, dialogs
+  rbeaver-app       the `rbeaver` binary: workbench, menus, navigator, editor, dialogs; and `rbeaver-cli`
 design/figcraft     generator for the FigCraft design file (the UI spec)
 design/reference    screenshots of DBeaver 26.3 that the design and the app are checked against
 docs/VISION.md      product vision and the colour-token table

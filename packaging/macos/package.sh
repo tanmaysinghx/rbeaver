@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Makes RBeaver.app and the .dmg from release binaries (one per architecture, joined into one).
-# Usage: package.sh <version> <output dir> <rbeaver binary>...
+# Usage: package.sh <version> <output dir> <rbeaver binary>...; rbeaver-cli is taken from the same folders
 set -euo pipefail
 version=$1 out=$2; shift 2
 mkdir -p "$out"
@@ -10,6 +10,7 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 app=$work/dmg/RBeaver.app/Contents
 mkdir -p "$app/MacOS" "$app/Resources"
 lipo -create -output "$app/MacOS/rbeaver" "$@"
+lipo -create -output "$app/MacOS/rbeaver-cli" "${@/%/-cli}"
 cp "$root"/LICENSE-* "$root/assets/fonts/Noto-LICENSE.txt" "$app/Resources/"
 
 set=$work/rbeaver.iconset; mkdir "$set"
@@ -40,9 +41,11 @@ plutil -lint "$app/Info.plist"
 
 # ad-hoc signature: Apple silicon refuses to start unsigned code. It is not a Developer ID,
 # so macOS still asks the user to allow the first start.
+codesign --force --sign - "$app/MacOS/rbeaver-cli"
 codesign --force --sign - "$work/dmg/RBeaver.app"
 codesign --verify --strict "$work/dmg/RBeaver.app"
 [ "$("$app/MacOS/rbeaver" --version)" = "rbeaver $version" ]
+[ "$("$app/MacOS/rbeaver-cli" --version)" = "rbeaver-cli $version" ]
 
 ln -s /Applications "$work/dmg/Applications"
 # hdiutil sometimes reports "Resource busy" on build machines

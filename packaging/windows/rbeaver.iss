@@ -1,5 +1,5 @@
 ; Inno Setup script. Compile with:
-;   iscc /DVersion=0.1.0 /DExe=<path to rbeaver.exe> /O<output dir> packaging\windows\rbeaver.iss
+;   iscc /DVersion=0.1.0 /DExe=<path to rbeaver.exe> /DCli=<path to rbeaver-cli.exe> /O<output dir> packaging\windows\rbeaver.iss
 #define Root SourcePath + "..\.."
 
 [Setup]
@@ -28,6 +28,7 @@ Name: desktopicon; Description: "{cm:CreateDesktopIcon}"; Flags: unchecked
 
 [Files]
 Source: "{#Exe}"; DestDir: "{app}"; DestName: "rbeaver.exe"; Flags: ignoreversion
+Source: "{#Cli}"; DestDir: "{app}"; DestName: "rbeaver-cli.exe"; Flags: ignoreversion
 Source: "{#Root}\LICENSE-MIT"; DestDir: "{app}"
 Source: "{#Root}\LICENSE-APACHE"; DestDir: "{app}"
 Source: "{#Root}\assets\fonts\Noto-LICENSE.txt"; DestDir: "{app}"
