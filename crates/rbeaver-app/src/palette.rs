@@ -74,7 +74,7 @@ fn with_editor(s: &mut AppState, f: impl FnOnce(&mut AppState, u64)) {
 }
 
 fn editor_conn(s: &AppState) -> Option<String> {
-    s.active_editor.and_then(|id| s.editors.get(&id)).and_then(|d| d.conn.clone())
+    s.active_conn.clone()
 }
 
 const COMMANDS: &[(&str, &str, Needs, Run)] = &[

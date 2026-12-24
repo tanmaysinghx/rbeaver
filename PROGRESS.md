@@ -150,7 +150,8 @@ Still to fix (in order):
 - [ ] Regenerate the FigCraft file: the generator has a new "Splash" page (`splash()`), not run yet (no Python / figcraft-cli
       on the Windows machine)
 - [ ] FigCraft: Typography/Density page still describes the old Inter / 4px look
-- [ ] FigCraft + app: Table editor (Properties / Data / Diagram tabs, vertical section list) → refs 02–04
+- [x] FigCraft + app: Table editor (Properties / Data / Diagram tabs, vertical section list) → refs 02–04. Left out, because the
+      drivers don't read them: description, triggers, virtual columns, length, auto increment
 - [ ] FigCraft + app: ER diagram → ref 05
 - [ ] FigCraft + app: Connection wizard ("Select a driver" step, Main / Advanced / Driver properties, "+ SSH, SSL, …") → refs 06–08
 - [ ] FigCraft + app: Preferences (General / Appearance / Keys pages) → refs 10–12
@@ -392,3 +393,7 @@ Still to fix (in order):
   their own sign-in and keychain entry, and questions of the server such as one-time codes, also as a second step after a key or
   password. A code is asked for in a dialog and the connection is made again with it. Tested against the in-process server and
   agent only. Shots 28, 45. Generator updated, not run.
+- 2026-12-24 — Table editor rebuilt after DBeaver's (refs 02–04): pages Properties / Data / Diagram, the list of sections at the left,
+  References, the toolbar at the bottom. New and deleted columns and foreign keys share the diagram's pending changes; "Save" opens
+  the script. The Data page is the results grid with everything it can do. The main toolbar (commit, rollback, connection) now
+  follows whatever tab is in front, not only scripts. Toolbar buttons have names for screen readers. Shots 13–16, 46–49.

@@ -61,6 +61,8 @@ keeps everything you already know, so there's nothing to relearn, and replaces w
 - Results load page by page as you scroll, or all at once with **Fetch all data**.
 - Edit data in place: change cells, add or delete rows, preview the generated SQL, then **Save** in one transaction.
   Either every change is applied or none is.
+- **Table editor** with DBeaver's pages: Properties (columns, keys, foreign keys, indexes, references, DDL), Data and Diagram. New and
+  deleted columns and foreign keys are collected; **Save** opens their script.
 - **ER diagram**: right-click to add or delete tables, columns and foreign keys; **Generate SQL** writes the script.
 - **Compare schemas…** and **Compare data…** write the script that makes one side like the other, for you to review and run.
 - Fill tables with made-up rows that respect foreign keys (**Generate mock data…** in the menu of a table).
@@ -196,7 +198,7 @@ RBeaver is **pre-release (v0.1 in development)**. Not production-ready yet:
   certificate.
 - **SSH tunnels** (password, private key or SSH agent, jump servers, one-time codes; host key checked against `~/.ssh/known_hosts`) are tested against an SSH
   server inside the test suite, not yet against a real one.
-- The **main window** matches DBeaver. The table editor, ER diagram, connection wizard and Preferences are being
+- The **main window** matches DBeaver. The ER diagram, connection wizard and Preferences are being
   rebuilt to match next.
 - Menu items for features that don't exist yet are shown disabled.
 

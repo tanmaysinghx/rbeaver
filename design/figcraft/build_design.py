@@ -1177,61 +1177,61 @@ COLUMNS = [
 ]
 
 
-def table_editor(b: B, mode, x, y):
-    root, body = shell(b, None, f"Table editor — orders — {mode}", mode, x, y, pending=0, manual=False)
+def table_editor(b: B, mode, x, y, section="Columns"):
+    """references: light-02-table-editor, light-03-table-ddl, light-04-table-indexes. "Data" holds the results grid of the
+    SQL editor, "Diagram" the ER diagram with this table selected. New rows have the colour of changed cells, deleted
+    ones that of deleted cells, until the script "Save" opens was run. The pencil-like "Create New …" and the bin are on
+    for Columns and Foreign Keys, off on read-only connections.
+    Not built: Table Description, Triggers, Virtual, Length, Auto Increment, Description (the drivers don't read them)."""
+    root, body = shell(b, None, f"Table editor — orders / {section} — {mode}", mode, x, y, pending=0, manual=False)
     navigator(b, body)
     center = b.frame(body, "Editor area", sh="fill", sv="fill", layout="vertical", fill="editor_bg")
     tabs_strip(b, center, [("Script-1.sql", False, "file", "prod-postgres"),
                            ("orders", True, "table", "shop.public", True)], name="Editor tabs")
-    head = b.frame(center, "object header", sh="fill", h=48, fill="panel", stroke="border", sides="b",
-                   layout="horizontal", pad=[0, 16, 0, 16], gap=10, cross="center")
-    b.icon(head, "table", color="icon_table")
-    b.text(head, "public.orders", size=15, weight=W_SEMI)
-    b.text(head, "612,048 rows · 148 MB · owner app", size=12, color="text_secondary", sh="fill")
-    button(b, head, "Save", primary=True, icon="save")
-    button(b, head, "Revert")
-    tabs_strip(b, center, [(t, t == "Columns") for t in ("Properties", "Data", "Columns", "Keys", "Indexes",
-                                                          "Foreign keys", "DDL", "ER Diagram")],
-               h=32, name="object tabs")
-    cols = [("#", "", 44, "right"), ("Column", "", 200, "left"), ("Data type", "", 180, "left"),
-            ("Not null", "", 90, "left"), ("Default", "", 260, "left"), ("Key", "", 200, "left")]
-    g = b.frame(center, "Columns", sh="fill", sv="fill", layout="vertical")
-    hd = b.frame(g, "header", h=30, sh="fill", fill="grid_header", stroke="border", sides="b",
-                 layout="horizontal", cross="center")
-    for n, _, w, _a in cols:
-        c = b.frame(hd, n, w=w, h=30, stroke="grid_line", sides="r", layout="horizontal", pad=[0, 8, 0, 8],
+    tabs_strip(b, center, [("Properties", True, "table"), ("Data", False, "grid"), ("Diagram", False, "schema")],
+               h=33, name="object pages", fill="app_bg")
+    props = b.frame(center, "properties", sh="fill", h=40, fill="app_bg", layout="horizontal", pad=[0, 6, 0, 6], gap=8,
                     cross="center")
-        b.text(c, n, size=12, weight=W_SEMI)
-    for i, (n, typ, nn, dflt, key, new) in enumerate(COLUMNS):
-        r = b.frame(g, n, h=26, sh="fill", fill="pending" if new else ("grid_alt" if i % 2 else None),
-                    stroke="grid_line", sides="b", layout="horizontal", cross="center")
-        vals = [str(i + 1), n, typ, "", dflt, key]
-        for j, ((cn, _, w, _a), v) in enumerate(zip(cols, vals)):
-            c = b.frame(r, cn, w=w, h=26, stroke="grid_line", sides="r", layout="horizontal", pad=[0, 8, 0, 8],
-                        gap=6, cross="center", main="max" if j == 0 else None)
-            if j == 3:
-                box = b.frame(c, "box", w=14, h=14, fill="accent" if nn else "input_bg",
-                              stroke=None if nn else "border", radius=3, layout="horizontal", main="center",
-                              cross="center")
-                if nn:
-                    b.icon(box, "check", color="on_accent")
-                continue
-            if j == 1 and key == "PK":
-                b.icon(c, "key", color="accent")
-            if j == 5 and key.startswith("FK"):
-                b.icon(c, "link", color="icon_index")
-            b.text(c, v, size=12.5, mono=j in (1, 2, 4), color="text_muted" if j == 0 else
-                   ("syn_keyword" if j == 2 else "text"), weight=W_SEMI if j == 1 and new else W_REG)
-    b.frame(g, "fill", sh="fill", sv="fill")
-    ddl = b.frame(center, "Pending DDL", sh="fill", h=150, fill="panel", stroke="border", sides="t", layout="vertical")
-    hd = b.frame(ddl, "hd", sh="fill", h=30, layout="horizontal", pad=[0, 12, 0, 12], gap=8, cross="center")
-    b.icon(hd, "history", color="warning")
-    b.text(hd, "Pending DDL · 2 statements", size=12, weight=W_SEMI)
-    code_block(b, ddl, ["ALTER TABLE public.orders ADD COLUMN coupon_id int8;",
-                        "ALTER TABLE public.orders ADD CONSTRAINT orders_coupon_fk",
-                        "    FOREIGN KEY (coupon_id) REFERENCES public.coupons (id);"], name="ddl", sv="fill")
-    status_bar(b, root, left=("prod-postgres", "shop.public.orders", "Auto-commit"),
-               items_right=("9 columns · 1 new", "RBeaver 0.1.0"))
+    for label, value, w in (("Table Name:", "orders", 220), ("Schema:", "public", 140), ("Table Type:", "TABLE", 100)):
+        b.text(props, label, size=12)
+        inp = b.frame(props, label, w=w, h=26, fill="input_bg", stroke="border", radius="r", layout="horizontal",
+                      pad=[0, 8, 0, 8], cross="center")
+        b.text(inp, value, size=12.5)
+    main = b.frame(center, "main", sh="fill", sv="fill", layout="horizontal")
+    left = b.frame(main, "sections", w=130, sv="fill", layout="vertical", pad=[16, 0, 0, 0])
+    for name, icon in (("Columns", "column"), ("Keys", "key"), ("Foreign Keys", "folder"), ("Indexes", "folder"),
+                       ("References", "folder"), ("DDL", "text")):
+        on = name == section
+        r = b.frame(left, name, sh="fill", h=26, fill=None if on else "app_bg", stroke="border", sides="b",
+                    layout="horizontal", pad=[0, 4, 0, 4], gap=6, cross="center")
+        b.icon(r, icon, color="accent" if on else "icon")
+        b.text(r, name, size=13, weight=W_SEMI if on else W_REG)
+    if section == "DDL":
+        code_block(b, main, ["CREATE TABLE public.orders (", "    id int8 NOT NULL,", "    customer_id int8 NOT NULL", ");"],
+                   name="ddl", sv="fill")
+    else:
+        heads = [("Column Name", 190), ("#", 44), ("Data Type", 160), ("Not Null", 80), ("Default", 200)]
+        lst = b.frame(main, section, sh="fill", sv="fill", layout="vertical")
+        hd = b.frame(lst, "header", h=32, sh="fill", stroke="border", sides="b", layout="horizontal", cross="center")
+        for n, w in heads:
+            c = b.frame(hd, n, w=w, h=32, stroke="border", sides="r", layout="horizontal", pad=[0, 5, 0, 5], cross="center")
+            b.text(c, n, size=13, color="text_secondary")
+        for i, (n, typ, nn, dflt, key, new) in enumerate(COLUMNS):
+            r = b.frame(lst, n, h=25, sh="fill", fill="pending" if new else None, layout="horizontal", cross="center")
+            for (cn, w), v in zip(heads, (n, str(i + 1), typ, "[v]" if nn else "[ ]", dflt)):
+                c = b.frame(r, cn, w=w, h=25, layout="horizontal", pad=[0, 5, 0, 5], gap=5, cross="center")
+                if cn == "Column Name":
+                    b.icon(c, "key" if key == "PK" else "column", color="accent")
+                b.text(c, v, size=13)
+    tools = b.frame(center, "object toolbar", sh="fill", h=33, fill="app_bg", stroke="border", sides="t",
+                    layout="horizontal", pad=[0, 6, 0, 6], gap=12, cross="center")
+    for icon, label in (("refresh", "Refresh"), ("save", "Save"), ("undo", "Revert"), ("plus", ""), ("trash", "")):
+        b.icon(tools, icon, color="accent")
+        if label:
+            b.text(tools, label, size=12, color="text_secondary")
+    b.text(tools, "9 items", size=13)
+    b.text(tools, "1 unsaved change", size=13, color="text_secondary")
+    status_bar(b, root, left=("prod-postgres", "shop.public.orders", "Auto-commit"), items_right=("RBeaver 0.1.0",))
     return root
 
 
@@ -2134,6 +2134,8 @@ def build(tokens) -> list[dict]:
     page("Table editor")
     table_editor(b, "Light", 0, 0)
     table_editor(b, "Dark", STEP, 0)
+    table_editor(b, "Light", 0, 1080 + GAP, "DDL")
+    table_editor(b, "Dark", STEP, 1080 + GAP, "DDL")
     page("Data grid")
     grid_states(b, "Light", 0, 0)
     grid_states(b, "Dark", STEP, 0)

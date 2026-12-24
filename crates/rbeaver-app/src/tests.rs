@@ -616,10 +616,39 @@ fn table_editor_and_er_diagram_load() {
     assert!(info.indexes.iter().any(|i| i.name == "orders_customer_idx"));
     assert!(info.ddl.contains("CREATE TABLE orders"));
     shot(&mut h, "13-table-columns");
-    for (view, name) in [(TableView::Keys, "14-table-keys"), (TableView::Indexes, "15-table-indexes"), (TableView::Ddl, "16-table-ddl")] {
+    for (view, name) in [
+        (TableView::ForeignKeys, "14-table-keys"),
+        (TableView::Indexes, "15-table-indexes"),
+        (TableView::References, "46-table-references"),
+        (TableView::Ddl, "16-table-ddl"),
+    ] {
         st(&mut h).tables.get_mut(&tid).unwrap().view = view;
+        h.run_steps(2);
         shot(&mut h, name);
     }
+    // a column is deleted, taken back, and the rows are in the "Data" page
+    h.get_by_label("Columns").click();
+    h.run_steps(2);
+    st(&mut h).tables.get_mut(&tid).unwrap().selected = Some("shipped_at".into());
+    h.run_steps(2);
+    let er = *st(&mut h).diagrams.keys().next().unwrap();
+    ddl::add(&mut st(&mut h).diagrams.get_mut(&er).unwrap().edits, Change::DropColumn { table: "orders".into(), column: "note".into() });
+    shot(&mut h, "47-table-edited");
+    h.get_by_label("Revert").click();
+    h.run_steps(2);
+    assert!(st(&mut h).diagrams[&er].edits.is_empty());
+    h.get_by_label("Data").click();
+    wait(&mut h, "the rows", |s| s.tables[&tid].data.is_some_and(|d| !s.editors[&d].running && !s.editors[&d].results.is_empty()));
+    h.run_steps(2);
+    assert_eq!(st(&mut h).active_conn.as_ref(), Some(&conn), "the toolbar commits on the table's connection");
+    shot(&mut h, "48-table-data");
+    let doc = st(&mut h).tables[&tid].data.unwrap();
+    assert!(!h.state().has_tab(Tab::Editor(doc)), "the rows have no tab of their own");
+    h.get_by_label("Diagram").click();
+    h.run_steps(3);
+    shot(&mut h, "49-table-diagram");
+    h.get_by_label("Properties").click();
+    h.run_steps(2);
     // opening the same table again focuses the existing tab
     st(&mut h).actions.push(Action::OpenTable { conn: conn.clone(), schema: None, table: "orders".into() });
     h.run_steps(2);

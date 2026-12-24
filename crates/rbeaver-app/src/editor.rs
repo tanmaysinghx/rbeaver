@@ -67,6 +67,30 @@ enum ResAction {
 }
 
 pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
+    show(ui, s, id, false);
+}
+
+/// Only the results of an editor, for the "Data" page of a table.
+pub fn data_ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
+    show(ui, s, id, true);
+}
+
+fn error_line(ui: &mut egui::Ui, t: &Tokens, doc: &mut EditorDoc) {
+    let Some(err) = doc.error.clone() else { return };
+    egui::Frame::new().fill(t.pending).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            icons::icon(ui, Icon::Close, t.danger, 14.0);
+            ui.label(RichText::new(err).color(t.text));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("Dismiss").clicked() {
+                    doc.error = None;
+                }
+            });
+        });
+    });
+}
+
+fn show(ui: &mut egui::Ui, s: &mut AppState, id: u64, only_data: bool) {
     let ctx = ui.ctx().clone();
     let t = theme::tokens(&ctx);
     let th = s.theme;
@@ -91,34 +115,32 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
         if ctrl_space && let Some(cat) = &catalog {
             open_completion(doc, cat);
         }
-        let avail = ui.available_height();
-        egui::Panel::bottom(egui::Id::new(("results", id)))
-            .resizable(true)
-            .default_size(avail * 0.48)
-            .size_range(60.0..=avail - 80.0)
-            .frame(egui::Frame::new().fill(t.editor_chrome))
-            .show(ui, |ui| results(ui, doc, t, id, engine, history, history_filter, &mut settings.fetch_size, &mut actions));
-        egui::Panel::left(egui::Id::new(("side-toolbar", id)))
-            .exact_size(SIDE_W)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(t.editor_chrome))
-            .show(ui, |ui| side_toolbar(ui, t, doc, connected, &mut actions));
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(t.editor_bg)).show(ui, |ui| {
-            if let Some(err) = doc.error.clone() {
-                egui::Frame::new().fill(t.pending).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        icons::icon(ui, Icon::Close, t.danger, 14.0);
-                        ui.label(RichText::new(err).color(t.text));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Dismiss").clicked() {
-                                doc.error = None;
-                            }
-                        });
-                    });
-                });
-            }
-            code_editor(ui, doc, th, size, t, id, catalog.as_ref(), sem.as_deref());
-        });
+        let mut show_results = |ui: &mut egui::Ui, doc: &mut EditorDoc, actions: &mut Vec<ResAction>| {
+            results(ui, doc, t, id, engine, history, history_filter, &mut settings.fetch_size, actions)
+        };
+        if only_data {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(t.editor_chrome)).show(ui, |ui| {
+                error_line(ui, t, doc);
+                show_results(ui, doc, &mut actions);
+            });
+        } else {
+            let avail = ui.available_height();
+            egui::Panel::bottom(egui::Id::new(("results", id)))
+                .resizable(true)
+                .default_size(avail * 0.48)
+                .size_range(60.0..=avail - 80.0)
+                .frame(egui::Frame::new().fill(t.editor_chrome))
+                .show(ui, |ui| show_results(ui, doc, &mut actions));
+            egui::Panel::left(egui::Id::new(("side-toolbar", id)))
+                .exact_size(SIDE_W)
+                .resizable(false)
+                .frame(egui::Frame::new().fill(t.editor_chrome))
+                .show(ui, |ui| side_toolbar(ui, t, doc, connected, &mut actions));
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(t.editor_bg)).show(ui, |ui| {
+                error_line(ui, t, doc);
+                code_editor(ui, doc, th, size, t, id, catalog.as_ref(), sem.as_deref());
+            });
+        }
     }
     if s.settings.fetch_size != fetch_before {
         s.save_settings();

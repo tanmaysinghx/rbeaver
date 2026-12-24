@@ -221,8 +221,19 @@ pub enum TableView {
     #[default]
     Columns,
     Keys,
+    ForeignKeys,
     Indexes,
+    References,
     Ddl,
+}
+
+/// The pages of the table editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TablePage {
+    #[default]
+    Properties,
+    Data,
+    Diagram,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -261,8 +272,13 @@ pub struct TableTab {
     pub conn: String,
     pub schema: Option<String>,
     pub table: String,
+    pub page: TablePage,
     pub view: TableView,
     pub info: Option<Result<TableInfo, String>>,
+    /// Name of the selected column or foreign key.
+    pub selected: Option<String>,
+    /// The editor that holds the rows of the "Data" page; it has no tab of its own.
+    pub data: Option<u64>,
 }
 
 pub struct ErTab {
@@ -292,6 +308,10 @@ pub struct AppState {
     pub routines: HashMap<u64, RoutineTab>,
     pub diagrams: HashMap<u64, ErTab>,
     pub active_editor: Option<u64>,
+    /// Connection of the tab in front, whatever its kind: what the main toolbar, commit and rollback are about.
+    pub active_conn: Option<String>,
+    /// The tab in front.
+    pub front: Option<Tab>,
     pub next_id: u64,
     pub events_tx: Sender<Event>,
     pub events_rx: Receiver<Event>,
@@ -407,6 +427,8 @@ impl AppState {
             routines: HashMap::new(),
             diagrams: HashMap::new(),
             active_editor: None,
+            active_conn: None,
+            front: None,
             next_id: 1,
             events_tx,
             events_rx,
@@ -1082,6 +1104,29 @@ impl AppState {
         }
     }
 
+    /// Keep `active_editor` and `active_conn` in step with the tab in front.
+    pub fn follow_tab(&mut self, tab: Option<Tab>, open: &[Tab]) {
+        self.front = tab;
+        match tab {
+            Some(Tab::Editor(id)) => self.active_editor = Some(id),
+            // the rows of a table are run, saved and exported like those of a script
+            Some(Tab::Table(id)) if self.tables.get(&id).is_some_and(|t| t.page == TablePage::Data) => {
+                self.active_editor = self.tables[&id].data;
+            }
+            _ => {
+                if self.active_editor.is_some_and(|id| !open.contains(&Tab::Editor(id))) {
+                    self.active_editor = None;
+                }
+            }
+        }
+        self.active_conn = match tab {
+            Some(Tab::Table(id)) => self.tables.get(&id).map(|t| t.conn.clone()),
+            Some(Tab::Er(id)) => self.diagrams.get(&id).map(|d| d.conn.clone()),
+            Some(Tab::Routine(id)) => self.routines.get(&id).map(|r| r.conn.clone()),
+            _ => self.active_editor.and_then(|id| self.editors.get(&id)).and_then(|d| d.conn.clone()),
+        };
+    }
+
     pub fn new_table_tab(&mut self, conn: String, schema: Option<String>, table: String) -> u64 {
         if let Some((id, _)) = self.tables.iter().find(|(_, t)| t.conn == conn && t.schema == schema && t.table == table) {
             return *id;
@@ -1091,7 +1136,19 @@ impl AppState {
         if let Some(s) = self.sessions.get(&conn) {
             s.send(Request::TableInfo { tab: id, schema: schema.clone(), table: table.clone() });
         }
-        self.tables.insert(id, TableTab { conn, schema, table, view: TableView::default(), info: None });
+        self.tables.insert(
+            id,
+            TableTab {
+                conn,
+                schema,
+                table,
+                page: TablePage::default(),
+                view: TableView::default(),
+                info: None,
+                selected: None,
+                data: None,
+            },
+        );
         id
     }
 
@@ -1327,6 +1384,9 @@ impl AppState {
                         if let Some(session) = self.sessions.get(&conn) {
                             for (tab, d) in self.diagrams.iter().filter(|(_, d)| d.conn == conn) {
                                 session.send(Request::ForeignKeys { tab: *tab, schema: d.schema.clone() });
+                            }
+                            for (tab, d) in self.tables.iter().filter(|(_, d)| d.conn == conn) {
+                                session.send(Request::TableInfo { tab: *tab, schema: d.schema.clone(), table: d.table.clone() });
                             }
                         }
                     }

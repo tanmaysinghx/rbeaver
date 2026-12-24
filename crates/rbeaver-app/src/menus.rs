@@ -145,7 +145,7 @@ pub fn menu_bar(ui: &mut egui::Ui, s: &mut AppState, wb: &mut Workbench) {
     let ctx = ui.ctx().clone();
     let editor_id = s.active_editor;
     let has_editor = editor_id.is_some();
-    let conn = editor_id.and_then(|id| s.editors.get(&id)).and_then(|d| d.conn.clone());
+    let conn = s.active_conn.clone();
     let connected = conn.as_deref().is_some_and(|c| s.is_connected(c));
     let running = editor_id.and_then(|id| s.editors.get(&id)).is_some_and(|d| d.running);
     let tx = conn.as_deref().and_then(|c| s.tx.get(c)).copied().unwrap_or_default();

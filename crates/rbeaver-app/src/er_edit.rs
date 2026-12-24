@@ -280,6 +280,15 @@ impl ErForm {
         let id = NewColumn { name: "id".into(), type_name: ddl::common_types(engine)[0].into(), nullable: false, pk: true };
         ErForm { tab, what: New::Table { name: String::new(), columns: vec![id] }, error: None }
     }
+
+    pub fn column(tab: u64, engine: Engine, table: &str) -> Self {
+        ErForm { tab, what: New::Column { table: table.into(), column: new_column(engine) }, error: None }
+    }
+
+    pub fn key(tab: u64, table: &str) -> Self {
+        let what = New::Key { table: table.into(), column: String::new(), ref_table: String::new(), ref_column: String::new() };
+        ErForm { tab, what, error: None }
+    }
 }
 
 pub fn is_new(edits: &[Change], name: &str) -> bool {
@@ -311,14 +320,13 @@ pub fn table_menu(
     form: &mut Option<ErForm>,
 ) {
     let table = tb.name.clone();
-    let mut open = |what: New| *form = Some(ErForm { tab, what, error: None });
     if ui.button("Create New Column").clicked() {
-        open(New::Column { table: table.clone(), column: new_column(engine) });
+        *form = Some(ErForm::column(tab, engine, &table));
         ui.close();
     }
     let can_have_key = ddl::has_foreign_keys(engine) && (is_new(edits, &table) || !ddl::keys_with_table(engine));
     if ui.add_enabled(can_have_key, egui::Button::new("Create New Foreign Key")).clicked() {
-        open(New::Key { table: table.clone(), column: String::new(), ref_table: String::new(), ref_column: String::new() });
+        *form = Some(ErForm::key(tab, &table));
         ui.close();
     }
     ui.separator();

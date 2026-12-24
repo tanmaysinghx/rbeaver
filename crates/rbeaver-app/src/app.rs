@@ -146,7 +146,7 @@ impl RBeaverApp {
             if pressed(sc(cmd | Modifiers::SHIFT, Key::F)) {
                 editor::format_sql(&mut self.state, id);
             }
-            if let Some(conn) = self.state.editors.get(&id).and_then(|d| d.conn.clone()) {
+            if let Some(conn) = self.state.active_conn.clone() {
                 // DBeaver 26.3 lists Ctrl+4 / Ctrl+8; Ctrl+Alt+C / R are the long-standing DBeaver bindings
                 if pressed(sc(cmd | Modifiers::ALT, Key::C)) || pressed(sc(cmd, Key::Num4)) {
                     self.state.commit(&conn);
@@ -242,7 +242,9 @@ impl RBeaverApp {
                             }
                         }
                         Tab::Table(id) => {
-                            self.state.tables.remove(&id);
+                            if let Some(doc) = self.state.tables.remove(&id).and_then(|t| t.data) {
+                                self.state.editors.remove(&doc);
+                            }
                         }
                         Tab::Routine(id) => {
                             self.state.routines.remove(&id);
@@ -288,14 +290,7 @@ impl eframe::App for RBeaverApp {
         if splash::show_window(ui, &mut self.state) {
             return;
         }
-        match self.wb.active() {
-            Some(Tab::Editor(id)) => self.state.active_editor = Some(id),
-            Some(_) | None => {
-                if self.state.active_editor.is_some_and(|id| !self.wb.editors.contains(&Tab::Editor(id))) {
-                    self.state.active_editor = None;
-                }
-            }
-        }
+        self.state.follow_tab(self.wb.active(), &self.wb.editors);
         self.shortcuts(&ctx);
         let t = theme::tokens(&ctx);
 
@@ -470,7 +465,7 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let editor = s.active_editor;
-        let current = editor.and_then(|id| s.editors.get(&id)).and_then(|d| d.conn.clone());
+        let current = s.active_conn.clone();
         let target = current.clone().or_else(|| s.nav_selected.as_ref().and_then(|k| k.split('/').next().map(str::to_owned)));
         let target_connected = target.as_deref().is_some_and(|c| s.is_connected(c));
 
@@ -648,7 +643,8 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
                 }
             }
         });
-        if let (Some(c), Some(id)) = (chosen, editor) {
+        // a table or diagram belongs to its connection; only a script can be moved to another
+        if let (Some(c), Some(Tab::Editor(id))) = (chosen, s.front) {
             if let Some(d) = s.editors.get_mut(&id) {
                 d.conn = Some(c.clone());
             }
