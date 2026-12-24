@@ -57,6 +57,13 @@ pub enum Request {
         tab: u64,
         schema: Option<String>,
     },
+    /// Add made-up rows to a table.
+    MockData {
+        schema: Option<String>,
+        table: String,
+        rows: usize,
+        seed: u64,
+    },
     /// Switch between auto-commit and manual transactions.
     SetManual(bool),
     Commit,
@@ -102,6 +109,12 @@ pub enum Event {
         tab: u64,
         conn: String,
         result: Result<(), String>,
+    },
+    /// Answer to [`Request::MockData`]: how many rows were added.
+    MockData {
+        conn: String,
+        table: String,
+        result: Result<usize, String>,
     },
     /// Answer to [`Request::FetchMore`].
     Fetched {
@@ -259,7 +272,9 @@ fn finish(driver: &mut dyn Driver, tx: &mut Tx, commit: bool) -> Result<(), Stri
     r
 }
 
-fn apply(driver: &mut dyn Driver, tx: &mut Tx, statements: &[String]) -> Result<usize, String> {
+/// Run `statements` all or not at all: in a transaction of their own, or behind a savepoint of the open one. With
+/// `one_row` each must change exactly one row, as grid edits do.
+fn apply(driver: &mut dyn Driver, tx: &mut Tx, statements: &[String], one_row: bool) -> Result<usize, String> {
     const SP: &str = "rbeaver_apply";
     let own = !tx.open;
     if own {
@@ -280,7 +295,7 @@ fn apply(driver: &mut dyn Driver, tx: &mut Tx, statements: &[String]) -> Result<
         match driver.execute(sql, 1) {
             Ok(r) => {
                 let n = r.affected.unwrap_or(0);
-                if n != 1 {
+                if one_row && n != 1 {
                     abort(driver);
                     return Err(format!("Expected to change exactly 1 row but changed {n}; nothing was saved.\n{sql}"));
                 }
@@ -366,7 +381,7 @@ pub fn spawn(config: ConnectionConfig, manual: bool, events: Sender<Event>, repa
                         send(Event::Fetched { editor, idx, sql, skip, result });
                     }
                     Request::Apply { editor, idx, statements } => {
-                        let result = apply(driver.as_mut(), &mut state, &statements);
+                        let result = apply(driver.as_mut(), &mut state, &statements, true);
                         send(tx_event(&state));
                         send(Event::Applied { editor, idx, result });
                     }
@@ -393,6 +408,21 @@ pub fn spawn(config: ConnectionConfig, manual: bool, events: Sender<Event>, repa
                     Request::ForeignKeys { tab, schema } => {
                         let result = driver.foreign_keys(schema.as_deref()).map_err(|e| e.to_string());
                         send(Event::ForeignKeys { tab, result });
+                    }
+                    Request::MockData { schema, table, rows, seed } => {
+                        let made = crate::mock_data::statements(driver.as_mut(), config.engine, schema.as_deref(), &table, rows, seed);
+                        let result = made.and_then(|(n, sql)| {
+                            // ClickHouse has no transactions
+                            let done = if config.engine == Engine::ClickHouse {
+                                apply_routine(driver.as_mut(), &mut state, &sql, false)
+                            } else {
+                                apply(driver.as_mut(), &mut state, &sql, false).map(|_| ())
+                            };
+                            // the error ends with the statement, which lists every row
+                            done.map(|()| n).map_err(|e| e.split("\nINSERT INTO").next().unwrap_or_default().to_string())
+                        });
+                        send(tx_event(&state));
+                        send(Event::MockData { conn: conn_id.clone(), table, result });
                     }
                     Request::SetManual(manual) => {
                         // leaving manual mode commits what is pending, like DBeaver
@@ -499,13 +529,13 @@ mod tests {
         let mut d = driver();
         let mut tx = Tx::default();
         let bad = vec!["update t set v = 'x' where id = 1".to_string(), "update t set nope = 1 where id = 2".to_string()];
-        assert!(apply(&mut d, &mut tx, &bad).is_err());
+        assert!(apply(&mut d, &mut tx, &bad, true).is_err());
         assert_eq!(d.execute("select v from t where id = 1", 1).unwrap().rows[0][0], Value::Text("a".into()));
         // a statement that hits no row (stale key) rolls everything back too
         let stale = vec!["update t set v = 'x' where id = 1".to_string(), "delete from t where id = 99".to_string()];
-        assert!(apply(&mut d, &mut tx, &stale).unwrap_err().contains("exactly 1 row"));
+        assert!(apply(&mut d, &mut tx, &stale, true).unwrap_err().contains("exactly 1 row"));
         let good = vec!["update t set v = 'x' where id = 1".to_string(), "delete from t where id = 2".to_string()];
-        assert_eq!(apply(&mut d, &mut tx, &good).unwrap(), 2);
+        assert_eq!(apply(&mut d, &mut tx, &good, true).unwrap(), 2);
         assert_eq!(count(&mut d), Value::Int(1));
     }
 
@@ -530,13 +560,13 @@ mod tests {
         execute(&mut d, &mut tx, "insert into t values (3, 'c')", 1).unwrap();
         assert!(tx.open);
         let stale = vec!["update t set v = 'x' where id = 1".to_string(), "delete from t where id = 99".to_string()];
-        assert!(apply(&mut d, &mut tx, &stale).unwrap_err().contains("exactly 1 row"));
+        assert!(apply(&mut d, &mut tx, &stale, true).unwrap_err().contains("exactly 1 row"));
         // the batch was rolled back, but the earlier manual-mode insert is still intact
         assert!(tx.open);
         assert_eq!(d.execute("select v from t where id = 1", 1).unwrap().rows[0][0], Value::Text("a".into()));
         assert_eq!(count(&mut d), Value::Int(3));
         let bad = vec!["update t set v = 'y' where id = 1".to_string(), "update t set nope = 1 where id = 2".to_string()];
-        assert!(apply(&mut d, &mut tx, &bad).is_err());
+        assert!(apply(&mut d, &mut tx, &bad, true).is_err());
         assert_eq!(d.execute("select v from t where id = 1", 1).unwrap().rows[0][0], Value::Text("a".into()));
         assert_eq!(count(&mut d), Value::Int(3));
     }

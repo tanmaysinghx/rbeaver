@@ -21,6 +21,7 @@ pub mod plan;
 pub mod result;
 pub mod scripts;
 pub mod sql;
+pub mod testdata;
 
 pub use connection::{
     CertCheck, ConnectionConfig, ConnectionType, Engine, OracleConfig, OracleConnect, OracleRole, SshAuth, SshConfig, SslConfig, SslMode,

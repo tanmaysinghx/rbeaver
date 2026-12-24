@@ -85,7 +85,7 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
 - [ ] Schema compare → generated ALTER migration
 - [ ] Data compare between two tables
 - [ ] Editable ER diagram → DDL
-- [ ] Test-data generator that respects foreign keys
+- [x] Test-data generator that respects foreign keys
 
 ### R6 — More engines and platform
 - [ ] SQL Server driver
@@ -94,7 +94,7 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
 - [~] Installers (AppImage / .deb, .dmg, .exe) + update check. Update check, download and checksum tested against a local
       server; **installing a real update has never been run, nothing is published yet**
 - [ ] Plugin system (WebAssembly drivers / tools)
-- [ ] `rbeaver` CLI companion (query / export with saved connections)
+- [x] `rbeaver-cli` companion (query / export with saved connections)
 - [ ] Shared team connection profiles (no secrets) via a file in git
 
 ## UI bug pass (resume here)
@@ -360,3 +360,8 @@ Still to fix (in order):
 - 2026-12-24 — ClickHouse driver over its HTTP interface. Browsing, reading and cancelling were checked against ClickHouse's public demo
   server; writing, SSH tunnels and own certificates were not. Its result grids are read-only: keys
   aren't unique in ClickHouse and it has no transactions.
+- 2026-12-24 — `rbeaver-cli`: list connections, list tables, run SQL and export results from a terminal, with the same safety rules as the
+  app. A separate program because a Windows terminal doesn't wait for window programs. Added to the packages (not in the AppImage); the
+  changed packaging scripts have only been checked for syntax.
+- 2026-12-24 — Generate mock data (menu of a table): values follow names, types, lengths, unique keys, foreign keys and CHECK … IN lists;
+  all rows or none. Tested on SQLite; the types and rules of the other databases in unit tests only.

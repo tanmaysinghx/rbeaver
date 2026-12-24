@@ -1352,6 +1352,15 @@ impl AppState {
                         t.info = Some(result);
                     }
                 }
+                Event::MockData { conn, table, result } => match result {
+                    Ok(n) => {
+                        self.toast = Some((format!("Added {n} row{} to {table}", if n == 1 { "" } else { "s" }), true));
+                        if let Some(session) = self.sessions.get(&conn) {
+                            session.send(Request::RefreshTree);
+                        }
+                    }
+                    Err(e) => self.toast = Some((format!("Couldn't add rows to {table}: {e}"), false)),
+                },
                 Event::RoutineInfo { tab, result } => {
                     if let Some(r) = self.routines.get_mut(&tab) {
                         if let Ok(info) = &result {

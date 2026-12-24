@@ -995,6 +995,20 @@ def ai_settings_dialog(b: B, mode, x, y):
     return outer
 
 
+def mock_data_dialog(b: B, mode, x, y):
+    """DBeaver's "Generate mock data", from the context menu of a table (between "ER diagram" and the separator).
+    The menu item is disabled on read-only and production connections."""
+    outer, dlg = scrim_dialog(b, mode, x, y, f"Generate mock data — {mode}", 520, 280)
+    dialog_header(b, dlg, "Generate mock data", "orders · Sample Database")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=10)
+    field(b, body, "Number of rows", "100", w=80)
+    for line in ("Adds made-up rows that suit the column names and types. Foreign keys point to",
+                 "rows that exist. Either every row is added or none."):
+        b.text(body, line, size=12, color="text_secondary")
+    dialog_footer(b, dlg, right=(("Cancel", False), ("Generate", True)))
+    return outer
+
+
 def oracle_settings(b: B, mode, x, y, kind="Basic"):
     """DBeaver's Oracle page: Connection Type (Basic / TNS / Custom) decides the fields above the sign-in block.
     No SSL tab: TLS is chosen in the TNS entry or the custom connect string (tcps). SSH is offered for Basic only."""
@@ -1984,6 +1998,7 @@ def build(tokens) -> list[dict]:
         ai_settings_dialog(b, m, i * STEP, 5 * (1080 + GAP))
         find_actions(b, m, i * STEP, 6 * (1080 + GAP))
         execution_plan(b, m, i * STEP, 7 * (1080 + GAP))
+        mock_data_dialog(b, m, i * STEP, 8 * (1080 + GAP))
     page("Table editor")
     table_editor(b, "Light", 0, 0)
     table_editor(b, "Dark", STEP, 0)

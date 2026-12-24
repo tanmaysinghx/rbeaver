@@ -15,6 +15,7 @@ use rbeaver_ui::Theme;
 
 use crate::app::RBeaverApp;
 use crate::dialogs::{AboutTab, Dialog};
+use crate::mock_data::MockForm;
 use crate::state::{Action, AppState, ExecMode, ResultView, RowEstimate, Tab, TableView};
 
 type App<'a> = Harness<'a, RBeaverApp>;
@@ -417,6 +418,28 @@ fn explain_shows_a_plan() {
     let plan = st(&mut h).editors[&id].meta[0].plan.clone().expect("a plan");
     assert!(plan.walk().iter().any(|(_, n)| n.full_scan().is_some()), "{plan:?}");
     shot(&mut h, "37-execution-plan");
+}
+
+#[test]
+fn mock_data_fills_a_table() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    let count = |h: &mut App<'_>| {
+        let id = run(h, &conn, "SELECT count(*), (SELECT count(*) FROM pragma_foreign_key_check) FROM orders");
+        st(h).editors[&id].results[0].rows[0].clone()
+    };
+    let before = count(&mut h);
+    let form = MockForm { conn: conn.clone(), schema: None, table: "orders".into(), rows: 250 };
+    st(&mut h).dialog = Some(Dialog::MockData(form));
+    h.run_steps(3);
+    shot(&mut h, "38-mock-data");
+    h.get_by_label("Generate").click();
+    h.run_steps(2);
+    wait(&mut h, "new rows", |s| s.toast.as_ref().is_some_and(|t| !t.0.starts_with("Adding")));
+    assert_eq!(st(&mut h).toast.clone().unwrap().0, "Added 250 rows to orders");
+    let (Value::Int(a), Value::Int(b)) = (&before[0], &count(&mut h)[0]) else { panic!("counts are integers") };
+    assert_eq!(b - a, 250);
+    assert_eq!(count(&mut h)[1], Value::Int(0), "every key points to a row");
 }
 
 #[test]

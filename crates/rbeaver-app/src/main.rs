@@ -13,6 +13,7 @@ mod export;
 mod files_view;
 mod fit;
 mod menus;
+mod mock_data;
 mod navigator;
 mod palette;
 mod plan_view;

@@ -115,6 +115,7 @@ pub enum Dialog {
     ConfirmDangerous(DangerQuestion),
     Preferences,
     AiSettings(AiForm),
+    MockData(crate::mock_data::MockForm),
     Shortcuts,
     About(AboutTab),
 }
@@ -171,6 +172,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState) {
         Dialog::Update => update_dialog(ctx, s, t),
         Dialog::Preferences => preferences(ctx, s, t),
         Dialog::AiSettings(f) => ai_settings(ctx, s, f, t),
+        Dialog::MockData(f) => crate::mock_data::show(ctx, s, f, t),
         Dialog::Shortcuts => shortcuts_dialog(ctx, t),
         Dialog::About(tab) => about(ctx, s, tab, t),
     };
@@ -204,7 +206,7 @@ pub fn system_info(s: &AppState) -> Vec<(&'static str, String)> {
     ]
 }
 
-fn modal_frame(ctx: &egui::Context, t: &Tokens) -> egui::Frame {
+pub fn modal_frame(ctx: &egui::Context, t: &Tokens) -> egui::Frame {
     egui::Frame::window(ctx.global_style().as_ref())
         .fill(t.panel)
         .stroke(egui::Stroke::new(1.0, t.border))
@@ -212,7 +214,7 @@ fn modal_frame(ctx: &egui::Context, t: &Tokens) -> egui::Frame {
         .inner_margin(egui::Margin::same(20))
 }
 
-fn hairline(ui: &mut egui::Ui, color: egui::Color32) {
+pub fn hairline(ui: &mut egui::Ui, color: egui::Color32) {
     let r = ui.available_rect_before_wrap();
     ui.painter().hline(r.x_range(), r.top(), egui::Stroke::new(1.0, color));
 }
@@ -452,7 +454,7 @@ fn shortcuts_dialog(ctx: &egui::Context, t: &Tokens) -> bool {
     keep && !resp.should_close()
 }
 
-fn header(ui: &mut egui::Ui, t: &Tokens, title: &str, subtitle: &str) -> bool {
+pub fn header(ui: &mut egui::Ui, t: &Tokens, title: &str, subtitle: &str) -> bool {
     let mut close = false;
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
