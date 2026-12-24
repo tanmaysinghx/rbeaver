@@ -60,6 +60,7 @@ impl RBeaverApp {
         }
         // the window is already the splash: run it, so that it becomes the main window again
         state.show_splash |= splash::has_window();
+        state.check_for_updates(false, &cc.egui_ctx);
         let demo = std::env::args().any(|a| a == "--demo");
         Self::with_state(cc, state, demo)
     }
@@ -307,6 +308,9 @@ impl eframe::App for RBeaverApp {
         dialogs::show(&ctx, &mut self.state);
         toast(&ctx, &mut self.state);
         self.apply_actions(&ctx);
+        if std::mem::take(&mut self.state.quit) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         if !splash::has_window() {
             splash::show_overlay(&ctx, &mut self.state);
         }
@@ -407,6 +411,33 @@ fn tb(
     resp
 }
 
+/// DBeaver's tinted "Update" button at the right end of the toolbar, shown while a new release is waiting.
+fn update_button(ui: &mut egui::Ui, s: &mut AppState, w: f32) {
+    let t = theme::tokens(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
+    let resp = resp.on_hover_text(format!("RBeaver {} is available", s.update.as_ref().map_or("", |r| r.version.as_str())));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Update"));
+    let p = ui.painter();
+    p.rect_filled(rect, 0.0, t.grid_row_selected);
+    icons::paint(p, Rect::from_center_size(pos2(rect.left() + 13.0, rect.center().y), Vec2::splat(16.0)), Icon::Download, t.accent);
+    p.text(pos2(rect.left() + 28.0, rect.center().y), Align2::LEFT_CENTER, "Update", egui::FontId::proportional(fonts::UI_SIZE), t.text);
+    let arrow = Rect::from_min_max(pos2(rect.right() - 22.0, rect.top()), rect.max);
+    icons::paint(p, Rect::from_center_size(arrow.center(), Vec2::splat(12.0)), Icon::ChevronDown, t.text);
+    let menu = ui.interact(arrow, ui.id().with("update-menu"), Sense::click());
+    if resp.clicked() {
+        s.dialog = Some(Dialog::Update);
+    }
+    egui::Popup::menu(&menu).show(|ui| {
+        ui.set_min_width(180.0);
+        if ui.button("What's new…").clicked() {
+            s.dialog = Some(Dialog::Update);
+        }
+        if ui.button("Skip this version").clicked() {
+            s.skip_update();
+        }
+    });
+}
+
 fn grip(ui: &mut egui::Ui) {
     let t = theme::tokens(ui.ctx());
     let (r, _) = ui.allocate_exact_size(Vec2::new(8.0, 30.0), Sense::hover());
@@ -434,8 +465,9 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
         let font = egui::FontId::proportional(fonts::UI_SIZE);
         let name = current.as_deref().and_then(|c| s.connection(c)).map(|c| c.name.clone()).unwrap_or_else(|| "N/A".into());
         let text_w = |txt: &str| ui.painter().layout_no_wrap(txt.to_owned(), font.clone(), t.text).size().x;
+        let update_w = if s.update.is_some() { 26.0 + 8.0 + text_w("Update") + 24.0 } else { 0.0 };
         let fit::MainToolbar { ai, dashboard, tx_tools, captions, find, name_w } =
-            fit::main_toolbar(ui.available_width(), text_w("SQL"), text_w("Commit") + text_w("Rollback"), text_w(&name));
+            fit::main_toolbar(ui.available_width() - update_w, text_w("SQL"), text_w("Commit") + text_w("Rollback"), text_w(&name));
 
         grip(ui);
         if tb(
@@ -610,6 +642,9 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if s.update.is_some() {
+                update_button(ui, s, update_w);
+            }
             ui.add_space(8.0);
             let wide = ctx.memory(|m| m.has_focus(egui::Id::new("search-objects"))) || !s.nav_filter.is_empty();
             let edit = egui::TextEdit::singleline(&mut s.nav_filter)

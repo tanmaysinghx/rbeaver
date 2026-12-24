@@ -38,3 +38,11 @@ Name: "{autodesktop}\RBeaver"; Filename: "{app}\rbeaver.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\rbeaver.exe"; Description: "{cm:LaunchProgram,RBeaver}"; Flags: nowait postinstall skipifsilent
+; RBeaver's own updater runs this installer silently with /relaunch=yes
+Filename: "{app}\rbeaver.exe"; Flags: nowait; Check: Relaunch
+
+[Code]
+function Relaunch: Boolean;
+begin
+  Result := WizardSilent and (ExpandConstant('{param:relaunch|no}') = 'yes');
+end;

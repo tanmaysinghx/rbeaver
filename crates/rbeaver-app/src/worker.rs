@@ -139,6 +139,14 @@ pub enum Event {
         conn: String,
         error: String,
     },
+    /// The newest release, if there is one ("Check for Updates" when `manual`).
+    UpdateChecked {
+        manual: bool,
+        result: Result<Option<crate::update::Release>, String>,
+    },
+    UpdateProgress(u64, u64),
+    /// The new version (or its installer) was started; true when this one should close.
+    UpdateReady(Result<bool, String>),
     /// A message from a background job (export, import).
     Toast {
         message: String,

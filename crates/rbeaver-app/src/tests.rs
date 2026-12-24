@@ -288,6 +288,38 @@ fn manual_transactions_commit_and_roll_back() {
 }
 
 #[test]
+fn a_new_release_is_announced_and_can_be_skipped() {
+    let base = crate::update::tests::serve(|_, _| (200, br#"{"tag_name":"v99.0.0","body":"Better in every way.","assets":[]}"#.to_vec()));
+    let mut h = app();
+    let ctx = h.ctx.clone();
+    st(&mut h).update_source = crate::update::tests::source(&base);
+    st(&mut h).check_for_updates(false, &ctx);
+    wait(&mut h, "update check", |s| s.update.is_some());
+    assert!(st(&mut h).toast.as_ref().unwrap().0.contains("99.0.0 is available"));
+    assert!(st(&mut h).dialog.is_none(), "the automatic check doesn't interrupt");
+    h.run_steps(2);
+    h.get_by_label("Update").click();
+    h.run_steps(3);
+    assert!(matches!(st(&mut h).dialog, Some(Dialog::Update)));
+    shot(&mut h, "32-update-available");
+    h.get_by_label("Skip this version").click();
+    h.run_steps(3);
+    assert!(st(&mut h).dialog.is_none() && st(&mut h).update.is_none());
+
+    // at most one automatic check a day, and a skipped version stays quiet
+    st(&mut h).check_for_updates(false, &ctx);
+    assert_eq!(st(&mut h).update_status, crate::update::Status::Idle);
+    st(&mut h).settings.last_update_check = 0;
+    st(&mut h).check_for_updates(false, &ctx);
+    wait(&mut h, "second check", |s| s.update_status == crate::update::Status::Idle);
+    assert!(st(&mut h).update.is_none());
+    // asking for it by hand still shows it
+    st(&mut h).check_for_updates(true, &ctx);
+    wait(&mut h, "manual check", |s| s.update.is_some());
+    assert!(matches!(st(&mut h).dialog, Some(Dialog::Update)));
+}
+
+#[test]
 fn dangerous_statements_wait_for_a_yes() {
     let mut h = app();
     let (_, conn) = open_demo(&mut h);

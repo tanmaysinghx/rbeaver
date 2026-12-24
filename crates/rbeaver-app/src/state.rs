@@ -19,6 +19,7 @@ use rbeaver_ui::Theme;
 use rbeaver_ui::grid::GridState;
 
 use crate::secrets::{self, Keychain, Memory, SecretStore};
+use crate::update;
 use crate::worker::{self, Event, Request, Session};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -311,6 +312,12 @@ pub struct AppState {
     pub splash_closing: Option<u32>,
     pub logo_small: Option<egui::TextureHandle>,
     pub show_splash: bool,
+    /// A newer release than this one, and what is being done about it.
+    pub update: Option<crate::update::Release>,
+    pub update_status: crate::update::Status,
+    pub update_source: crate::update::Source,
+    /// Close the window: the new version is taking over.
+    pub quit: bool,
 }
 
 impl AppState {
@@ -401,6 +408,10 @@ impl AppState {
             splash_started: None,
             splash_closing: None,
             logo_small: None,
+            update: None,
+            update_status: Default::default(),
+            update_source: Default::default(),
+            quit: false,
         }
     }
 
@@ -426,6 +437,57 @@ impl AppState {
             && let Err(e) = config::save_settings(p, &self.settings)
         {
             self.toast = Some((format!("Couldn't save settings: {e}"), false));
+        }
+    }
+
+    /// Look for a new release: when the user asks, else once a day.
+    pub fn check_for_updates(&mut self, manual: bool, ctx: &egui::Context) {
+        let now = unix_now();
+        let due = self.settings.check_updates && now.saturating_sub(self.settings.last_update_check) >= update::CHECK_EVERY;
+        if !(manual || due) || matches!(self.update_status, update::Status::Checking | update::Status::Downloading(..)) {
+            return;
+        }
+        self.settings.last_update_check = now;
+        self.save_settings();
+        self.update_status = update::Status::Checking;
+        update::check(self.update_source.clone(), manual, self.events_tx.clone(), ctx.clone());
+    }
+
+    fn update_checked(&mut self, manual: bool, result: Result<Option<update::Release>, String>) {
+        self.update_status = update::Status::Idle;
+        match result {
+            Ok(Some(r)) if update::is_newer(&r.version, update::VERSION) => {
+                if manual {
+                    self.dialog = Some(crate::dialogs::Dialog::Update);
+                } else if r.version == self.settings.skipped_version {
+                    return;
+                } else {
+                    self.toast =
+                        Some((format!("RBeaver {} is available. Click Update in the toolbar to see what's new.", r.version), true));
+                }
+                self.update = Some(r);
+            }
+            Ok(_) if manual => self.toast = Some((format!("RBeaver {} is up to date.", update::VERSION), true)),
+            Err(e) if manual => self.toast = Some((format!("Couldn't check for updates: {e}"), false)),
+            Err(e) => log::warn!("update check: {e}"),
+            Ok(_) => {}
+        }
+    }
+
+    /// Replace this copy with the new release, or show its download page when that isn't possible.
+    pub fn install_update(&mut self, ctx: &egui::Context) {
+        let Some(release) = self.update.clone() else { return };
+        let method = update::Method::detect();
+        let dir = self.paths.as_ref().map(|p| p.data_dir.join("updates")).filter(|_| method != update::Method::Page);
+        let Some(dir) = dir else { return update::open_page(ctx, &self.update_source.page) };
+        self.update_status = update::Status::Downloading(0, 0);
+        update::fetch(self.update_source.clone(), release, method, dir, self.events_tx.clone(), ctx.clone());
+    }
+
+    pub fn skip_update(&mut self) {
+        if let Some(r) = self.update.take() {
+            self.settings.skipped_version = r.version;
+            self.save_settings();
         }
     }
 
@@ -1178,6 +1240,15 @@ impl AppState {
                         }
                     }
                 }
+                Event::UpdateChecked { manual, result } => self.update_checked(manual, result),
+                Event::UpdateProgress(got, total) => self.update_status = update::Status::Downloading(got, total),
+                Event::UpdateReady(result) => match result {
+                    Ok(quit) => {
+                        self.update_status = update::Status::Idle;
+                        self.quit = quit;
+                    }
+                    Err(e) => self.update_status = update::Status::Failed(e),
+                },
                 Event::RowEstimate { id, danger, rows } => {
                     if let Some(crate::dialogs::Dialog::ConfirmDangerous(q)) = &mut self.dialog
                         && q.id == id
@@ -1332,6 +1403,10 @@ SELECT * FROM orders o WHERE o.created_at >= '2026-11-01' ORDER BY o.id;
 
 fn looks_like_ddl(sql: &str) -> bool {
     matches!(sql::leading_keyword(sql).as_str(), "CREATE" | "DROP" | "ALTER")
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 fn now_hms() -> String {

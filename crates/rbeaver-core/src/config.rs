@@ -92,6 +92,12 @@ pub struct Settings {
     pub show_splash: bool,
     /// Ask before statements that can destroy data in one go (see [`crate::guard`]); production connections always ask.
     pub confirm_dangerous: bool,
+    /// Look for a new release once a day.
+    pub check_updates: bool,
+    /// When that last happened (unix seconds).
+    pub last_update_check: u64,
+    /// The user doesn't want to hear about this version again.
+    pub skipped_version: String,
 }
 
 impl Default for Settings {
@@ -104,6 +110,9 @@ impl Default for Settings {
             show_null_as_text: true,
             show_splash: true,
             confirm_dangerous: true,
+            check_updates: true,
+            last_update_check: 0,
+            skipped_version: String::new(),
         }
     }
 }

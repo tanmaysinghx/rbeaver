@@ -6,6 +6,7 @@ use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::{Theme, Tokens, fonts, theme};
 
 use crate::state::{AppState, DangerQuestion, RowEstimate};
+use crate::update::{Method, Status};
 
 /// DBeaver-compatible shortcuts: (category, command, keys).
 pub const SHORTCUTS: &[(&str, &str, &str)] = &[
@@ -104,6 +105,8 @@ enum BrowseTarget {
 pub enum Dialog {
     Connection(Box<ConnForm>),
     ConfirmDelete(String),
+    /// A new release: what changed, and the button that installs it.
+    Update,
     /// Statements that can destroy data, held back until confirmed.
     ConfirmDangerous(DangerQuestion),
     Preferences,
@@ -151,6 +154,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState) {
         Dialog::Connection(form) => connection(ctx, s, form, t),
         Dialog::ConfirmDelete(id) => confirm_delete(ctx, s, id.clone(), t),
         Dialog::ConfirmDangerous(q) => confirm_dangerous(ctx, s, q, t),
+        Dialog::Update => update_dialog(ctx, s, t),
         Dialog::Preferences => preferences(ctx, s, t),
         Dialog::Shortcuts => shortcuts_dialog(ctx, t),
         Dialog::About(tab) => about(ctx, s, tab, t),
@@ -552,6 +556,66 @@ fn confirm_dangerous(ctx: &egui::Context, s: &mut AppState, q: &DangerQuestion, 
         }
     }
     answer.is_none() && !resp.should_close()
+}
+
+fn update_dialog(ctx: &egui::Context, s: &mut AppState, t: &Tokens) -> bool {
+    let Some(release) = s.update.clone() else { return false };
+    let method = Method::detect();
+    let (mut keep, mut install, mut skip) = (true, false, false);
+    let resp = egui::Modal::new(egui::Id::new("update")).frame(modal_frame(ctx, t)).show(ctx, |ui| {
+        ui.set_width(600.0);
+        if header(ui, t, "Update available", &format!("RBeaver {} · you have {}", release.version, crate::update::VERSION)) {
+            keep = false;
+        }
+        ui.add_space(12.0);
+        egui::ScrollArea::vertical().max_height(280.0).auto_shrink([false, true]).show(ui, |ui| {
+            ui.label(if release.notes.trim().is_empty() { "No release notes." } else { release.notes.trim() });
+        });
+        ui.add_space(10.0);
+        let downloading = match &s.update_status {
+            Status::Downloading(got, total) => {
+                let part = if *total > 0 { *got as f32 / *total as f32 } else { 0.0 };
+                ui.add(egui::ProgressBar::new(part).fill(t.accent).text(format!("{:.1} MB", *got as f64 / 1e6)));
+                true
+            }
+            Status::Failed(e) => {
+                ui.label(RichText::new(format!("Update failed: {e}")).color(t.danger));
+                false
+            }
+            _ => false,
+        };
+        let open: usize = s.tx.values().map(|x| x.pending).sum();
+        if open > 0 && method != Method::Page {
+            ui.label(RichText::new(format!("{open} uncommitted statements will be rolled back when RBeaver restarts.")).color(t.warning));
+        }
+        ui.add_space(12.0);
+        hairline(ui, t.border);
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!downloading, egui::Button::new("Skip this version").min_size(Vec2::new(124.0, 28.0))).clicked() {
+                skip = true;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let go = egui::Button::new(RichText::new(method.button()).color(t.on_accent).font(fonts::semibold(12.5)))
+                    .fill(t.accent)
+                    .stroke(egui::Stroke::NONE)
+                    .min_size(Vec2::new(140.0, 28.0));
+                install = ui.add_enabled(!downloading, go).clicked();
+                if ui.add(egui::Button::new("Later").min_size(Vec2::new(76.0, 28.0))).clicked() {
+                    keep = false;
+                }
+            });
+        });
+    });
+    if install {
+        s.install_update(ctx);
+    }
+    if skip {
+        s.skip_update();
+        keep = false;
+    }
+    keep && !resp.should_close()
 }
 
 /// 1234567 → "1,234,567"
@@ -1465,6 +1529,12 @@ fn preferences(ctx: &egui::Context, s: &mut AppState, t: &Tokens) -> bool {
             ui.end_row();
             ui.label(RichText::new("Startup").color(t.text_secondary));
             changed |= ui.checkbox(&mut s.settings.show_splash, "Show splash screen").changed();
+            ui.end_row();
+            ui.label(RichText::new("Updates").color(t.text_secondary));
+            changed |= ui
+                .checkbox(&mut s.settings.check_updates, "Check for updates automatically")
+                .on_hover_text("Asks GitHub once a day whether there is a newer release. Nothing about you or your databases is sent.")
+                .changed();
             ui.end_row();
             ui.label(RichText::new("SQL execution").color(t.text_secondary));
             changed |= ui

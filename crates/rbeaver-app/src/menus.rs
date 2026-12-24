@@ -460,7 +460,10 @@ pub fn menu_bar(ui: &mut egui::Ui, s: &mut AppState, wb: &mut Workbench) {
             item(ui, None, "Show \"Tip of the day\"", "", false);
             item(ui, None, "Show Product Configuration...", "", false);
             item(ui, None, "Show End-User License Agreement", "", false);
-            item(ui, Some(Icon::Download), "Check for Updates", "", false);
+            let idle = !matches!(s.update_status, crate::update::Status::Checking | crate::update::Status::Downloading(..));
+            if item(ui, Some(Icon::Download), "Check for Updates", "", idle) {
+                s.check_for_updates(true, &ctx);
+            }
             item(ui, None, "Install New Software...", "", false);
             item(ui, None, "Collect Diagnostic Info", "", false);
             item(ui, None, "Reset Settings...", "", false);

@@ -246,6 +246,7 @@ ICONS = {
     "file": "M4 2 H9.5 L12.5 5 V14 H4 Z M9.5 2 V5 H12.5",
     "terminal": "M2 3 H14 V13 H2 Z M4.5 6 L6.5 8 L4.5 10 M8 10.5 H11",
     "history": "M8 2.5 A5.5 5.5 0 1 1 2.6 6.8 M2.5 2.5 V6.5 H6.5 M8 5 V8.5 L10.5 10",
+    "download": "M8 2.5 V10 M5 7.5 L8 10.5 L11 7.5 M3 13.5 H13",
     "dots": "M3.5 8 H3.6 M8 8 H8.1 M12.5 8 H12.6",
 }
 
@@ -915,6 +916,19 @@ def dangerous_query_dialog(b: B, mode, x, y):
     return outer
 
 
+def update_dialog(b: B, mode, x, y):
+    """Opened by "Update" at the right end of the main toolbar (shown only while a new release waits, as in
+    light-menu-08-help) and by Help > Check for Updates. A progress bar replaces nothing, it appears under the notes.
+    Installed on Windows / AppImage: "Update and restart"; macOS: "Download"; other copies: "Open download page"."""
+    outer, dlg = scrim_dialog(b, mode, x, y, f"Update available — {mode}", 640, 420)
+    dialog_header(b, dlg, "Update available", "RBeaver 0.2.0 · you have 0.1.0")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=8)
+    for line in ("Release notes, as published on GitHub.",):
+        b.text(body, line, size=12.5)
+    dialog_footer(b, dlg, left=("Skip this version",), right=(("Later", False), ("Update and restart", True)))
+    return outer
+
+
 def oracle_settings(b: B, mode, x, y, kind="Basic"):
     """DBeaver's Oracle page: Connection Type (Basic / TNS / Custom) decides the fields above the sign-in block.
     No SSL tab: TLS is chosen in the TNS entry or the custom connect string (tcps). SSH is offered for Basic only."""
@@ -1274,6 +1288,7 @@ def preferences(b: B, mode, x, y, page="Appearance"):
         checkbox(b, main, "Show NULL as [NULL]", True)
         checkbox(b, main, "Zebra-stripe result rows", True)
         checkbox(b, main, "Confirm dangerous queries", True)
+        checkbox(b, main, "Check for updates automatically", True)
     else:
         top = b.frame(main, "keymap", sh="fill", sv="hug", layout="horizontal", gap=12, cross="max")
         field(b, top, "Keymap", "DBeaver (default)  ▾", w=260)
@@ -1545,6 +1560,10 @@ def dbv_toolbar(b, root):
         dbv_icon(b, tb, icon, x, 10, color, size=16 if icon != "chev_d" else 12)
         if label:
             dbv_t(b, tb, label, x + 28, 18, color="text_muted" if label in ("Commit", "Rollback") else "text")
+    upd = dbv_box(b, tb, "Update (only while a new release waits)", 1812, 3, 108, 30, fill="grid_row_selected")
+    dbv_icon(b, upd, "download", 1, 7, "accent")
+    dbv_t(b, upd, "Update", 29, 15)
+    dbv_icon(b, upd, "chev_d", 92, 9, "text", size=12)
     auto = dbv_box(b, tb, "Commit mode", 680, 4, 88, 28, fill="input_bg", stroke="input_border")
     dbv_t(b, auto, "Auto", 28, 14)
 
@@ -1881,6 +1900,7 @@ def build(tokens) -> list[dict]:
         oracle_settings(b, "Light", i * STEP, 2 * (1080 + GAP), kind)
     for i, m in enumerate(MODES):
         dangerous_query_dialog(b, m, i * STEP, 3 * (1080 + GAP))
+        update_dialog(b, m, i * STEP, 4 * (1080 + GAP))
     page("Table editor")
     table_editor(b, "Light", 0, 0)
     table_editor(b, "Dark", STEP, 0)

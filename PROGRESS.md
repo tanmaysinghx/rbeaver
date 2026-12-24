@@ -40,8 +40,8 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
       version, DBeaver's SSL page in the connection dialog, readable certificate errors. **MySQL verified live** (MySQL 8.0.46
       on freedb.tech: prefer → TLSv1.3, disable → plain, verify-full → refused, round trip OK). **PostgreSQL TLS not
       yet run against a live server.**
-- [ ] Post-quantum TLS key exchange (rustls deprecated the ring provider for lacking it; aws-lc-rs has it and is part of
-      the build since the Oracle driver, so switching is now possible)
+- [x] Post-quantum TLS key exchange: aws-lc-rs everywhere, X25519MLKEM768 offered first. A unit test checks the order;
+      **the live MySQL / PostgreSQL tests have not been repeated since the switch**
 - [~] Oracle driver (`oracledb`, Oracle's own thin driver, beta 26.0.0-beta.7): Basic / TNS / Custom connections, SID or
       service name, roles, SSH tunnel, navigator, table and PL/SQL source viewers, auto and manual commit, explain plan.
       **Compiles only: no tests written, never run against a server**
@@ -72,9 +72,9 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
 - [ ] Visual query-plan view (EXPLAIN as a tree with costs, slow-node highlights, index hints)
 
 ### R4 — Safety
-- [ ] Connection types Dev / Test / Prod with coloured toolbar; Prod read-only by default
-- [ ] Dangerous-query guard: UPDATE/DELETE without WHERE, DROP, TRUNCATE → confirm with affected-row estimate
-- [ ] Automatic row limit for unbounded SELECTs on Prod
+- [x] Connection types Dev / Test / Prod with coloured toolbar; Prod read-only by default
+- [x] Dangerous-query guard: UPDATE/DELETE without WHERE, DROP, TRUNCATE → confirm with affected-row estimate
+- [x] Automatic row limit for unbounded SELECTs on Prod (not Oracle)
 - [ ] Column masking (email, password, card numbers) in grid and exports
 
 ### R5 — Modern workflow
@@ -90,7 +90,8 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
 - [ ] SQL Server driver
 - [ ] ClickHouse driver
 - [ ] Oracle driver
-- [ ] Installers (AppImage / .deb, .dmg, .msi) + update check
+- [~] Installers (AppImage / .deb, .dmg, .exe) + update check. Update check, download and checksum tested against a local
+      server; **installing a real update has never been run, nothing is published yet**
 - [ ] Plugin system (WebAssembly drivers / tools)
 - [ ] `rbeaver` CLI companion (query / export with saved connections)
 - [ ] Shared team connection profiles (no secrets) via a file in git
@@ -337,3 +338,9 @@ Still to fix (in order):
 - 2026-12-24 — One pipeline (`pipeline.yml`) replaces ci, pages and release: app tests on three systems, website on every
   push to `main`, downloads on a `v*` tag. The website is now an Angular 22 app in `site/`, rendered to HTML at build time;
   same design, checked in Chrome at `/` and `/rbeaver/`, with and without JavaScript.
+- 2026-12-24 — R4 safety: connection types, a confirmation with a row estimate before DROP / TRUNCATE / DELETE and UPDATE
+  without WHERE, and a row limit on Production. TLS moved from ring to aws-lc-rs. The `conn_test` / `conn_prod` colours are
+  estimates, not read from a DBeaver theme file. The FigCraft generator was changed to match but not run (no Python here).
+- 2026-12-24 — In-app updates: a daily check of the GitHub releases, an Update button in the toolbar, Help ▸ Check for
+  Updates, skip a version, and a preference to turn it off. Downloads are checked against `SHA256SUMS.txt` before anything
+  runs. Not tried with a real release: silent install and restart on Windows, AppImage replacement, opening the disk image.
