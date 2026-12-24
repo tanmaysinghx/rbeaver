@@ -174,6 +174,7 @@ pub fn sql_literal(v: &Value, engine: Engine) -> String {
                 Engine::Postgres => format!("'\\x{hex}'"),
                 Engine::Oracle => format!("HEXTORAW('{hex}')"),
                 Engine::SqlServer => format!("0x{hex}"),
+                Engine::DuckDb => format!("from_hex('{hex}')"),
                 _ => format!("X'{hex}'"),
             }
         }

@@ -1,14 +1,18 @@
-//! ER diagram tab (read-only): one box per table, a line per foreign key.
-//! Drag a table to move it, drag the background to pan, click to highlight relations.
+//! ER diagram tab: one box per table, a line per foreign key.
+//! Drag a table to move it, drag the background to pan, click to highlight relations, right-click to change the structure
+//! (see `er_edit`: changes become a script, they are never run from here).
 
 use std::collections::HashMap;
 
 use egui::{Align2, Color32, Pos2, Rect, RichText, Sense, Stroke, Vec2, pos2};
 use rbeaver_core::ForeignKey;
-use rbeaver_core::complete::{Catalog, CatalogTable};
+use rbeaver_core::complete::CatalogTable;
+use rbeaver_core::ddl;
 use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::{Tokens, fonts, theme};
 
+use crate::dialogs::Dialog;
+use crate::er_edit::{self, ErForm};
 use crate::state::{Action, AppState};
 
 const BOX_W: f32 = 230.0;
@@ -57,11 +61,14 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
     };
     let conn = d.conn.clone();
     let schema = d.schema.clone();
-    let catalog = Catalog::from_tree(s.tree_of(&conn));
-    let tables: Vec<CatalogTable> =
-        catalog.tables.into_iter().filter(|tb| !tb.is_view && (schema.is_none() || tb.schema == schema)).collect();
+    let known = d.fks.as_ref().and_then(|f| f.as_ref().ok()).cloned().unwrap_or_default();
+    let (tables, fks, touched) = er_edit::edited(er_edit::tables_of(s, &conn, &schema), known, &d.edits);
     let conn_name = s.connection(&conn).map(|c| c.name.clone()).unwrap_or_default();
+    let engine = s.engine_of(&conn);
+    let can_edit = s.connection(&conn).is_some_and(|c| !c.read_only);
     let mut open_table: Option<String> = None;
+    let mut form: Option<ErForm> = None;
+    let mut script: Option<String> = None;
     let Some(d) = s.diagrams.get_mut(&id) else { return };
 
     // toolbar
@@ -74,27 +81,34 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
                 None => conn_name.clone(),
             };
             ui.label(RichText::new(title).font(fonts::semibold(13.0)));
-            let n_fk = d.fks.as_ref().and_then(|f| f.as_ref().ok()).map_or(0, Vec::len);
-            ui.label(RichText::new(format!("{} tables · {n_fk} relations", tables.len())).size(11.5).color(t.text_muted));
+            ui.label(RichText::new(format!("{} tables · {} relations", tables.len(), fks.len())).size(11.5).color(t.text_muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if !d.edits.is_empty() {
+                    let label = RichText::new("Generate SQL").color(t.on_accent);
+                    if ui.add(egui::Button::new(label).fill(t.accent).stroke(Stroke::NONE)).clicked() {
+                        let title = format!("Changes to {}", schema.as_deref().unwrap_or(&conn_name));
+                        script = Some(ddl::script(&d.edits, engine, schema.as_deref(), &title));
+                    }
+                    if ui.button("Revert").clicked() {
+                        d.edits.clear();
+                    }
+                    let n = d.edits.len();
+                    ui.label(RichText::new(if n == 1 { "1 change".into() } else { format!("{n} changes") }).size(12.0));
+                }
                 if ui.button("Auto layout").clicked() {
                     relayout = true;
                 }
-                ui.label(
-                    RichText::new("Drag tables · drag background to pan · double-click opens the table").size(11.5).color(t.text_muted),
-                );
+                if d.edits.is_empty() {
+                    let hint = "Drag tables · drag background to pan · double-click opens the table";
+                    ui.label(RichText::new(hint).size(11.5).color(t.text_muted));
+                }
             });
         });
     });
 
-    let fks: Vec<ForeignKey> = match &d.fks {
-        Some(Ok(f)) => f.clone(),
-        Some(Err(e)) => {
-            ui.label(RichText::new(format!("Couldn't load relations: {e}")).color(t.danger));
-            Vec::new()
-        }
-        None => Vec::new(),
-    };
+    if let Some(Err(e)) = &d.fks {
+        ui.label(RichText::new(format!("Couldn't load relations: {e}")).color(t.danger));
+    }
     if relayout || (d.pos.is_empty() && d.fks.is_some()) || tables.iter().any(|tb| !d.pos.contains_key(&tb.name)) && d.fks.is_some() {
         let fresh = auto_layout(&tables, &fks);
         if relayout {
@@ -128,7 +142,6 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
     }
     if tables.is_empty() {
         p.text(canvas.center(), Align2::CENTER_CENTER, "No tables to draw", egui::FontId::proportional(13.0), t.text_secondary);
-        return;
     }
     if bg.dragged() {
         d.pan += bg.drag_delta();
@@ -137,6 +150,17 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
         d.selected = None;
     }
     let origin = canvas.min.to_vec2() + d.pan;
+    if bg.secondary_clicked()
+        && let Some(at) = bg.interact_pointer_pos()
+    {
+        d.new_at = at - origin;
+    }
+    bg.context_menu(|ui| {
+        if ui.add_enabled(can_edit, egui::Button::new("Create New Table")).clicked() {
+            form = Some(ErForm::table(id, engine));
+            ui.close();
+        }
+    });
     let rect_of = |d_pos: &HashMap<String, Pos2>, tb: &CatalogTable| -> Rect {
         let at = d_pos.get(&tb.name).copied().unwrap_or(pos2(24.0, 24.0));
         Rect::from_min_size(at + origin, Vec2::new(BOX_W, box_height(tb)))
@@ -189,21 +213,40 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
         if resp.double_clicked() {
             open_table = Some(tb.name.clone());
         }
+        resp.context_menu(|ui| {
+            if ui.add_enabled(!er_edit::is_new(&d.edits, &tb.name), egui::Button::new("Open table")).clicked() {
+                open_table = Some(tb.name.clone());
+                ui.close();
+            }
+            ui.separator();
+            ui.add_enabled_ui(can_edit, |ui| er_edit::table_menu(ui, id, engine, tb, &fks, &mut d.edits, &mut form));
+        });
         let selected = d.selected.as_deref() == Some(tb.name.as_str());
-        draw_table(&p, t, rect, tb, selected, &fks);
+        draw_table(&p, t, rect, tb, selected, touched.contains(&tb.name), &fks);
     }
 
-    if let Some(table) = open_table {
+    if let Some(f) = form {
+        s.dialog = Some(Dialog::ErForm(f));
+    }
+    if let Some(sql) = script {
+        s.new_script(Some(conn.clone()), &sql, false);
+    }
+    if let Some(table) = open_table.filter(|n| !not_there_yet(s, id, n)) {
         s.actions.push(Action::OpenTable { conn, schema, table });
     }
 }
 
-fn draw_table(p: &egui::Painter, t: &Tokens, rect: Rect, tb: &CatalogTable, selected: bool, fks: &[ForeignKey]) {
+/// Whether the diagram's table `name` isn't in the database yet.
+fn not_there_yet(s: &AppState, id: u64, name: &str) -> bool {
+    s.diagrams.get(&id).is_some_and(|d| er_edit::is_new(&d.edits, name))
+}
+
+fn draw_table(p: &egui::Painter, t: &Tokens, rect: Rect, tb: &CatalogTable, selected: bool, changed: bool, fks: &[ForeignKey]) {
     let r = f32::from(t.radius);
     let border = if selected { Stroke::new(1.5, t.focus) } else { Stroke::new(1.0, t.border) };
     p.rect(rect, r, t.panel, border, egui::StrokeKind::Inside);
     let head = Rect::from_min_size(rect.min, Vec2::new(rect.width(), HEAD_H));
-    p.rect_filled(head.shrink(1.0), r, t.grid_header);
+    p.rect_filled(head.shrink(1.0), r, if changed { t.pending } else { t.grid_header });
     icons::paint(p, Rect::from_min_size(head.min + Vec2::new(8.0, 6.0), Vec2::splat(16.0)), Icon::Table, t.icon_table);
     p.text(head.min + Vec2::new(30.0, HEAD_H / 2.0), Align2::LEFT_CENTER, &tb.name, fonts::semibold(12.5), t.text);
     p.hline(rect.x_range(), head.bottom(), Stroke::new(1.0, t.border));

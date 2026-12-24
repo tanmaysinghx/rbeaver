@@ -35,7 +35,7 @@ jobs:
           # an old Ubuntu on purpose: programs built here also run on newer systems, not the other way round
           - { name: linux, os: ubuntu-22.04 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 180 # DuckDB's C++ is compiled for each of test, clippy and release until the cache has it
     env:
       PACKAGE: ${{ github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' }}
     defaults:

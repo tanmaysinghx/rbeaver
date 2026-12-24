@@ -283,6 +283,50 @@ pub fn lexable(src: &str, engine: Engine) -> Cow<'_, str> {
     String::from_utf8(b).map_or(Cow::Borrowed(src), Cow::Owned)
 }
 
+/// A table of another saved connection, named in a query.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Reference {
+    /// Index of the connection's name.
+    pub connection: usize,
+    pub schema: Option<String>,
+    pub table: String,
+    /// The statement changes the table.
+    pub written: bool,
+}
+
+/// The tables written as `"connection"."table"` or `"connection"."schema"."table"` where a table can stand, for the
+/// connections called `names`.
+pub fn other_connections(sql: &str, names: &[&str]) -> Vec<Reference> {
+    let toks: Vec<Token> = tokenize(sql).into_iter().filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment)).collect();
+    let word = |i: usize| toks.get(i).map_or(String::new(), |t| sql[t.range.clone()].to_ascii_uppercase());
+    let name = |i: usize| {
+        let t = toks.get(i)?;
+        let text = &sql[t.range.clone()];
+        match t.kind {
+            TokenKind::QuotedIdent if text.len() >= 2 && text.starts_with('"') => Some(text[1..text.len() - 1].replace("\"\"", "\"")),
+            TokenKind::Ident | TokenKind::Keyword | TokenKind::Function => Some(text.to_string()),
+            _ => None,
+        }
+    };
+    let mut out = Vec::new();
+    for i in 1..toks.len() {
+        let before = word(i - 1);
+        if !matches!(before.as_str(), "FROM" | "JOIN" | "INTO" | "UPDATE" | "TABLE" | "VIEW" | "EXISTS") || word(i + 1) != "." {
+            continue;
+        }
+        let Some(connection) = name(i).and_then(|n| names.iter().position(|x| x.eq_ignore_ascii_case(&n))) else { continue };
+        let Some(second) = name(i + 2) else { continue };
+        let third = if word(i + 3) == "." { name(i + 4) } else { None };
+        let (schema, table) = match third {
+            Some(t) => (Some(second), t),
+            None => (None, second),
+        };
+        let written = !matches!(before.as_str(), "FROM" | "JOIN") || (i >= 2 && word(i - 2) == "DELETE");
+        out.push(Reference { connection, schema, table, written });
+    }
+    out
+}
+
 /// Length of an Oracle alternative-quoted literal (`q'[it's]'`, `nq'!…!'`) at the start of `s`.
 fn q_quoted(s: &str) -> Option<usize> {
     let after_n = s.strip_prefix(['n', 'N']).unwrap_or(s);
@@ -397,7 +441,7 @@ pub fn begins_transaction(sql: &str) -> bool {
 pub fn can_run_again(sql: &str) -> bool {
     let mut w = words(sql);
     let first = w.next().unwrap_or_default();
-    matches!(first.as_str(), "SELECT" | "WITH" | "VALUES" | "TABLE")
+    matches!(first.as_str(), "SELECT" | "WITH" | "VALUES" | "TABLE" | "FROM")
         && !w.any(|x| {
             matches!(x.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "INTO" | "NEXTVAL" | "SETVAL")
                 // SQL Server needs no `;` before the next statement
@@ -867,6 +911,20 @@ mod tests {
             assert!(!tsql_only_reads(no), "{no}");
         }
         assert!(!can_run_again("select 1 exec p"));
+    }
+
+    #[test]
+    fn finds_tables_of_other_connections() {
+        let find = |sql: &str| {
+            other_connections(sql, &["My Shop", "crm"])
+                .into_iter()
+                .map(|r| (r.connection, r.schema.unwrap_or_default(), r.table, r.written))
+                .collect::<Vec<_>>()
+        };
+        let sql = "select crm.x from \"my shop\".orders o join CRM.public.\"Users\" u on u.id = o.id where 'from crm.t' <> ''";
+        assert_eq!(find(sql), [(0, "".into(), "orders".into(), false), (1, "public".into(), "Users".into(), false)]);
+        assert_eq!(find("select * from crm, other.t join t on true"), []);
+        assert!(find("insert into crm.t select 1")[0].3 && find("delete from crm.t")[0].3 && find("drop table crm.t")[0].3);
     }
 
     #[test]

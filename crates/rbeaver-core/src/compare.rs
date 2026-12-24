@@ -172,15 +172,29 @@ impl Writer<'_> {
         Some(format!("ALTER TABLE {} DROP CONSTRAINT {name}", self.name(table)))
     }
 
+    /// Said of changes the engine has no statement for.
+    fn by_hand(&self) -> &'static str {
+        match self.engine {
+            Engine::Sqlite => " (SQLite can't do this: recreate the table)",
+            Engine::DuckDb => " (DuckDB can't do this: recreate the table)",
+            _ => " (change it by hand)",
+        }
+    }
+
     fn columns(&mut self, table: &str, new: &TableInfo, old: &TableInfo) {
         let at = self.name(table);
         for c in &new.columns {
             let Some(o) = old.columns.iter().find(|o| o.name == c.name) else {
                 let add = if matches!(self.engine, Engine::Oracle | Engine::SqlServer) { "ADD" } else { "ADD COLUMN" };
-                let sql = format!("ALTER TABLE {at} {add} {}", self.definition(c, new));
+                let mut sql = vec![format!("ALTER TABLE {at} {add} {}", self.definition(c, new))];
+                if self.engine == Engine::DuckDb && !c.nullable {
+                    // rules can't be part of ADD COLUMN there
+                    sql[0] = sql[0].trim_end_matches(" NOT NULL").to_string();
+                    sql.push(format!("ALTER TABLE {at} ALTER COLUMN {} SET NOT NULL", self.quote(&c.name)));
+                }
                 // existing rows would have no value
                 let risky = !c.nullable && c.default.is_empty() && self.engine != Engine::ClickHouse;
-                self.push(table, format!("Add column {} {}", c.name, c.type_name), vec![sql], risky);
+                self.push(table, format!("Add column {} {}", c.name, c.type_name), sql, risky);
                 continue;
             };
             let retyped = !same_type(&c.type_name, &o.type_name);
@@ -200,7 +214,7 @@ impl Writer<'_> {
             let what = format!("Change column {}: {}", c.name, parts.join(", "));
             let q = self.quote(&c.name);
             let sql = match self.engine {
-                Engine::Postgres => {
+                Engine::Postgres | Engine::DuckDb => {
                     let mut sql = Vec::new();
                     let mut alter = |s: String| sql.push(format!("ALTER TABLE {at} ALTER COLUMN {q} {s}"));
                     let new_default = self.moved(&c.default) != o.default;
@@ -256,11 +270,7 @@ impl Writer<'_> {
                 }
                 _ => Vec::new(),
             };
-            let what = match self.engine {
-                _ if !sql.is_empty() => what,
-                Engine::SqlServer => format!("{what} (change it by hand)"),
-                _ => format!("{what} (SQLite can't do this: recreate the table)"),
-            };
+            let what = if sql.is_empty() { format!("{what}{}", self.by_hand()) } else { what };
             self.push(table, what, sql, retyped || (!c.nullable && o.nullable));
         }
         for o in old.columns.iter().filter(|o| !new.columns.iter().any(|c| c.name == o.name)) {
@@ -295,8 +305,8 @@ impl Writer<'_> {
         let at = self.name(table);
         let of_constraint = |ddl: &str, name: &str, w: &Self| ddl_line(ddl, &format!("CONSTRAINT {}", w.quote(name))).is_some();
         for i in extra {
-            // SQLite makes these for UNIQUE columns
-            let automatic = i.name.starts_with("sqlite_autoindex");
+            // SQLite and DuckDB make these for UNIQUE columns
+            let automatic = i.name.starts_with("sqlite_autoindex") || self.engine == Engine::DuckDb && !old.ddl.contains(" INDEX ");
             let sql = if automatic {
                 Vec::new()
             } else if is_mysql(self.engine) {
@@ -308,7 +318,7 @@ impl Writer<'_> {
             } else {
                 vec![format!("DROP INDEX {}", self.name(&i.name))]
             };
-            let hint = if automatic { " (SQLite can't do this: recreate the table)" } else { "" };
+            let hint = if automatic { self.by_hand() } else { "" };
             self.push(table, format!("Drop index {} ({}){hint}", i.name, i.columns.join(", ")), sql, false);
         }
         for i in missing {
@@ -333,8 +343,8 @@ impl Writer<'_> {
         for k in old.foreign_keys.iter().filter(|o| !new.foreign_keys.iter().any(|n| Self::same_key(n, o))) {
             let word = if is_mysql(self.engine) { "FOREIGN KEY" } else { "CONSTRAINT" };
             let sql = format!("ALTER TABLE {} DROP {word} {}", self.name(table), self.quote(&k.name));
-            let (sql, hint) =
-                if self.engine == Engine::Sqlite { (Vec::new(), " (SQLite can't do this: recreate the table)") } else { (vec![sql], "") };
+            let fixed = matches!(self.engine, Engine::Sqlite | Engine::DuckDb);
+            let (sql, hint) = if fixed { (Vec::new(), self.by_hand()) } else { (vec![sql], "") };
             self.push(table, format!("Drop {}{hint}", Self::key_label(k)), sql, false);
         }
     }
@@ -348,8 +358,8 @@ impl Writer<'_> {
                 format!("CONSTRAINT {} FOREIGN KEY ({from}) REFERENCES {} ({to})", self.quote(&k.name), self.name(&k.ref_table))
             });
             let sql = format!("ALTER TABLE {} ADD {line}", self.name(table));
-            let (sql, hint) =
-                if self.engine == Engine::Sqlite { (Vec::new(), " (SQLite can't do this: recreate the table)") } else { (vec![sql], "") };
+            let fixed = matches!(self.engine, Engine::Sqlite | Engine::DuckDb);
+            let (sql, hint) = if fixed { (Vec::new(), self.by_hand()) } else { (vec![sql], "") };
             self.push(table, format!("Add {}{hint}", Self::key_label(k)), sql, true);
         }
     }

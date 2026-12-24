@@ -1,6 +1,6 @@
 //! Database drivers. Each engine implements [`rbeaver_core::Driver`].
 //!
-//! Status: SQLite (bundled libsqlite3), PostgreSQL, MySQL/MariaDB, Oracle, ClickHouse and SQL Server (pure-Rust wire protocols).
+//! Status: SQLite (bundled libsqlite3), DuckDB (bundled), PostgreSQL, MySQL/MariaDB, Oracle, ClickHouse and SQL Server (pure-Rust wire protocols).
 
 use std::sync::Arc;
 
@@ -8,6 +8,7 @@ use rbeaver_core::{ConnectionConfig, Driver, DriverError, Engine, HostKeyPrompt}
 
 pub mod clickhouse;
 pub mod demo;
+pub mod duckdb;
 pub mod mysql;
 pub mod oracle;
 pub mod postgres;
@@ -50,7 +51,7 @@ fn open(config: &ConnectionConfig, tunnel: Option<Arc<ssh::Tunnel>>) -> Result<B
         Engine::Oracle => Ok(Box::new(oracle::OracleDriver::open(config, tunnel)?)),
         Engine::ClickHouse => Ok(Box::new(clickhouse::ClickHouseDriver::open(config, tunnel)?)),
         Engine::SqlServer => Ok(Box::new(sqlserver::SqlServerDriver::open(config, tunnel)?)),
-        other => Err(DriverError::Unsupported(format!("The {} driver", other.label()))),
+        Engine::DuckDb => Ok(Box::new(duckdb::DuckDbDriver::open(config)?)),
     }
 }
 
@@ -69,6 +70,6 @@ pub fn trust_host_key(key: &HostKeyPrompt) -> Result<(), String> {
 }
 
 /// Engines that `connect` can open today.
-pub fn is_supported(engine: Engine) -> bool {
-    engine != Engine::DuckDb
+pub fn is_supported(_engine: Engine) -> bool {
+    true
 }

@@ -10,12 +10,14 @@ use std::time::{Duration, Instant};
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use rbeaver_core::{ConnectionConfig, ConnectionType, Engine, Value};
+use rbeaver_core::ddl::{self, Change, NewColumn};
+use rbeaver_core::{ConnectionConfig, ConnectionType, Engine, ForeignKey, Value};
 use rbeaver_ui::Theme;
 
 use crate::app::RBeaverApp;
 use crate::compare::{CompareForm, Place};
 use crate::dialogs::{AboutTab, Dialog};
+use crate::er_edit::{ErForm, New};
 use crate::git::GitForm;
 use crate::mock_data::MockForm;
 use crate::state::{Action, AppState, ExecMode, ResultView, RowEstimate, Tab, TableView};
@@ -632,6 +634,48 @@ fn table_editor_and_er_diagram_load() {
     assert_eq!(d.pos.len(), 5, "every table is placed");
     d.selected = Some("orders".into());
     shot(&mut h, "17-er-diagram");
+
+    // a new table with a key, and a new column; the script waits in an editor and nothing has changed yet
+    let er = *st(&mut h).diagrams.keys().next().unwrap();
+    let mut form = ErForm::table(er, Engine::Sqlite);
+    if let New::Table { name, columns } = &mut form.what {
+        *name = "refunds".into();
+        columns.push(NewColumn { name: "order_id".into(), type_name: "integer".into(), nullable: true, pk: false });
+    }
+    st(&mut h).dialog = Some(Dialog::ErForm(form));
+    h.run_steps(3);
+    shot(&mut h, "43-er-new-table");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let d = st(&mut h).diagrams.get_mut(&er).unwrap();
+    assert_eq!(d.edits.len(), 1);
+    ddl::add(
+        &mut d.edits,
+        Change::AddKey(ForeignKey {
+            name: "fk_refunds_order_id".into(),
+            table: "refunds".into(),
+            columns: vec!["order_id".into()],
+            ref_table: "orders".into(),
+            ref_columns: vec!["id".into()],
+        }),
+    );
+    let note = NewColumn { name: "refund_note".into(), type_name: "text".into(), nullable: true, pk: false };
+    ddl::add(&mut d.edits, Change::AddColumn { table: "orders".into(), column: note });
+    d.pos.insert("refunds".into(), egui::pos2(60.0, 420.0));
+    shot(&mut h, "44-er-edited");
+    let before: Vec<u64> = st(&mut h).editors.keys().copied().collect();
+    h.get_by_label("Generate SQL").click();
+    h.run_steps(4);
+    let id = *st(&mut h).editors.keys().find(|k| !before.contains(k)).expect("the script opens");
+    let sql = st(&mut h).editors[&id].sql.clone();
+    assert!(sql.contains("CREATE TABLE \"refunds\"") && sql.contains("ADD COLUMN \"refund_note\" text"), "{sql}");
+    assert_eq!(st(&mut h).diagrams[&er].edits.len(), 3);
+    // once the script is run, the diagram has it from the database
+    let ctx = h.ctx.clone();
+    st(&mut h).execute(id, ExecMode::Script, &ctx);
+    wait(&mut h, "the changes to arrive", |s| s.diagrams[&er].edits.is_empty());
+    let d = &st(&mut h).diagrams[&er];
+    assert!(d.fks.as_ref().unwrap().as_ref().unwrap().iter().any(|k| k.table == "refunds" && k.ref_table == "orders"));
 }
 
 #[test]

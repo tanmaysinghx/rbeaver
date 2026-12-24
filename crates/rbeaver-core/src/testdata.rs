@@ -87,13 +87,14 @@ fn kind(c: &ColumnInfo, engine: Engine) -> Kind {
     let size = |i: usize| sizes.get(i).copied();
     match name.as_str() {
         "tinyint" if size(0) == Some(1) => Kind::Bool,
-        "tinyint" | "int8" if name == "tinyint" || engine == Engine::ClickHouse => Kind::Int(127),
+        "utinyint" | "tinyint" | "int8" if name != "int8" || engine == Engine::ClickHouse => Kind::Int(127),
         "uint8" => Kind::Int(255),
-        "smallint" | "smallserial" | "int2" | "int16" | "uint16" | "year" => Kind::Int(if name == "year" { 2100 } else { 32_767 }),
-        "mediumint" => Kind::Int(8_388_607),
-        "int" | "integer" | "bigint" | "int4" | "int8" | "int32" | "int64" | "uint32" | "uint64" | "serial" | "bigserial" => {
-            Kind::Int(i32::MAX as i64)
+        "smallint" | "smallserial" | "int2" | "int16" | "uint16" | "usmallint" | "year" => {
+            Kind::Int(if name == "year" { 2100 } else { 32_767 })
         }
+        "mediumint" => Kind::Int(8_388_607),
+        "int" | "integer" | "bigint" | "int4" | "int8" | "int32" | "int64" | "uint32" | "uint64" | "serial" | "bigserial" | "uinteger"
+        | "ubigint" | "hugeint" => Kind::Int(i32::MAX as i64),
         // Oracle's NUMBER: whole numbers unless it has decimals
         "number" if size(1).unwrap_or(0) == 0 => Kind::Int(10i64.pow(size(0).unwrap_or(9).clamp(1, 9) as u32) - 1),
         "decimal" | "numeric" | "number" => {

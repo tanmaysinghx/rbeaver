@@ -231,7 +231,7 @@ fn statement(sql: &str) -> Vec<Danger> {
 }
 
 /// A cheap query for the number of rows in the danger's table: the engine's own statistics, so that it is instant on
-/// huge tables too; SQLite has none, there the rows are counted. `None` when it isn't about a table. The query yields
+/// huge tables too; SQLite has none and DuckDB is quick, there the rows are counted. `None` when it isn't about a table. The query yields
 /// NULL, a negative number or no row when the engine doesn't know.
 pub fn row_estimate_query(d: &Danger, engine: Engine) -> Option<String> {
     if !d.hits_table() || d.target.is_empty() {
@@ -241,7 +241,7 @@ pub fn row_estimate_query(d: &Danger, engine: Engine) -> Option<String> {
     let parts = split_name(&d.target);
     let (table, schema) = (parts.last()?, parts.len().checked_sub(2).map(|i| &parts[i]));
     Some(match engine {
-        Engine::Sqlite => format!("SELECT count(*) FROM {}", d.target),
+        Engine::Sqlite | Engine::DuckDb => format!("SELECT count(*) FROM {}", d.target),
         Engine::Postgres => format!("SELECT reltuples::bigint FROM pg_catalog.pg_class WHERE oid = to_regclass({})", lit(&d.target)),
         // backslashes escape in MySQL strings
         Engine::MySql | Engine::MariaDb => format!(
@@ -260,7 +260,7 @@ pub fn row_estimate_query(d: &Danger, engine: Engine) -> Option<String> {
         Engine::SqlServer => {
             format!("SELECT SUM(rows) FROM sys.partitions WHERE index_id IN (0, 1) AND object_id = OBJECT_ID(N{})", lit(&d.target))
         }
-        _ => return None,
+        Engine::ClickHouse => return None,
     })
 }
 

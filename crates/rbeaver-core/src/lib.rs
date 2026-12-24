@@ -11,6 +11,7 @@ pub mod complete;
 pub mod config;
 pub mod connection;
 pub mod dbeaver;
+pub mod ddl;
 pub mod driver;
 pub mod edit;
 pub mod export;

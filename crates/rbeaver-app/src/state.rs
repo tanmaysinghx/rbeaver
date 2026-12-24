@@ -7,6 +7,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use rbeaver_core::complete::Suggestion;
 use rbeaver_core::config::{self, Paths, Settings};
+use rbeaver_core::ddl;
 use rbeaver_core::edit::{self, ChangeSet, TableSource};
 use rbeaver_core::guard;
 use rbeaver_core::history::{History, HistoryEntry};
@@ -20,6 +21,7 @@ use rbeaver_core::{
 use rbeaver_ui::Theme;
 use rbeaver_ui::grid::GridState;
 
+use crate::federate;
 use crate::secrets::{self, Keychain, Memory, SecretStore};
 use crate::update;
 use crate::worker::{self, Event, Request, Session};
@@ -270,6 +272,10 @@ pub struct ErTab {
     pub pos: HashMap<String, egui::Pos2>,
     pub pan: egui::Vec2,
     pub selected: Option<String>,
+    /// Changes made in the diagram that aren't in the database yet.
+    pub edits: Vec<ddl::Change>,
+    /// Where the background was right-clicked, in diagram space: a new table goes there.
+    pub new_at: egui::Pos2,
 }
 
 pub struct AppState {
@@ -508,9 +514,8 @@ impl AppState {
     pub fn refresh_masks(&mut self) {
         let Self { editors, connections, settings, .. } = self;
         for doc in editors.values_mut() {
-            let kind = connections.iter().find(|c| Some(&c.id) == doc.conn.as_ref()).map(|c| c.conn_type).unwrap_or_default();
-            let hide = settings.mask_sensitive.applies_to(kind);
             for r in &mut doc.results {
+                let hide = settings.mask_sensitive.applies_to(data_kind(connections, doc.conn.as_deref(), &r.sql));
                 r.masked = if hide { mask::sensitive_columns(r) } else { Vec::new() };
             }
             doc.grid.editing = None;
@@ -848,6 +853,7 @@ impl AppState {
                 Engine::Oracle => "EXPLAIN PLAN FOR ",
                 // the only form with costs and nesting; MariaDB doesn't have it
                 Engine::MySql => "EXPLAIN FORMAT=TREE ",
+                Engine::DuckDb => "EXPLAIN (FORMAT JSON) ",
                 _ => "EXPLAIN ",
             };
             statements[0].insert_str(0, prefix);
@@ -907,11 +913,28 @@ impl AppState {
         if let Some(s) = self.sessions.get(&conn)
             && self.is_connected(&conn)
         {
-            s.send(Request::Execute { editor, statements, fetch_size: fetch });
+            let others = self.others_in(&conn, &statements);
+            s.send(Request::Execute { editor, statements, fetch_size: fetch, others });
         } else {
             self.queued.entry(conn.clone()).or_default().push((editor, statements));
             self.connect(&conn, ctx);
         }
+    }
+
+    /// The other connections that `statements` name, ready to connect; only DuckDB can read from them.
+    fn others_in(&self, conn: &str, statements: &[String]) -> Vec<ConnectionConfig> {
+        if self.engine_of(conn) != Engine::DuckDb {
+            return Vec::new();
+        }
+        let candidates: Vec<ConnectionConfig> = self.connections.iter().filter(|c| c.id != conn).cloned().collect();
+        let mut used = federate::named_in(&statements.join(";\n"), &candidates).into_iter().cloned().collect::<Vec<_>>();
+        for c in &mut used {
+            if c.password.is_empty() && !c.engine.is_file_based() {
+                c.password = self.secrets.get(&c.id).unwrap_or_default();
+            }
+            self.fill_ssh_password(c);
+        }
+        used
     }
 
     /// Fetch the next page of a result (`all`: every remaining row) by running its query again, as DBeaver does.
@@ -1142,7 +1165,17 @@ impl AppState {
         if let Some(s) = self.sessions.get(&conn) {
             s.send(Request::ForeignKeys { tab: id, schema: schema.clone() });
         }
-        self.diagrams.insert(id, ErTab { conn, schema, fks: None, pos: HashMap::new(), pan: egui::Vec2::ZERO, selected: None });
+        let tab = ErTab {
+            conn,
+            schema,
+            fks: None,
+            pos: HashMap::new(),
+            pan: egui::Vec2::ZERO,
+            selected: None,
+            edits: Vec::new(),
+            new_at: egui::Pos2::ZERO,
+        };
+        self.diagrams.insert(id, tab);
         id
     }
 
@@ -1221,7 +1254,8 @@ impl AppState {
                     if let Some(queue) = self.queued.remove(&conn) {
                         for (editor, statements) in queue {
                             if let Some(s) = self.sessions.get(&conn) {
-                                s.send(Request::Execute { editor, statements, fetch_size: self.settings.fetch_size });
+                                let others = self.others_in(&conn, &statements);
+                                s.send(Request::Execute { editor, statements, fetch_size: self.settings.fetch_size, others });
                             }
                         }
                     }
@@ -1239,6 +1273,11 @@ impl AppState {
                         if let Some(ConnState::Connected { tree: t, .. }) = self.conn_state.get_mut(&conn) {
                             *t = tree;
                         }
+                        if let Some(session) = self.sessions.get(&conn) {
+                            for (tab, d) in self.diagrams.iter().filter(|(_, d)| d.conn == conn) {
+                                session.send(Request::ForeignKeys { tab: *tab, schema: d.schema.clone() });
+                            }
+                        }
                     }
                     Err(e) => self.toast = Some((format!("Refresh failed: {e}"), false)),
                 },
@@ -1254,8 +1293,7 @@ impl AppState {
                         Ok(r) if r.is_query() => edit::table_source(&r.sql, self.tree_of(conn.as_deref().unwrap_or(""))),
                         _ => None,
                     };
-                    let kind = conn.as_deref().and_then(|c| self.connection(c)).map(|c| c.conn_type).unwrap_or_default();
-                    let hide = self.settings.mask_sensitive.applies_to(kind);
+                    let hide = self.settings.mask_sensitive.applies_to(data_kind(&self.connections, conn.as_deref(), &sql));
                     if let Some(doc) = self.editors.get_mut(&editor) {
                         doc.log.push(LogEntry { time: now_hms(), sql, outcome: summary, ok });
                         match result {
@@ -1439,6 +1477,7 @@ impl AppState {
                     if let Some(d) = self.diagrams.get_mut(&tab) {
                         d.fks = Some(result);
                     }
+                    crate::er_edit::forget_done(self, tab);
                 }
                 Event::Tx { conn, manual, pending } => {
                     self.tx.insert(conn, TxState { manual, pending });
@@ -1481,6 +1520,14 @@ impl AppState {
         self.connect(&id, ctx);
         self.new_script(Some(id), DEMO_SQL, run);
     }
+}
+
+/// The type of connection the rows of `sql` come from: production as soon as one of those it reads from is.
+fn data_kind(connections: &[ConnectionConfig], conn: Option<&str>, sql: &str) -> ConnectionType {
+    let Some(own) = connections.iter().find(|c| Some(c.id.as_str()) == conn) else { return ConnectionType::default() };
+    let production =
+        own.engine == Engine::DuckDb && federate::named_in(sql, connections).iter().any(|c| c.conn_type == ConnectionType::Prod);
+    if production { ConnectionType::Prod } else { own.conn_type }
 }
 
 pub const DEMO_SQL: &str = "-- Top customers by revenue, last 30 days

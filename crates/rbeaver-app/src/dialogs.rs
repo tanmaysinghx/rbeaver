@@ -118,6 +118,7 @@ pub enum Dialog {
     MockData(crate::mock_data::MockForm),
     Compare(Box<crate::compare::CompareForm>),
     Git(crate::git::GitForm),
+    ErForm(crate::er_edit::ErForm),
     Shortcuts,
     About(AboutTab),
 }
@@ -177,6 +178,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState) {
         Dialog::MockData(f) => crate::mock_data::show(ctx, s, f, t),
         Dialog::Compare(f) => crate::compare::show(ctx, s, f, t),
         Dialog::Git(f) => crate::git::show(ctx, s, f, t),
+        Dialog::ErForm(f) => crate::er_edit::show(ctx, s, f, t),
         Dialog::Shortcuts => shortcuts_dialog(ctx, t),
         Dialog::About(tab) => about(ctx, s, tab, t),
     };
@@ -1212,8 +1214,10 @@ fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label:
         ui.end_row();
         if e.is_file_based() {
             ui.label(RichText::new("Database file").color(t.text_secondary));
+            // DuckDB also opens data files and folders of them
+            let path_hint = if e == Engine::DuckDb { "~/dev/app.duckdb, or CSV / Parquet / JSON files: ~/data" } else { "~/dev/app.db" };
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut f.cfg.path).font(fonts::mono(12.5)).hint_text("~/dev/app.db").desired_width(470.0));
+                ui.add(egui::TextEdit::singleline(&mut f.cfg.path).font(fonts::mono(12.5)).hint_text(path_hint).desired_width(470.0));
                 let browsing = f.browsing.is_some();
                 if ui.add_enabled(!browsing, egui::Button::new("Browse…")).clicked() {
                     browse(f, ctx, BrowseTarget::DatabaseFile, format!("Select {} database file", e.label()));
@@ -1593,7 +1597,7 @@ fn test(cfg: &ConnectionConfig, port: &str) -> Result<String, DriverError> {
         cfg.port = cfg.engine.default_port();
     }
     let path = cfg.path.trim();
-    if cfg.engine == Engine::Sqlite
+    if cfg.engine.is_file_based()
         && path != ":memory:"
         && !path.starts_with("file:")
         && !path.starts_with("~/")

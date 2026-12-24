@@ -1291,7 +1291,62 @@ ER_LINKS = [("addresses", "customers"), ("orders", "customers"), ("order_items",
             ("orders", "coupons"), ("products", "categories"), ("products", "suppliers")]
 
 
-def er_diagram(b: B, mode, x, y):
+def er_menus(b: B, mode, x, y):
+    """Context menus of the diagram: on the background, on a table, on a table's "Delete" submenus. Off on read-only
+    connections. Nothing reaches the database from here: changes are collected and "Generate SQL" opens their script in an
+    SQL editor. "Create New Foreign Key" is off for existing tables of SQLite and DuckDB, which can't add one."""
+    root = b.frame(None, f"ER diagram menus — {mode}", w=760, h=260, x=x, y=y, fill="editor_bg", mode=mode)
+    menus = (("Background", ("Create New Table",)),
+             ("Table", ("Open table", "-", "Create New Column", "Create New Foreign Key", "-", "Delete Column  ▸",
+                        "Delete Foreign Key  ▸", "Delete Table")),
+             ("Delete Column", ("coupon_id", "status", "total")))
+    for i, (name, items) in enumerate(menus):
+        m = b.frame(root, f"menu/{name}", w=210, x=20 + i * 240, y=20, fill="panel", stroke="border", radius="r",
+                    layout="vertical", sv="hug", pad=4)
+        for item in items:
+            if item == "-":
+                b.frame(m, "separator", sh="fill", h=1, fill="border")
+                continue
+            r = b.frame(m, item, sh="fill", h=24, layout="horizontal", pad=[0, 10, 0, 10], cross="center")
+            b.text(r, item, size=12.5)
+    return root
+
+
+def er_form_dialog(b: B, mode, x, y, kind="Table"):
+    """"Create New Table", "Create New Column" and "Create New Foreign Key" of the diagram."""
+    title = f"Create New {kind}"
+    outer, dlg = scrim_dialog(b, mode, x, y, f"{title} — {mode}", 640, 340)
+    dialog_header(b, dlg, title, "prod-postgres" if kind == "Table" else "orders · prod-postgres")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=10)
+
+    def column(name, type_name, key):
+        r = b.frame(body, f"column/{name}", sh="fill", sv="hug", layout="horizontal", gap=8, cross="center")
+        field(b, r, "", name, w=150)
+        field(b, r, "", f"{type_name}  ▾", w=160, mono=True)
+        checkbox(b, r, "Key", key)
+        checkbox(b, r, "Not Null", key)
+        if kind == "Table":
+            button(b, r, "Delete")
+
+    if kind == "Table":
+        field(b, body, "Table name", "refunds", w=260)
+        b.text(body, "Columns", size=11.5, color="text_secondary")
+        column("id", "bigint", True)
+        column("reason", "text", False)
+        button(b, body, "Add column")
+    elif kind == "Column":
+        column("note", "text", False)
+    else:
+        for label, value in (("Column", "coupon_id"), ("Reference table", "coupons"), ("Reference column", "id")):
+            field(b, body, label, f"{value}  ▾", w=230)
+    b.text(body, "The database changes only when you run the generated SQL.", size=11.5, color="text_muted")
+    dialog_footer(b, dlg, left=(), right=(("Cancel", False), ("OK", True)))
+    return outer
+
+
+def er_diagram(b: B, mode, x, y, changes=0):
+    """With pending changes the toolbar has their number, "Revert" and "Generate SQL"; changed tables have a header in
+    the colour of changed cells."""
     root, body = shell(b, None, f"ER diagram — shop.public — {mode}", mode, x, y, pending=0, manual=False)
     navigator(b, body)
     center = b.frame(body, "Editor area", sh="fill", sv="fill", layout="vertical", fill="editor_bg")
@@ -1305,6 +1360,10 @@ def er_diagram(b: B, mode, x, y):
     b.text(tb, "100%", size=12, color="text_secondary")
     b.frame(tb, "spacer", h=1, sh="fill")
     b.text(tb, "12 tables · 11 relations · auto layout", size=12, color="text_muted")
+    if changes:
+        b.text(tb, f"{changes} changes", size=12)
+        button(b, tb, "Revert")
+        button(b, tb, "Generate SQL", primary=True)
     canvas = b.frame(center, "canvas", sh="fill", sv="fill", fill="app_bg")
     TW = 240
     pos = {}
@@ -1329,7 +1388,8 @@ def er_diagram(b: B, mode, x, y):
                     radius="r", layout="vertical", sv="hug")
         if sel:
             b.cmd("node.set", {"ids": [{"$ref": t}], "props": {"strokeWeight": 2}})
-        hd = b.frame(t, "hd", sh="fill", h=34, fill="selection" if sel else "grid_header", stroke="border",
+        hd = b.frame(t, "hd", sh="fill", h=34, stroke="border",
+                     fill="pending" if changes and name == "payments" else "selection" if sel else "grid_header",
                      sides="b", layout="horizontal", pad=[0, 10, 0, 10], gap=8, cross="center")
         b.icon(hd, "table", color="icon_table")
         b.text(hd, name, size=12.5, weight=W_SEMI)
@@ -2066,6 +2126,11 @@ def build(tokens) -> list[dict]:
     page("ER diagram")
     er_diagram(b, "Light", 0, 0)
     er_diagram(b, "Dark", STEP, 0)
+    for i, m in enumerate(MODES):
+        er_diagram(b, m, i * STEP, 1080 + GAP, changes=3)
+        for j, kind in enumerate(("Table", "Column", "Foreign Key")):
+            er_form_dialog(b, m, i * STEP, (2 + j) * (1080 + GAP), kind)
+        er_menus(b, m, i * STEP, 5 * (1080 + GAP))
     page("Preferences")
     preferences(b, "Light", 0, 0, "Appearance")
     preferences(b, "Light", STEP, 0, "Keys")

@@ -203,6 +203,11 @@ pub trait Driver: Send {
         Err(DriverError::Unsupported("Stored procedure / routine viewer for this engine".into()))
     }
 
+    /// Make `data`, read from another connection, available to queries as `catalog.schema.table`. DuckDB only.
+    fn load(&mut self, _catalog: &str, _schema: Option<&str>, _table: &str, _data: &QueryResult) -> Result<(), DriverError> {
+        Err(DriverError::Unsupported("Reading from another connection".into()))
+    }
+
     /// Every foreign key in `schema` (ER diagram).
     fn foreign_keys(&mut self, _schema: Option<&str>) -> Result<Vec<ForeignKey>, DriverError> {
         Ok(Vec::new())

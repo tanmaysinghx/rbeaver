@@ -29,7 +29,7 @@ impl PlanNode {
         let op = self.operation.as_str();
         let name = ["Seq Scan on ", "Parallel Seq Scan on ", "Table scan on ", "SCAN TABLE ", "SCAN ", "TABLE ACCESS FULL "]
             .iter()
-            .chain(&["Table Scan on ", "Clustered Index Scan on "])
+            .chain(&["SEQ_SCAN on ", "Table Scan on ", "Clustered Index Scan on "])
             .find_map(|p| op.strip_prefix(p))?;
         // SQLite: "SCAN t USING COVERING INDEX i" doesn't read the table; "SCAN CONSTANT ROW" reads nothing
         if op.starts_with("SCAN ") && (op.contains(" USING ") || name.starts_with("CONSTANT") || name.starts_with('(')) {
@@ -127,6 +127,8 @@ pub fn parse(r: &QueryResult) -> Option<PlanNode> {
         sqlite(r)
     } else if names.iter().any(|n| n == "select_type") {
         mariadb(r, &names)
+    } else if names == ["explain_key", "explain_value"] {
+        r.rows.first().and_then(|row| serde_json::from_str(&text(row.get(1)?)).ok()).map(|v| duckdb(&v)).unwrap_or_default()
     } else if names.iter().any(|n| n == "stmttext") {
         showplan(r, &names)
     } else if names.len() == 1 {
@@ -179,6 +181,34 @@ fn nest(items: Vec<(usize, PlanNode)>) -> Vec<PlanNode> {
     }
     close(&mut stack, &mut roots, 0);
     roots
+}
+
+/// DuckDB's `FORMAT JSON`: a list of steps with their name, details and children.
+fn duckdb(steps: &serde_json::Value) -> Vec<PlanNode> {
+    let line = |v: &serde_json::Value| match v {
+        serde_json::Value::String(s) => s.replace('\n', " "),
+        serde_json::Value::Array(a) => {
+            a.iter().map(|x| x.as_str().map_or_else(|| x.to_string(), String::from)).collect::<Vec<_>>().join(", ")
+        }
+        v => v.to_string(),
+    };
+    let mut out = Vec::new();
+    for s in steps.as_array().into_iter().flatten() {
+        let mut node = PlanNode { operation: s["name"].as_str().unwrap_or("").trim().into(), ..Default::default() };
+        node.children = duckdb(&s["children"]);
+        for (key, value) in s["extra_info"].as_object().into_iter().flatten() {
+            let value = line(value);
+            match key.as_str() {
+                "Estimated Cardinality" => node.rows = value.trim_start_matches('~').parse().ok(),
+                // written with its database and schema
+                "Table" => node.operation = format!("{} on {}", node.operation, value.rsplit('.').next().unwrap_or(&value)),
+                "Filters" => node.details.push(format!("Filter: {value}")),
+                _ => node.details.push(format!("{key}: {value}")),
+            }
+        }
+        out.push(node);
+    }
+    out
 }
 
 /// SQL Server's `SHOWPLAN_ALL`: a row for the statement, then one for each step with the id of the step above.

@@ -16,6 +16,8 @@ pub enum Request {
         editor: u64,
         statements: Vec<String>,
         fetch_size: usize,
+        /// Other connections the statements read from (DuckDB, see [`crate::federate`]).
+        others: Vec<ConnectionConfig>,
     },
     /// The rows of result `idx` after the first `skip` (next page, or all of them).
     FetchMore {
@@ -202,6 +204,7 @@ impl Session {
 }
 
 use crate::compare::{Got, What};
+use crate::federate::Remotes;
 
 /// Transaction bookkeeping for one connection.
 #[derive(Default)]
@@ -368,8 +371,12 @@ pub fn spawn(config: ConnectionConfig, manual: bool, events: Sender<Event>, repa
             };
             let limit = (config.conn_type == ConnectionType::Prod).then_some(config.engine);
             let version = driver.server_version().unwrap_or_default();
+            let mut remotes = Remotes::default();
             match driver.list_objects() {
-                Ok(tree) => send(Event::Connected { conn: conn_id.clone(), version, tree, cancel: driver.cancel_handle() }),
+                Ok(tree) => {
+                    let cancel = remotes.cancel_handle(driver.cancel_handle());
+                    send(Event::Connected { conn: conn_id.clone(), version, tree, cancel });
+                }
                 Err(error) => return send(Event::ConnectFailed { conn: conn_id, error }),
             }
             let mut state = Tx { manual, ..Default::default() };
@@ -377,9 +384,12 @@ pub fn spawn(config: ConnectionConfig, manual: bool, events: Sender<Event>, repa
             // runs until every Sender (the Session) is dropped
             for req in rx {
                 match req {
-                    Request::Execute { editor, statements, fetch_size } => {
+                    Request::Execute { editor, statements, fetch_size, others } => {
+                        remotes.sources = others;
                         for sql in statements {
-                            let r = limited(&sql, limit, fetch_size, |q| execute(driver.as_mut(), &mut state, q, fetch_size))
+                            let r = remotes
+                                .prepare(driver.as_mut(), &sql, true)
+                                .and_then(|()| limited(&sql, limit, fetch_size, |q| execute(driver.as_mut(), &mut state, q, fetch_size)))
                                 .map_err(|e| (sql.clone(), e));
                             let failed = r.is_err();
                             send(Event::Statement { editor, result: r });
@@ -391,7 +401,9 @@ pub fn spawn(config: ConnectionConfig, manual: bool, events: Sender<Event>, repa
                         send(Event::Finished { editor });
                     }
                     Request::FetchMore { editor, idx, sql, skip, fetch_size } => {
-                        let result = limited(&sql, limit, skip.saturating_add(fetch_size), |q| driver.fetch_page(q, skip, fetch_size));
+                        let result = remotes.prepare(driver.as_mut(), &sql, false).and_then(|()| {
+                            limited(&sql, limit, skip.saturating_add(fetch_size), |q| driver.fetch_page(q, skip, fetch_size))
+                        });
                         send(Event::Fetched { editor, idx, sql, skip, result });
                     }
                     Request::Apply { editor, idx, statements } => {

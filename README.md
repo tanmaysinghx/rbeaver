@@ -35,9 +35,11 @@ keeps everything you already know, so there's nothing to relearn, and replaces w
 ## Features
 
 **Connections and navigation**
-- SQLite, PostgreSQL, MySQL, MariaDB, Oracle, SQL Server and ClickHouse drivers, each running on its own background thread so the UI never blocks.
+- SQLite, PostgreSQL, MySQL, MariaDB, Oracle, SQL Server, ClickHouse and DuckDB drivers, each running on its own background thread so the UI never blocks.
 - Connections tree: databases → schemas → tables, views, indexes, functions, sequences and triggers, with a filter box
   and a "connected only" toggle.
+- Query CSV, Parquet and JSON files with SQL: make a DuckDB connection to the file, or to a folder of them.
+- Join tables of several connections: in a script on a DuckDB connection, write `FROM "Connection name"."schema"."table"`.
 - TLS (PostgreSQL, MySQL, MariaDB) and SSH tunnels, set up on DBeaver's own connection tabs.
 - Team connections: name a shared file in **Preferences** (for example in a Git repository) and its connections appear next to
   your own. The file never holds passwords or user names.
@@ -59,6 +61,7 @@ keeps everything you already know, so there's nothing to relearn, and replaces w
 - Results load page by page as you scroll, or all at once with **Fetch all data**.
 - Edit data in place: change cells, add or delete rows, preview the generated SQL, then **Save** in one transaction.
   Either every change is applied or none is.
+- **ER diagram**: right-click to add or delete tables, columns and foreign keys; **Generate SQL** writes the script.
 - **Compare schemas…** and **Compare data…** write the script that makes one side like the other, for you to review and run.
 - Fill tables with made-up rows that respect foreign keys (**Generate mock data…** in the menu of a table).
 - Export to CSV, TSV, JSON, Markdown, SQL `INSERT` or XLSX, to the clipboard or a file.
@@ -88,8 +91,9 @@ They aren't signed by a registered publisher yet, so Windows and macOS ask for p
 
 ## Build and run
 
-To build it yourself you need Rust 1.95 or newer and a C compiler (for the bundled
-SQLite and the Oracle driver's crypto library).
+To build it yourself you need Rust 1.95 or newer and a C and C++ compiler (for the bundled
+SQLite and DuckDB, and the Oracle driver's crypto library). The first build takes a while, about 15 minutes on a desktop
+computer, most of it for DuckDB.
 
 ```sh
 git clone https://github.com/tanmaysinghx/rbeaver
@@ -185,6 +189,8 @@ RBeaver is **pre-release (v0.1 in development)**. Not production-ready yet:
   also checks the server's name.
 - **ClickHouse** is used through its HTTP interface. Reading, browsing and cancelling are tested on a public server; writing,
   SSH tunnels and own certificates aren't tested yet.
+- **DuckDB** is built in (2.0). A table joined from another connection is copied into memory first, whole, up to a million
+  rows, again each time the statement is run. This works in the app, not in `rbeaver-cli`.
 - **TLS** (PostgreSQL, MySQL, MariaDB: prefer / require / verify-ca / verify-full, client certificates) is implemented.
   On live MySQL, MariaDB and PostgreSQL servers the encrypted and unencrypted modes work and verify-full rejects an untrusted
   certificate.
@@ -192,7 +198,7 @@ RBeaver is **pre-release (v0.1 in development)**. Not production-ready yet:
   server inside the test suite, not yet against a real one. SSH agents and jump servers aren't supported yet.
 - The **main window** matches DBeaver. The table editor, ER diagram, connection wizard and Preferences are being
   rebuilt to match next.
-- Menu items for features that don't exist yet are shown disabled. The AI Chat panel is a placeholder.
+- Menu items for features that don't exist yet are shown disabled.
 
 [`PROGRESS.md`](PROGRESS.md) is the live checklist.
 
@@ -202,7 +208,7 @@ RBeaver is **pre-release (v0.1 in development)**. Not production-ready yet:
 crates/
   rbeaver-core      connection model, config, Driver trait, SQL tokenizer/formatter, autocomplete,
                     grid edits → DML, export, history, script files, DBeaver import
-  rbeaver-drivers   SQLite, PostgreSQL, MySQL/MariaDB, Oracle, SQL Server and ClickHouse drivers, plus the sample database
+  rbeaver-drivers   SQLite, PostgreSQL, MySQL/MariaDB, Oracle, SQL Server, ClickHouse and DuckDB drivers, plus the sample database
   rbeaver-ui        theme tokens, fonts, icons, SQL highlighting, the result grid
   rbeaver-app       the `rbeaver` binary: workbench, menus, navigator, editor, dialogs; and `rbeaver-cli`
 design/figcraft     generator for the FigCraft design file (the UI spec)

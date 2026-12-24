@@ -66,9 +66,9 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
 - [ ] Benchmarks in CI (start time, memory, rows/s rendered) with numbers in the README
 
 ### R3 — Things DBeaver can't do
-- [ ] DuckDB driver
-- [ ] Query CSV / Parquet / JSON files and folders directly with SQL (via DuckDB)
-- [ ] Cross-database queries (join Postgres + MySQL + files in one query)
+- [x] DuckDB driver
+- [x] Query CSV / Parquet / JSON files and folders directly with SQL (via DuckDB)
+- [x] Cross-database queries (join Postgres + MySQL + files in one query)
 - [x] Visual query-plan view (EXPLAIN as a tree with costs, slow-node highlights, index hints)
 
 ### R4 — Safety
@@ -84,13 +84,13 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
 - [x] Git for the Scripts folder (commit, diff, history)
 - [x] Schema compare → generated ALTER migration (tested on SQLite; the statements for the other engines in unit tests only)
 - [x] Data compare between two tables
-- [ ] Editable ER diagram → DDL
+- [x] Editable ER diagram → DDL
 - [x] Test-data generator that respects foreign keys
 
 ### R6 — More engines and platform
 - [x] SQL Server driver (**never run on a real server**: tested against a small stand-in that speaks the protocol)
 - [x] ClickHouse driver (HTTP interface; reading and cancelling tested on a real server, writing not yet)
-- [ ] Oracle driver
+- [~] Oracle driver (see R1)
 - [~] Installers (AppImage / .deb, .dmg, .exe) + update check. Update check, download and checksum tested against a local
       server; **installing a real update has never been run, nothing is published yet**
 - [ ] Plugin system (WebAssembly drivers / tools)
@@ -380,3 +380,10 @@ Still to fix (in order):
   that mean the same under every language, and the dangerous-query check looks inside batches. **Never run on a real server**:
   there is none here; the tests use a stand-in that speaks the protocol. `RBEAVER_MSSQL_TEST="host port user password"` runs the live
   test. Open: `GO 5`, other databases in the navigator, IDENTITY_INSERT in data-compare scripts.
+- 2026-12-24 — DuckDB (2.0.1, built in through the `duckdb` crate; needs a C++ compiler and makes the first build long): its own files,
+  `:memory:`, and CSV / TSV / Parquet / JSON files or a folder of them as views. In a script on a DuckDB connection,
+  `"Connection name"."schema"."table"` reads from that connection: the table is copied into memory (up to 1,000,000 rows), so every
+  engine and tunnel works; rows from a production source are masked like production. Not in `rbeaver-cli`.
+- 2026-12-24 — ER diagram: context menus create and delete tables, columns and foreign keys. Changes are only collected; "Generate SQL"
+  opens the script (`rbeaver-core/src/ddl.rs`, for every engine), and once it was run they disappear from the list. Shots 43, 44.
+  Generator updated, not run.
