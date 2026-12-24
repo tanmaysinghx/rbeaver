@@ -15,6 +15,7 @@ mod fit;
 mod menus;
 mod navigator;
 mod palette;
+mod plan_view;
 mod routine;
 mod secrets;
 mod splash;

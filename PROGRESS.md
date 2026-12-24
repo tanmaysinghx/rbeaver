@@ -69,7 +69,7 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
 - [ ] DuckDB driver
 - [ ] Query CSV / Parquet / JSON files and folders directly with SQL (via DuckDB)
 - [ ] Cross-database queries (join Postgres + MySQL + files in one query)
-- [ ] Visual query-plan view (EXPLAIN as a tree with costs, slow-node highlights, index hints)
+- [x] Visual query-plan view (EXPLAIN as a tree with costs, slow-node highlights, index hints)
 
 ### R4 — Safety
 - [x] Connection types Dev / Test / Prod with coloured toolbar; Prod read-only by default
@@ -354,3 +354,6 @@ Still to fix (in order):
   chosen model declines may be answered by a fallback model. Conversations are not saved between runs. The SDK needs Rust 1.94.1,
   so the workspace's minimum went from 1.89 to 1.95.
 - 2026-12-24 — Find Actions (Ctrl+3): commands, tables of connected databases and scripts in one list, best match first.
+- 2026-12-24 — Execution plan as a tree with cost bars and index advice (Shift+Ctrl+E). Read from PostgreSQL's text plan, MySQL's
+  FORMAT=TREE, MariaDB's table, SQLite's query plan and Oracle's DBMS_XPLAN; only SQLite's was checked against a live database, the
+  others against sample output written from their documentation.

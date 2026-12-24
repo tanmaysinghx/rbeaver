@@ -11,6 +11,7 @@ use rbeaver_core::edit::{self, ChangeSet, TableSource};
 use rbeaver_core::guard;
 use rbeaver_core::history::{History, HistoryEntry};
 use rbeaver_core::mask;
+use rbeaver_core::plan::{self, PlanNode};
 use rbeaver_core::scripts::ScriptStore;
 use rbeaver_core::sql;
 use rbeaver_core::{
@@ -63,6 +64,8 @@ pub struct ResultMeta {
     /// The table behind the result when it is a plain `SELECT * FROM table`.
     pub source: Option<TableSource>,
     pub changes: ChangeSet,
+    /// The execution plan, if the result is one.
+    pub plan: Option<PlanNode>,
     /// Text of the results filter box (DBeaver's: starts empty, ANDed with the query's own WHERE).
     pub filter: String,
     /// The query's own WHERE condition, kept so filters are added on top of it.
@@ -800,6 +803,8 @@ impl AppState {
             let prefix = match engine {
                 Engine::Sqlite => "EXPLAIN QUERY PLAN ",
                 Engine::Oracle => "EXPLAIN PLAN FOR ",
+                // the only form with costs and nesting; MariaDB doesn't have it
+                Engine::MySql => "EXPLAIN FORMAT=TREE ",
                 _ => "EXPLAIN ",
             };
             statements[0].insert_str(0, prefix);
@@ -1229,6 +1234,7 @@ impl AppState {
                                     let pageable = r.truncated && sql::can_run_again(&r.sql);
                                     doc.meta.push(ResultMeta {
                                         source,
+                                        plan: plan::parse(&r),
                                         filter,
                                         base_where,
                                         tail,

@@ -950,6 +950,32 @@ def find_actions(b: B, mode, x, y):
     return outer
 
 
+def execution_plan(b: B, mode, x, y):
+    """Shift+Ctrl+E: the result tab "Execution plan - 1" shows a tree in place of the grid ("Text" shows the raw answer).
+    Columns without numbers on an engine are left out. The bar under a cost is the step's own share of the plan; steps from
+    25 % are in the warning colour, from 50 % in the danger colour, and full table scans are never plain. Advice below."""
+    outer = b.frame(None, f"Execution plan — {mode}", w=1920, h=1080, x=x, y=y, fill="app_bg")
+    b.set_mode(outer, mode)
+    workspace_min(b, outer, mode)
+    pane = dbv_box(b, outer, "Execution plan", 480, 620, 1000, 200, fill="panel", stroke="border")
+    head = dbv_box(b, pane, "header", 0, 0, 1000, 22, fill="elevated")
+    cols = ((8, "Operation"), (420, "Details"), (780, "Cost"), (890, "Rows"), (930, "Time, ms"))
+    for cx, label in cols:
+        dbv_t(b, head, label, cx, 11)
+    rows = ((0, "Hash Join", "Hash Cond: (o.customer_id = c.id)", "52.19", "40", 14, "accent", "text"),
+            (1, "Seq Scan on orders o", "Filter: (status = 'new')", "45.00", "40", 86, "danger", "danger"),
+            (1, "Hash", "", "1.04", "4", 2, "accent", "text"))
+    for i, (depth, op, detail, cost, n, bar, heat, fg) in enumerate(rows):
+        row = dbv_box(b, pane, op, 0, 22 + i * 22, 1000, 22)
+        dbv_t(b, row, op, 8 + depth * 18, 11, color=fg)
+        dbv_t(b, row, detail, 420, 11, color="text_secondary")
+        dbv_t(b, row, cost, 775, 11, color=fg)
+        dbv_t(b, row, n, 900, 11, color=fg)
+        b.rect(row, bar, 2, heat, x=816 - bar, y=18)
+    dbv_t(b, pane, "Every row of orders is read. An index on (status) may help.", 8, 110, color="text_secondary")
+    return outer
+
+
 def ai_settings_dialog(b: B, mode, x, y):
     """Opened by the gear in the AI Chat view, by "Set up AI assistant…" and by the ▾ of the toolbar's AI button.
     "Turn off AI" shows only once it is set up."""
@@ -1957,6 +1983,7 @@ def build(tokens) -> list[dict]:
         update_dialog(b, m, i * STEP, 4 * (1080 + GAP))
         ai_settings_dialog(b, m, i * STEP, 5 * (1080 + GAP))
         find_actions(b, m, i * STEP, 6 * (1080 + GAP))
+        execution_plan(b, m, i * STEP, 7 * (1080 + GAP))
     page("Table editor")
     table_editor(b, "Light", 0, 0)
     table_editor(b, "Dark", STEP, 0)

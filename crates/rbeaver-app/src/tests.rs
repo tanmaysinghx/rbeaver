@@ -406,6 +406,20 @@ fn the_palette_finds_commands_and_tables() {
 }
 
 #[test]
+fn explain_shows_a_plan() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    let ctx = h.ctx.clone();
+    let sql = "SELECT c.name, sum(o.total) FROM orders o JOIN customers c ON c.id = o.customer_id GROUP BY c.name ORDER BY 2";
+    let id = run(&mut h, &conn, sql);
+    st(&mut h).execute(id, ExecMode::Explain, &ctx);
+    wait(&mut h, "plan", |s| !s.editors[&id].running);
+    let plan = st(&mut h).editors[&id].meta[0].plan.clone().expect("a plan");
+    assert!(plan.walk().iter().any(|(_, n)| n.full_scan().is_some()), "{plan:?}");
+    shot(&mut h, "37-execution-plan");
+}
+
+#[test]
 fn dangerous_statements_wait_for_a_yes() {
     let mut h = app();
     let (_, conn) = open_demo(&mut h);

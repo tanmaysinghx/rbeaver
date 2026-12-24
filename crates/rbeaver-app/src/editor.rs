@@ -484,6 +484,7 @@ fn results(
                 let res = &doc.results[i];
                 let name = match doc.meta.get(i).and_then(|m| m.source.as_ref()) {
                     Some(src) if res.is_query() => format!("{} {}", src.table, i + 1),
+                    _ if doc.meta.get(i).is_some_and(|m| m.plan.is_some()) => format!("Execution plan - {}", i + 1),
                     _ if res.is_query() => format!("Results {}", i + 1),
                     _ => format!("Statistics {}", i + 1),
                 };
@@ -771,6 +772,11 @@ fn results(
     egui::CentralPanel::default().frame(egui::Frame::new().fill(t.editor_bg)).show(ui, |ui| {
         let r = &doc.results[i];
         match doc.presentation {
+            Presentation::Grid if doc.meta.get(i).is_some_and(|m| m.plan.is_some()) => {
+                if let Some(plan) = &doc.meta[i].plan {
+                    crate::plan_view::ui(ui, t, plan);
+                }
+            }
             Presentation::Grid => {
                 let changes = if editable { doc.meta.get_mut(i).map(|m| &mut m.changes) } else { None };
                 let resp = grid::show(ui, egui::Id::new(("grid", id, i)), r, &mut doc.grid, changes);
