@@ -49,6 +49,13 @@ pub struct Release {
     pub files: Vec<(String, String)>,
 }
 
+impl Release {
+    /// Whether it has the file that `method` needs. The macOS one can be published later than the others.
+    pub fn suits(&self, method: &Method) -> bool {
+        method.file().is_none_or(|f| self.files.iter().any(|(name, _)| name == f))
+    }
+}
+
 /// How this copy of RBeaver gets replaced.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Method {
@@ -415,5 +422,13 @@ pub(crate) mod tests {
         assert!(swap(&d.join("new"), &d.join("missing")).is_err());
         assert_eq!(std::fs::read_dir(&d).unwrap().count(), 2);
         std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[test]
+    fn a_release_without_the_file_for_this_system_is_not_offered() {
+        let release = Release { files: vec![("RBeaver-windows-x64-setup.exe".into(), String::new())], ..Default::default() };
+        assert!(release.suits(&Method::Installer));
+        assert!(!release.suits(&Method::DiskImage));
+        assert!(release.suits(&Method::Page), "the download page always works");
     }
 }

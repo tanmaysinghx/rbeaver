@@ -1,7 +1,10 @@
 # The only pipeline.
-#   pull request      -> test the app, build the website
+#   pull request      -> test the app on Windows and Linux, build the website
 #   push to main      -> the same, then publish the website
-#   push a tag v1.2.3 -> test the app, build the Windows, macOS and Linux downloads, publish them as a release
+#   push a tag v1.2.3 -> test the app, build the Windows and Linux downloads and publish them as a release; the website is
+#                        published again to show them. macOS does the same on its own and adds its download when it is done:
+#                        Mac runners can take hours to get, and nothing else waits for them.
+# The app isn't tested when only the website or the guide changed.
 # The tag must match `version` in Cargo.toml. "Run workflow" by hand also builds the downloads, without a release.
 name: Pipeline
 
@@ -11,62 +14,123 @@ on:
     tags: ['v*']
   pull_request:
   workflow_dispatch:
+    inputs:
+      website_only:
+        description: Only build and publish the website
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
-# a newer push to the same pull request replaces the run in progress
+# a newer push to the same pull request replaces the run in progress; other runs don't wait for each other
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: '0' # faster to compile and link, and a smaller cache
 
 jobs:
-  app:
-    name: app (${{ matrix.name }})
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      app: ${{ steps.changes.outputs.app }}
+      package: ${{ steps.changes.outputs.package }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: version
+        name: Read the version and compare it with the tag
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "rbeaver-app").version')
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"; exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - id: changes
+        name: See whether the app changed
+        env:
+          BEFORE: ${{ github.event.before }}
+          WEBSITE_ONLY: ${{ inputs.website_only }}
+        run: |
+          app=true package=false
+          case $GITHUB_EVENT_NAME in
+            workflow_dispatch) if [ "$WEBSITE_ONLY" = true ]; then app=false; else package=true; fi ;;
+            *)
+              if [ "$GITHUB_REF_TYPE" = tag ]; then
+                package=true
+              else
+                # a pull request is checked out as its merge with main
+                base=HEAD^1; [ "$GITHUB_EVENT_NAME" = push ] && base=$BEFORE
+                # docs/VISION.md is not in this list: the app's colours are made from it
+                if files=$(git diff --name-only "$base" HEAD) && ! grep -qvE '^(site/|docs/guide/|docs/screenshots/|[^/]*\.md$)' <<< "$files"; then
+                  app=false
+                fi
+              fi ;;
+          esac
+          echo "app: $app, packages: $package"
+          echo "app=$app" >> "$GITHUB_OUTPUT"
+          echo "package=$package" >> "$GITHUB_OUTPUT"
+
+  test:
+    name: test (${{ matrix.name }})
+    needs: plan
+    if: needs.plan.outputs.app == 'true'
     strategy:
       fail-fast: false
       matrix:
         include:
           - { name: windows, os: windows-latest }
-          - { name: macos, os: macos-latest }
-          # an old Ubuntu on purpose: programs built here also run on newer systems, not the other way round
           - { name: linux, os: ubuntu-22.04 }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 180 # DuckDB's C++ is compiled for each of test, clippy and release until the cache has it
-    env:
-      PACKAGE: ${{ github.ref_type == 'tag' || github.event_name == 'workflow_dispatch' }}
-    defaults:
-      run:
-        shell: bash
+    timeout-minutes: 90 # without a cache, DuckDB's C++ is compiled first
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
       - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true # a failed test must not cost the compiled DuckDB
       - name: Linux libraries (and a software GPU for the UI tests)
         if: matrix.name == 'linux'
         run: |
           sudo apt-get update
           sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev mesa-vulkan-drivers
-      - name: Read the version and compare it with the tag
-        run: |
-          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "rbeaver-app").version')
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"; exit 1
-          fi
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-
       - run: cargo fmt --all --check
         if: matrix.name == 'linux'
-      - run: cargo clippy --all-targets --locked -- -D warnings
+      - run: cargo clippy --all --all-targets --locked -- -D warnings
       - run: cargo test --all --locked
 
+  # at the same time as the tests; nothing is published before both are done
+  package:
+    name: package (${{ matrix.name }})
+    needs: plan
+    if: needs.plan.outputs.package == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows, os: windows-latest }
+          # an old Ubuntu on purpose: programs built here also run on newer systems, not the other way round
+          - { name: linux, os: ubuntu-22.04 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
       - name: Package for Windows
-        if: env.PACKAGE == 'true' && matrix.name == 'windows'
+        if: matrix.name == 'windows'
         shell: pwsh
         env:
           # no separate Visual C++ runtime to install
@@ -75,29 +139,53 @@ jobs:
           cargo build --release --locked -p rbeaver-app
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./packaging/windows/package.ps1 target/release/rbeaver.exe $env:VERSION dist
-      - name: Package for macOS (Apple silicon + Intel)
-        if: env.PACKAGE == 'true' && matrix.name == 'macos'
-        env:
-          MACOSX_DEPLOYMENT_TARGET: '11.0'
-        run: |
-          rustup target add aarch64-apple-darwin x86_64-apple-darwin
-          cargo build --release --locked -p rbeaver-app --target aarch64-apple-darwin --target x86_64-apple-darwin
-          bash packaging/macos/package.sh "$VERSION" dist target/{aarch64,x86_64}-apple-darwin/release/rbeaver
       - name: Package for Linux
-        if: env.PACKAGE == 'true' && matrix.name == 'linux'
+        if: matrix.name == 'linux'
         run: |
+          sudo apt-get update
+          sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxrandr-dev libxi-dev
           cargo build --release --locked -p rbeaver-app
           bash packaging/linux/package.sh target/release/rbeaver "$VERSION" dist
       - uses: actions/upload-artifact@v7
-        if: env.PACKAGE == 'true'
         with:
           name: rbeaver-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+
+  macos:
+    needs: plan
+    if: needs.plan.outputs.package == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 180
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-apple-darwin, x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+      - run: cargo clippy --all --all-targets --locked -- -D warnings
+      - run: cargo test --all --locked
+      - name: Package for macOS (Apple silicon + Intel)
+        env:
+          MACOSX_DEPLOYMENT_TARGET: '11.0'
+        run: |
+          cargo build --release --locked -p rbeaver-app --target aarch64-apple-darwin --target x86_64-apple-darwin
+          bash packaging/macos/package.sh "$VERSION" dist target/{aarch64,x86_64}-apple-darwin/release/rbeaver
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rbeaver-macos
           path: dist/*
           if-no-files-found: error
 
   website:
     if: github.ref_type != 'tag'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -105,6 +193,17 @@ jobs:
           node-version: 24
           cache: npm
           cache-dependency-path: site/package-lock.json
+      - name: Look up the newest release and whether it has a macOS download
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          release=$(gh release list --exclude-drafts --exclude-pre-releases --limit 1 --json tagName --jq '.[0].tagName // ""')
+          macos=false
+          if [ -n "$release" ]; then
+            macos=$(gh release view "$release" --json assets --jq 'any(.assets[]; .name == "RBeaver-macos-universal.dmg")')
+          fi
+          echo "RELEASE=$release" >> "$GITHUB_ENV"
+          echo "RELEASE_MACOS=$macos" >> "$GITHUB_ENV"
       - run: npm ci && npm run build
         working-directory: site
       - uses: actions/upload-pages-artifact@v5
@@ -117,6 +216,8 @@ jobs:
     if: github.ref == 'refs/heads/main'
     needs: website
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency: pages
     permissions:
       pages: write
       id-token: write
@@ -127,18 +228,21 @@ jobs:
       - id: deployment
         uses: actions/deploy-pages@v5
 
-  # only after all three systems have passed their tests and built their downloads
+  # only after Windows and Linux have passed their tests and built their downloads
   publish-release:
     if: github.ref_type == 'tag'
-    needs: app
+    needs: [test, package]
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
+      actions: write # to start the website's run
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
         with:
           path: dist
+          pattern: rbeaver-{windows,linux}
           merge-multiple: true
       - name: Publish the release
         env:
@@ -149,3 +253,30 @@ jobs:
           pre=(); [[ $GITHUB_REF_NAME == *-* ]] && pre=(--prerelease)
           gh release create "$GITHUB_REF_NAME" dist/* SHA256SUMS.txt --verify-tag "${pre[@]}" \
             --title "RBeaver ${GITHUB_REF_NAME#v}" --notes-file packaging/release-notes.md --generate-notes
+          gh workflow run pipeline.yml --ref main -f website_only=true
+
+  # whenever the Mac is done, possibly long after the release
+  publish-macos:
+    if: github.ref_type == 'tag'
+    needs: [macos, publish-release]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: rbeaver-macos
+          path: dist
+      - name: Add the macOS download and its checksum to the release
+        run: |
+          gh release download "$GITHUB_REF_NAME" --pattern SHA256SUMS.txt
+          { grep -v macos SHA256SUMS.txt; (cd dist && sha256sum -- *); } > sums && mv sums SHA256SUMS.txt
+          # the checksums first: the app refuses a download that isn't listed there
+          gh release upload "$GITHUB_REF_NAME" SHA256SUMS.txt --clobber
+          gh release upload "$GITHUB_REF_NAME" dist/* --clobber
+          gh workflow run pipeline.yml --ref main -f website_only=true

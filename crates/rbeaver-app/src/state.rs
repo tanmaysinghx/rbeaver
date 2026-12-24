@@ -504,6 +504,11 @@ impl AppState {
     fn update_checked(&mut self, manual: bool, result: Result<Option<update::Release>, String>) {
         self.update_status = update::Status::Idle;
         match result {
+            Ok(Some(r)) if update::is_newer(&r.version, update::VERSION) && !r.suits(&update::Method::detect()) => {
+                if manual {
+                    self.toast = Some((format!("RBeaver {} is out, but its download for this system isn't there yet.", r.version), true));
+                }
+            }
             Ok(Some(r)) if update::is_newer(&r.version, update::VERSION) => {
                 if manual {
                     self.dialog = Some(crate::dialogs::Dialog::Update);

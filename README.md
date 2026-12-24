@@ -9,7 +9,7 @@
 A native, GPU-rendered database client that looks and works like DBeaver Community, with the same layout, menus,
 colours and shortcuts, and no JVM.
 
-[Website](https://rbeaver.tanmaysinghx.com/) · [Features](#features) · [Install](#install) · [Shortcuts](#keyboard-shortcuts) · [Status](#project-status) · [Contributing](#contributing)
+[Website](https://rbeaver.tanmaysinghx.com/) · [Documentation](https://rbeaver.tanmaysinghx.com/docs/) · [Features](#features) · [Install](#install) · [Shortcuts](#keyboard-shortcuts) · [Status](#project-status) · [Contributing](#contributing)
 
 </div>
 
@@ -85,7 +85,7 @@ Downloads are on the [website](https://rbeaver.tanmaysinghx.com/#download) and t
 | System | Files |
 |---|---|
 | Windows 10 or 11, x64 | installer (no administrator needed) or `.zip` |
-| macOS 11 or newer, Apple silicon and Intel | `.dmg` |
+| macOS 11 or newer, Apple silicon and Intel | `.dmg` (coming soon) |
 | Linux x64, Ubuntu 22.04 / Debian 12 or newer | `.AppImage`, `.deb` or `.tar.gz` |
 
 They aren't signed by a registered publisher yet, so Windows and macOS ask for permission on the first start:
@@ -178,7 +178,7 @@ The full list is under **Help ▸ Show Active Keybindings**.
 
 ## Project status
 
-RBeaver is **pre-release (v0.1 in development)**. Not production-ready yet:
+RBeaver is **pre-release**. Not production-ready yet:
 
 - **Oracle** support is new and **completely untested**: it compiles, but hasn't been run against a server. It uses Oracle's
   own `oracledb` crate (a beta; Oracle 12.1 and later, no Oracle client needed). Cancelling a running statement needs
@@ -215,6 +215,7 @@ crates/
   rbeaver-app       the `rbeaver` binary: workbench, menus, navigator, editor, dialogs; and `rbeaver-cli`
 design/figcraft     generator for the FigCraft design file (the UI spec)
 design/reference    screenshots of DBeaver 26.3 that the design and the app are checked against
+docs/guide          the documentation, shown on the website
 docs/VISION.md      product vision and the colour-token table
 packaging           scripts for the Windows, macOS and Linux downloads
 site                the website, an Angular app (`npm install`, then `npm start`)
