@@ -158,6 +158,10 @@ impl RoutineInfo {
         match self.kind.to_ascii_lowercase().as_str() {
             "procedure" if engine == Engine::Oracle => Some(format!("BEGIN\n  {qualified}({args});\nEND;\n")),
             "function" if engine == Engine::Oracle => Some(format!("SELECT {qualified}({args}) FROM DUAL;\n")),
+            "procedure" if engine == Engine::SqlServer => Some(format!("EXEC {qualified} {args};\n").replace(" ;", ";")),
+            "function" if engine == Engine::SqlServer && self.returns.starts_with("table") => {
+                Some(format!("SELECT * FROM {qualified}({args});\n"))
+            }
             "procedure" => Some(format!("CALL {qualified}({args});\n")),
             "function" => Some(format!("SELECT {qualified}({args});\n")),
             _ => None,

@@ -206,7 +206,8 @@ pub fn script(s: &AppState, f: &CompareForm) -> Option<String> {
             let engine = s.connection(&f.sides[1].conn)?.engine;
             // Oracle opens a transaction by itself, ClickHouse has none
             let wrap = !matches!(engine, Engine::Oracle | Engine::ClickHouse);
-            let (begin, end) = if wrap { ("BEGIN;\n", "COMMIT;\n") } else { ("", "") };
+            let begin = if engine == Engine::SqlServer { "BEGIN TRANSACTION;\n" } else { "BEGIN;\n" };
+            let (begin, end) = if wrap { (begin, "COMMIT;\n") } else { ("", "") };
             let title = title.replace(['\n', '\r'], " ");
             (!sql.is_empty()).then(|| format!("-- {title}\n-- Review before running.\n{begin}{};\n{end}", sql.join(";\n")))
         }

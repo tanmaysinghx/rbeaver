@@ -22,6 +22,10 @@ rustls-pki-types = { version = "1.16.0", features = ["std"] }
 # aws-lc-rs, the same crypto library as rustls above
 russh = { version = "0.67.1", default-features = false, features = ["aws-lc-rs", "flate2", "cipher-aes-ctr", "cipher-aes-gcm", "kex-dh", "kex-ecdh", "kex-mlkem", "key-ecdsa", "key-rsa", "key-encryption", "hash-sha1"] }
 tokio = { version = "1", features = ["rt", "net", "io-util", "time", "sync", "macros"] }
+tiberius = { version = "0.13", default-features = false, features = ["tds80", "winauth", "rustls", "chrono", "sql-browser-tokio"] }
+tokio-util = { version = "0.7", features = ["compat"] }
+futures-util = { version = "0.3", default-features = false }
+chrono = { version = "0.4", default-features = false }
 
 [dev-dependencies]
 rand = "0.10"

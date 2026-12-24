@@ -1088,7 +1088,7 @@ impl AppState {
         }
         let kind = r.info.as_ref().and_then(|i| i.as_ref().ok()).map(|i| i.kind.as_str()).unwrap_or("");
         let leading = sql::leading_keyword(edited);
-        let transactional = matches!(engine, Engine::Sqlite | Engine::Postgres);
+        let transactional = matches!(engine, Engine::Sqlite | Engine::Postgres | Engine::SqlServer);
         let statements = match engine {
             // SQLite trigger bodies contain internal `;` inside BEGIN … END; never split them.
             Engine::Sqlite if kind == "trigger" && leading == "CREATE" => {
@@ -1120,7 +1120,7 @@ impl AppState {
             }
             // Postgres dollar-quotes protect function/procedure bodies from splitting on internal `;`.
             _ => {
-                let parts: Vec<String> = sql::split_statements(edited).into_iter().map(|rg| edited[rg].to_string()).collect();
+                let parts: Vec<String> = sql::split_statements_for(edited, engine).into_iter().map(|rg| edited[rg].to_string()).collect();
                 if parts.is_empty() { vec![edited.trim_end_matches(';').to_string()] } else { parts }
             }
         };

@@ -5,7 +5,7 @@ use std::collections::HashMap;
 
 use crate::connection::Engine;
 use crate::driver::{ColumnInfo, ForeignKey, IndexInfo, TableInfo};
-use crate::edit::sql_literal;
+use crate::edit::column_literal;
 use crate::result::{QueryResult, Value};
 
 /// One difference between two schemas.
@@ -145,8 +145,8 @@ impl Writer<'_> {
     }
 
     fn definition(&self, c: &ColumnInfo, info: &TableInfo) -> String {
-        // MySQL's own line also has AUTO_INCREMENT, quoted defaults, collation and comment
-        if is_mysql(self.engine)
+        // the server's own line also has AUTO_INCREMENT or IDENTITY, quoted defaults, collation and comment
+        if (is_mysql(self.engine) || self.engine == Engine::SqlServer)
             && let Some(line) = ddl_line(&info.ddl, &self.quote(&c.name))
         {
             return line.to_string();
@@ -161,11 +161,22 @@ impl Writer<'_> {
         s.trim_end().to_string()
     }
 
+    /// SQL Server keeps a column's default as a constraint, which has to go first.
+    fn drop_default(&self, table: &str, column: &str, old: &TableInfo) -> Option<String> {
+        if self.engine != Engine::SqlServer {
+            return None;
+        }
+        let line = ddl_line(&old.ddl, &self.quote(column))?;
+        let (_, name) = line.split_once(" CONSTRAINT ")?;
+        let (name, _) = name.split_once(" DEFAULT ")?;
+        Some(format!("ALTER TABLE {} DROP CONSTRAINT {name}", self.name(table)))
+    }
+
     fn columns(&mut self, table: &str, new: &TableInfo, old: &TableInfo) {
         let at = self.name(table);
         for c in &new.columns {
             let Some(o) = old.columns.iter().find(|o| o.name == c.name) else {
-                let add = if self.engine == Engine::Oracle { "ADD" } else { "ADD COLUMN" };
+                let add = if matches!(self.engine, Engine::Oracle | Engine::SqlServer) { "ADD" } else { "ADD COLUMN" };
                 let sql = format!("ALTER TABLE {at} {add} {}", self.definition(c, new));
                 // existing rows would have no value
                 let risky = !c.nullable && c.default.is_empty() && self.engine != Engine::ClickHouse;
@@ -225,14 +236,37 @@ impl Writer<'_> {
                 Engine::MySql | Engine::MariaDb | Engine::ClickHouse => {
                     vec![format!("ALTER TABLE {at} MODIFY COLUMN {}", self.definition(c, new))]
                 }
+                // a computed column can't become a plain one, nor the other way round
+                Engine::SqlServer if !c.default.starts_with("AS (") && !o.default.starts_with("AS (") => {
+                    let mut sql = Vec::new();
+                    let altered = retyped || c.nullable != o.nullable;
+                    let new_default = self.moved(&c.default) != o.default;
+                    // a column with a default can't be altered
+                    if !o.default.is_empty() && (altered || new_default) {
+                        sql.extend(self.drop_default(table, &o.name, old));
+                    }
+                    if altered {
+                        let null = if c.nullable { "NULL" } else { "NOT NULL" };
+                        sql.push(format!("ALTER TABLE {at} ALTER COLUMN {q} {} {null}", c.type_name));
+                    }
+                    if !c.default.is_empty() && (altered || new_default) {
+                        sql.push(format!("ALTER TABLE {at} ADD DEFAULT {} FOR {q}", self.moved(&c.default)));
+                    }
+                    sql
+                }
                 _ => Vec::new(),
             };
-            let what = if sql.is_empty() { format!("{what} (SQLite can't do this: recreate the table)") } else { what };
+            let what = match self.engine {
+                _ if !sql.is_empty() => what,
+                Engine::SqlServer => format!("{what} (change it by hand)"),
+                _ => format!("{what} (SQLite can't do this: recreate the table)"),
+            };
             self.push(table, what, sql, retyped || (!c.nullable && o.nullable));
         }
         for o in old.columns.iter().filter(|o| !new.columns.iter().any(|c| c.name == o.name)) {
-            let sql = format!("ALTER TABLE {at} DROP COLUMN {}", self.quote(&o.name));
-            self.push(table, format!("Drop column {}", o.name), vec![sql], true);
+            let mut sql: Vec<String> = self.drop_default(table, &o.name, old).into_iter().collect();
+            sql.push(format!("ALTER TABLE {at} DROP COLUMN {}", self.quote(&o.name)));
+            self.push(table, format!("Drop column {}", o.name), sql, true);
         }
         let key = |i: &TableInfo| i.columns.iter().filter(|c| c.pk).map(|c| c.name.clone()).collect::<Vec<_>>();
         let (new_key, old_key) = (key(new), key(old));
@@ -269,6 +303,8 @@ impl Writer<'_> {
                 vec![format!("ALTER TABLE {at} DROP INDEX {}", self.quote(&i.name))]
             } else if of_constraint(&old.ddl, &i.name, self) {
                 vec![format!("ALTER TABLE {at} DROP CONSTRAINT {}", self.quote(&i.name))]
+            } else if self.engine == Engine::SqlServer {
+                vec![format!("DROP INDEX {} ON {at}", self.quote(&i.name))]
             } else {
                 vec![format!("DROP INDEX {}", self.name(&i.name))]
             };
@@ -365,6 +401,7 @@ pub fn rows(source: &QueryResult, target: &QueryResult, key: &[String], table: &
     let keys: Option<Vec<(usize, usize)>> = key.iter().map(|k| position(source, k).zip(position(target, k))).collect();
     let keys = keys.filter(|k| !k.is_empty()).ok_or("Both tables need the same primary key to match their rows.")?;
     let name = |j: usize| engine.quote_ident(&target.columns[j].name);
+    let literal = |v: &Value, j: usize| column_literal(v, engine, &target.columns[j].type_name);
     let id = |row: &[Value], side: fn(&(usize, usize)) -> usize| keys.iter().map(|k| comparable(&row[side(k)])).collect::<Vec<_>>();
 
     let mut old: HashMap<Vec<String>, &Vec<Value>> = HashMap::new();
@@ -376,7 +413,7 @@ pub fn rows(source: &QueryResult, target: &QueryResult, key: &[String], table: &
     let condition = |row: &[Value], side: fn(&(usize, usize)) -> usize| {
         let parts = keys.iter().map(|k| match &row[side(k)] {
             Value::Null => format!("{} IS NULL", name(k.1)),
-            v => format!("{} = {}", name(k.1), sql_literal(v, engine)),
+            v => format!("{} = {}", name(k.1), literal(v, k.1)),
         });
         parts.collect::<Vec<_>>().join(" AND ")
     };
@@ -391,13 +428,13 @@ pub fn rows(source: &QueryResult, target: &QueryResult, key: &[String], table: &
         match old.remove(&key) {
             None => {
                 let columns = shared.iter().map(|s| name(s.1)).collect::<Vec<_>>().join(", ");
-                let values = shared.iter().map(|s| sql_literal(&row[s.0], engine)).collect::<Vec<_>>().join(", ");
+                let values = shared.iter().map(|s| literal(&row[s.0], s.1)).collect::<Vec<_>>().join(", ");
                 inserts.push(format!("INSERT INTO {table} ({columns}) VALUES ({values})"));
                 diff.added += 1;
             }
             Some(o) => {
                 let differs = shared.iter().filter(|s| comparable(&row[s.0]) != comparable(&o[s.1]));
-                let set: Vec<String> = differs.map(|s| format!("{} = {}", name(s.1), sql_literal(&row[s.0], engine))).collect();
+                let set: Vec<String> = differs.map(|s| format!("{} = {}", name(s.1), literal(&row[s.0], s.1))).collect();
                 if set.is_empty() {
                     diff.same += 1;
                 } else {
@@ -443,6 +480,33 @@ mod tests {
     fn all(source: &[(String, TableInfo)], target: &[(String, TableInfo)], engine: Engine) -> Vec<String> {
         let (a, b) = (Side { schema: Some("dev"), tables: source }, Side { schema: Some("live"), tables: target });
         schemas(&a, &b, engine).into_iter().flat_map(|c| c.sql).collect()
+    }
+
+    #[test]
+    fn sql_server_changes() {
+        let new = TableInfo {
+            columns: vec![col("a", "bigint", false, "((1))", false), col("n", "int", false, "", false)],
+            ddl: "CREATE TABLE \"dev\".\"t\" (\n    \"n\" int IDENTITY(1,1) NOT NULL\n);".into(),
+            ..Default::default()
+        };
+        let old = TableInfo {
+            columns: vec![col("a", "int", false, "((1))", false), col("b", "bit", false, "((0))", false)],
+            indexes: vec![index("ix", "a", false)],
+            ddl: "CREATE TABLE \"live\".\"t\" (\n    \"a\" int CONSTRAINT \"DF_a\" DEFAULT ((1)) NOT NULL,\n    \"b\" bit CONSTRAINT \"DF_b\" DEFAULT ((0)) NOT NULL\n);".into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            all(&[("t".into(), new)], &[("t".into(), old)], Engine::SqlServer),
+            [
+                "ALTER TABLE \"live\".\"t\" DROP CONSTRAINT \"DF_a\"",
+                "ALTER TABLE \"live\".\"t\" ALTER COLUMN \"a\" bigint NOT NULL",
+                "ALTER TABLE \"live\".\"t\" ADD DEFAULT ((1)) FOR \"a\"",
+                "ALTER TABLE \"live\".\"t\" ADD \"n\" int IDENTITY(1,1) NOT NULL",
+                "ALTER TABLE \"live\".\"t\" DROP CONSTRAINT \"DF_b\"",
+                "ALTER TABLE \"live\".\"t\" DROP COLUMN \"b\"",
+                "DROP INDEX \"ix\" ON \"live\".\"t\"",
+            ]
+        );
     }
 
     #[test]

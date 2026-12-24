@@ -1,6 +1,7 @@
 //! Lightweight SQL lexing: enough for syntax highlighting and for finding statement
 //! boundaries the way DBeaver does (`;` or a blank line ends a statement).
 
+use std::borrow::Cow;
 use std::ops::Range;
 
 use crate::connection::Engine;
@@ -236,6 +237,52 @@ pub fn tokenize(src: &str) -> Vec<Token> {
     out
 }
 
+/// `src` in a form [`tokenize`] understands: SQL Server's `[names]` become `"names"`. Every byte keeps its place, so ranges
+/// found in the result fit `src`.
+pub fn lexable(src: &str, engine: Engine) -> Cow<'_, str> {
+    if engine != Engine::SqlServer || !src.contains('[') {
+        return Cow::Borrowed(src);
+    }
+    let mut b = src.as_bytes().to_vec();
+    let mut i = 0;
+    // the index of the first `end` from `from` on, or the end of the text
+    let find = |b: &[u8], from: usize, end: &[u8]| {
+        b.get(from..).and_then(|r| r.windows(end.len()).position(|w| w == end)).map_or(b.len(), |p| from + p + end.len())
+    };
+    while i < b.len() {
+        i = match (b[i], b.get(i + 1)) {
+            (b'-', Some(b'-')) => find(&b, i, b"\n"),
+            (b'/', Some(b'*')) => find(&b, i + 2, b"*/"),
+            // a doubled quote simply starts the next string
+            (q @ (b'\'' | b'"'), _) => find(&b, i + 1, &[q]),
+            (b'[', _) => {
+                b[i] = b'"';
+                i += 1;
+                while i < b.len() {
+                    match (b[i], b.get(i + 1)) {
+                        (b']', Some(b']')) => {
+                            b[i] = b'_';
+                            b[i + 1] = b'_';
+                            i += 1;
+                        }
+                        (b']', _) => {
+                            b[i] = b'"';
+                            break;
+                        }
+                        (b'"', _) => b[i] = b'_',
+                        _ => {}
+                    }
+                    i += 1;
+                }
+                i + 1
+            }
+            _ => i + 1,
+        };
+    }
+    // only ASCII bytes were replaced, by other ASCII bytes
+    String::from_utf8(b).map_or(Cow::Borrowed(src), Cow::Owned)
+}
+
 /// Length of an Oracle alternative-quoted literal (`q'[it's]'`, `nq'!…!'`) at the start of `s`.
 fn q_quoted(s: &str) -> Option<usize> {
     let after_n = s.strip_prefix(['n', 'N']).unwrap_or(s);
@@ -351,14 +398,67 @@ pub fn can_run_again(sql: &str) -> bool {
     let mut w = words(sql);
     let first = w.next().unwrap_or_default();
     matches!(first.as_str(), "SELECT" | "WITH" | "VALUES" | "TABLE")
-        && !w.any(|x| matches!(x.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "INTO" | "NEXTVAL" | "SETVAL"))
+        && !w.any(|x| {
+            matches!(x.as_str(), "INSERT" | "UPDATE" | "DELETE" | "MERGE" | "INTO" | "NEXTVAL" | "SETVAL")
+                // SQL Server needs no `;` before the next statement
+                || matches!(x.as_str(), "EXEC" | "EXECUTE" | "CREATE" | "ALTER" | "DROP" | "TRUNCATE")
+        })
+}
+
+/// Words that make a T-SQL statement more than a query. All are reserved there (or followed by one that is), so an
+/// unquoted name can't be mistaken for them.
+const TSQL_CHANGES: &[&str] = &[
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "MERGE",
+    "INTO",
+    "EXEC",
+    "EXECUTE",
+    "CREATE",
+    "ALTER",
+    "DROP",
+    "TRUNCATE",
+    "GRANT",
+    "REVOKE",
+    "DENY",
+    "BACKUP",
+    "RESTORE",
+    "BULK",
+    "DBCC",
+    "KILL",
+    "SHUTDOWN",
+    "RECONFIGURE",
+    "WRITETEXT",
+    "UPDATETEXT",
+    "TRIGGER",
+    "OPENQUERY",
+    "OPENROWSET",
+    "OPENDATASOURCE",
+    "CONVERSATION",
+    "RECEIVE",
+    "SIGNATURE",
+    "STATISTICS",
+];
+
+/// Whether `sql` leaves the data of a SQL Server alone. The server has no read-only mode for a connection, so the driver
+/// checks this itself.
+pub fn tsql_only_reads(sql: &str) -> bool {
+    let lexed = lexable(sql, Engine::SqlServer);
+    let w: Vec<String> = words(&lexed).collect();
+    let first = w.iter().find(|x| *x != "(" && *x != ";").map(String::as_str).unwrap_or("");
+    // a procedure can be called by its bare name at the start
+    matches!(first, "SELECT" | "WITH" | "SET" | "USE" | "DECLARE" | "BEGIN" | "COMMIT" | "ROLLBACK" | "SAVE" | "PRINT" | "EXPLAIN")
+        && !w.iter().any(|x| TSQL_CHANGES.contains(&x.as_str()))
+        && !w.windows(2).any(|x| x[0] == "NEXT" && x[1] == "VALUE")
 }
 
 /// `sql` with a row limit added, if it is a query without one of its own. Keeps the server from producing (and sending)
-/// rows nobody will look at. Not for Oracle, whose driver fetches in batches, nor for ClickHouse, which is told the limit.
+/// rows nobody will look at. Not for Oracle and SQL Server, whose drivers stop reading, nor for ClickHouse, which is told
+/// the limit.
 pub fn with_row_limit(sql: &str, engine: Engine, rows: usize) -> Option<String> {
     let body = sql.trim().trim_end_matches(';').trim_end();
-    if matches!(engine, Engine::Oracle | Engine::ClickHouse)
+    if matches!(engine, Engine::Oracle | Engine::ClickHouse | Engine::SqlServer)
         || !can_run_again(body)
         || !matches!(leading_keyword(body).as_str(), "SELECT" | "WITH")
     {
@@ -405,9 +505,77 @@ fn plsql_start(w: &[&str]) -> Option<usize> {
     }
 }
 
+/// Whether `w` (the first words of a statement) defines a T-SQL module, which has to be alone in its batch.
+fn tsql_module(w: &[&str]) -> bool {
+    let kind = match w {
+        ["CREATE", "OR", "ALTER", k, ..] | ["CREATE" | "ALTER", k, ..] => k,
+        _ => return false,
+    };
+    matches!(*kind, "PROC" | "PROCEDURE" | "FUNCTION" | "TRIGGER" | "VIEW")
+}
+
+/// T-SQL: a line with only `GO` ends a batch. Inside one, `;` and blank lines end statements, until a statement that
+/// needs what follows it: a module's body, a block, or the variables it declares.
+fn split_tsql(src: &str) -> Vec<Range<usize>> {
+    let lexed = lexable(src, Engine::SqlServer);
+    let src: &str = &lexed;
+    let toks = tokenize(src);
+    let text = |i: usize| &src[toks[i].range.clone()];
+    let solid = |i: usize| !matches!(toks[i].kind, TokenKind::Whitespace | TokenKind::Comment);
+    let go = |i: usize| {
+        let r = &toks[i].range;
+        text(i).eq_ignore_ascii_case("GO")
+            && src[..r.start].rsplit('\n').next().is_none_or(|l| l.trim().is_empty())
+            && src[r.end..].split('\n').next().is_none_or(|l| l.trim().is_empty())
+    };
+    let next_word = |i: usize| (i + 1..toks.len()).find(|k| solid(*k)).map(|k| text(k).to_ascii_uppercase()).unwrap_or_default();
+    let needs_the_rest = |i: usize| {
+        if matches!(toks[i].kind, TokenKind::String | TokenKind::QuotedIdent | TokenKind::Whitespace | TokenKind::Comment) {
+            return false;
+        }
+        match text(i).to_ascii_uppercase().as_str() {
+            "DECLARE" | "WHILE" | "GOTO" => true,
+            // not DROP … IF EXISTS name
+            "IF" => {
+                next_word(i) != "EXISTS" || {
+                    let exists = (i + 1..toks.len()).find(|k| solid(*k)).unwrap_or(i);
+                    next_word(exists) == "("
+                }
+            }
+            "BEGIN" => !matches!(next_word(i).as_str(), "" | ";" | "TRAN" | "TRANSACTION" | "DISTRIBUTED" | "DIALOG" | "CONVERSATION"),
+            _ => false,
+        }
+    };
+    let mut out = Vec::new();
+    let (mut i, mut batch_end) = (0, 0);
+    while i < toks.len() {
+        if !solid(i) || text(i) == ";" || go(i) {
+            i += 1;
+            continue;
+        }
+        if i >= batch_end {
+            batch_end = (i..toks.len()).find(|k| go(*k)).unwrap_or(toks.len());
+        }
+        let mut stop = (i..batch_end)
+            .find(|k| text(*k) == ";" || toks[*k].kind == TokenKind::Whitespace && text(*k).matches('\n').count() >= 2)
+            .unwrap_or(batch_end);
+        let first: Vec<String> = (i..batch_end).filter(|k| solid(*k)).take(4).map(|k| text(k).to_ascii_uppercase()).collect();
+        if tsql_module(&first.iter().map(String::as_str).collect::<Vec<_>>()) || (i..stop).any(needs_the_rest) {
+            stop = batch_end;
+        }
+        let last = (i..stop).rev().find(|k| toks[*k].kind != TokenKind::Whitespace).unwrap_or(i);
+        out.push(toks[i].range.start..toks[last].range.end);
+        i = stop;
+    }
+    out
+}
+
 /// [`split_statements`] for `engine`. In Oracle a PL/SQL unit is one statement, including its last `;`; a line with
-/// only `/` always ends a statement, as in SQL*Plus.
+/// only `/` always ends a statement, as in SQL*Plus. SQL Server: see [`split_tsql`].
 pub fn split_statements_for(src: &str, engine: Engine) -> Vec<Range<usize>> {
+    if engine == Engine::SqlServer {
+        return split_tsql(src);
+    }
     if engine != Engine::Oracle {
         return split_statements(src);
     }
@@ -646,6 +814,59 @@ mod tests {
             assert_eq!(lim(s), None, "{s}");
         }
         assert_eq!(with_row_limit("select * from t", Engine::Oracle, 10), None);
+    }
+
+    #[test]
+    fn splits_tsql_batches() {
+        let split = |s: &str| split_statements_for(s, Engine::SqlServer).into_iter().map(|r| s[r].to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            split("select 1; select 2\n\nselect [a;b] from [it's]; go\nGO\nselect 3"),
+            ["select 1", "select 2", "select [a;b] from [it's]", "go", "select 3"]
+        );
+        let proc = "CREATE OR ALTER PROC p AS\nBEGIN\n  SELECT 1;\n\n  SELECT 2;\nEND;";
+        assert_eq!(split(&format!("DROP PROC IF EXISTS p;\n{proc}\ngo\nEXEC p;")), ["DROP PROC IF EXISTS p", proc, "EXEC p"]);
+        let vars = "DECLARE @a int = 1;\n\nSELECT @a;";
+        assert_eq!(split(&format!("SET NOCOUNT ON;\n{vars}")), ["SET NOCOUNT ON", vars]);
+        let block = "IF EXISTS (SELECT 1 FROM t) BEGIN DELETE FROM t; END";
+        assert_eq!(split(block), [block]);
+        assert_eq!(split("BEGIN TRAN; UPDATE t SET a = 1; COMMIT"), ["BEGIN TRAN", "UPDATE t SET a = 1", "COMMIT"]);
+        assert_eq!(split("BEGIN;\nDELETE FROM t WHERE a = 1;\nCOMMIT;").len(), 3);
+    }
+
+    #[test]
+    fn bracketed_names_keep_their_place() {
+        let l = |s: &str| lexable(s, Engine::SqlServer).into_owned();
+        assert_eq!(l("[a \"b]]c] '[x]' -- [y]\n/* [z] */ [é]"), "\"a _b__c\" '[x]' -- [y]\n/* [z] */ \"é\"");
+        assert_eq!(l("[open"), "\"open");
+        assert_eq!(l("'it''s [x]' [y]"), "'it''s [x]' \"y\"");
+        assert_eq!(lexable("a[1]", Engine::Postgres), "a[1]");
+    }
+
+    #[test]
+    fn tells_reading_tsql_from_changes() {
+        for ok in [
+            "select [delete] from [into]",
+            "with a as (select 1 x) select * from a",
+            "set nocount on",
+            "declare @a int; select @a",
+            "(select 1)",
+        ] {
+            assert!(tsql_only_reads(ok), "{ok}");
+        }
+        for no in [
+            "select 1 drop table t",
+            "select * into t2 from t",
+            "sp_rename 'a', 'b'",
+            "exec p",
+            "declare @a int; delete t",
+            "",
+            "select next value for s",
+            "with a as (select 1 x) delete from a",
+            "select * from openquery(x, 'delete t')",
+        ] {
+            assert!(!tsql_only_reads(no), "{no}");
+        }
+        assert!(!can_run_again("select 1 exec p"));
     }
 
     #[test]

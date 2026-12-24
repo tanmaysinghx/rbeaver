@@ -103,19 +103,22 @@ fn kind(c: &ColumnInfo, engine: Engine) -> Kind {
         "real" | "float" | "double" | "float4" | "float8" | "float32" | "float64" | "money" | "binary_float" | "binary_double" => {
             Kind::Decimal(6, 2)
         }
+        "smallmoney" => Kind::Decimal(5, 2),
+        "bit" if engine == Engine::SqlServer => Kind::Bool,
+        "timestamp" if engine == Engine::SqlServer => Kind::Unknown,
         "bool" | "boolean" => Kind::Bool,
         "date" if engine == Engine::Oracle => Kind::DateTime,
         "date" | "date32" => Kind::Date,
-        "datetime" | "datetime64" | "timestamp" | "timestamptz" => Kind::DateTime,
+        "datetime" | "datetime2" | "smalldatetime" | "datetimeoffset" | "datetime64" | "timestamp" | "timestamptz" => Kind::DateTime,
         "time" => Kind::Time,
-        "uuid" => Kind::Uuid,
+        "uuid" | "uniqueidentifier" => Kind::Uuid,
         "json" | "jsonb" => Kind::Json,
         "char" | "nchar" | "character" | "bpchar" | "varchar" | "nvarchar" | "varchar2" | "nvarchar2" | "fixedstring" => {
             let one = matches!(name.as_str(), "char" | "nchar") || lower == "character";
             Kind::Text(size(0).unwrap_or(if one { 1 } else { usize::MAX }))
         }
         "tinytext" => Kind::Text(255),
-        "text" | "mediumtext" | "longtext" | "string" | "clob" | "nclob" | "citext" => Kind::Text(usize::MAX),
+        "text" | "ntext" | "mediumtext" | "longtext" | "string" | "clob" | "nclob" | "citext" => Kind::Text(usize::MAX),
         // SQLite tables may leave the type out
         "" if engine == Engine::Sqlite => Kind::Text(usize::MAX),
         _ => Kind::Unknown,
@@ -150,6 +153,13 @@ fn automatic(c: &ColumnInfo, info: &TableInfo, engine: Engine) -> bool {
     let default = c.default.to_ascii_lowercase();
     if default.contains("nextval(") || default.starts_with("materialized") || default.starts_with("alias") {
         return true;
+    }
+    if engine == Engine::SqlServer {
+        // rowversions, computed columns and, on any column, IDENTITY
+        let identity = format!("{} {} identity(", engine.quote_ident(&c.name), c.type_name).to_ascii_lowercase();
+        return matches!(c.type_name.as_str(), "timestamp" | "rowversion")
+            || default.starts_with("as (")
+            || info.ddl.lines().any(|l| l.trim().to_ascii_lowercase().starts_with(&identity));
     }
     if !c.pk || info.columns.iter().filter(|c| c.pk).count() != 1 {
         return false;
@@ -357,6 +367,7 @@ pub fn inserts(table: &str, engine: Engine, columns: &[String], rows: &[Vec<Valu
     let literal = |v: &Value| match v {
         // Oracle reads dates in the session's own format, so say which one this is
         Value::Text(t) if engine == Engine::Oracle && is_timestamp(t) => format!("TIMESTAMP '{t}'"),
+        Value::Text(t) if engine == Engine::SqlServer && is_timestamp(t) => format!("'{}'", t.replace(' ', "T")),
         v => sql_literal(v, engine),
     };
     // Oracle takes several rows only since 23ai

@@ -2,7 +2,7 @@
 //! (XLSX lives in the app crate because it needs a binary writer.)
 
 use crate::connection::Engine;
-use crate::edit::sql_literal;
+use crate::edit::column_literal;
 use crate::result::{QueryResult, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,7 +106,7 @@ fn sql_insert(r: &QueryResult, rows: &[usize], table: &str, engine: Engine) -> S
     let cols = r.columns.iter().map(|c| engine.quote_ident(&c.name)).collect::<Vec<_>>().join(", ");
     let mut out = String::new();
     for &i in rows {
-        let vals = r.shown_row(i).map(|v| sql_literal(&v, engine)).collect::<Vec<_>>().join(", ");
+        let vals = r.shown_row(i).zip(&r.columns).map(|(v, c)| column_literal(&v, engine, &c.type_name)).collect::<Vec<_>>().join(", ");
         out.push_str(&format!("INSERT INTO {table} ({cols}) VALUES ({vals});\n"));
     }
     out

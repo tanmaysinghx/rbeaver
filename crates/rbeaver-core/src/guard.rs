@@ -1,7 +1,7 @@
 //! Safety net in front of the database: which statements can destroy data in one go, and how many rows they would hit.
 
 use crate::connection::Engine;
-use crate::sql::{TokenKind, split_statements_for, tokenize};
+use crate::sql::{TokenKind, lexable, split_statements_for, tokenize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DangerKind {
@@ -97,7 +97,61 @@ fn after(w: &[Word<'_>], mut i: usize, skip: &[&str]) -> usize {
 
 /// Every dangerous statement in `sql` (one statement, or a selection holding several).
 pub fn dangers(sql: &str, engine: Engine) -> Vec<Danger> {
-    split_statements_for(sql, engine).into_iter().flat_map(|r| statement(&sql[r])).collect()
+    if engine != Engine::SqlServer {
+        return split_statements_for(sql, engine).into_iter().flat_map(|r| statement(&sql[r])).collect();
+    }
+    let lexed = lexable(sql, engine);
+    let mut out = Vec::new();
+    for batch in split_statements_for(sql, engine) {
+        for part in tsql_parts(&lexed[batch.clone()]) {
+            let own = &sql[batch.start + part.start..batch.start + part.end];
+            // UPDATE STATISTICS changes no rows; a table can't have that name without quotes
+            let found = statement(&lexed[batch.clone()][part]).into_iter().filter(|d| !d.target.eq_ignore_ascii_case("STATISTICS"));
+            out.extend(found.map(|d| Danger { sql: own.trim().into(), ..d }));
+        }
+    }
+    out
+}
+
+/// The statements of a T-SQL batch, which needs no `;` between them: cut wherever a verb can only start a new one.
+fn tsql_parts(sql: &str) -> Vec<std::ops::Range<usize>> {
+    let toks: Vec<_> = tokenize(sql).into_iter().filter(|t| !matches!(t.kind, TokenKind::Whitespace | TokenKind::Comment)).collect();
+    let word = |i: usize| {
+        toks.get(i)
+            .filter(|t| !matches!(t.kind, TokenKind::String | TokenKind::QuotedIdent))
+            .map_or(String::new(), |t| sql[t.range.clone()].to_ascii_uppercase())
+    };
+    let mut cuts = vec![0];
+    let mut depth = 0usize;
+    let mut verb = word(0);
+    // defining a module doesn't run it; EXPLAIN runs nothing
+    if !matches!(verb.as_str(), "CREATE" | "ALTER" | "EXPLAIN") {
+        for (i, tok) in toks.iter().enumerate().skip(1) {
+            let (w, before) = (word(i), word(i - 1));
+            match w.as_str() {
+                "(" => depth += 1,
+                ")" => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            let starts = match w.as_str() {
+                "UPDATE" if matches!(word(i + 1).as_str(), "(" | "STATISTICS") => false,
+                // MERGE … THEN DELETE, ON DELETE CASCADE, GRANT SELECT, DELETE
+                "DELETE" | "UPDATE" => {
+                    !matches!(before.as_str(), "THEN" | "ON" | "FOR" | "OF" | "AFTER" | "GRANT" | "DENY" | "REVOKE" | ",")
+                }
+                "DROP" => verb != "ALTER",
+                "SELECT" | "INSERT" | "MERGE" | "TRUNCATE" | "ALTER" | "CREATE" | "EXEC" | "EXECUTE" | "DECLARE" | "WHILE" | "BEGIN"
+                | "RETURN" | "PRINT" | "COMMIT" | "ROLLBACK" | ";" => true,
+                _ => false,
+            };
+            if depth == 0 && starts {
+                cuts.push(tok.range.start + usize::from(w == ";"));
+                verb = if w == ";" { word(i + 1) } else { w };
+            }
+        }
+    }
+    cuts.push(sql.len());
+    cuts.windows(2).map(|c| c[0]..c[1]).collect()
 }
 
 fn statement(sql: &str) -> Vec<Danger> {
@@ -203,6 +257,9 @@ pub fn row_estimate_query(d: &Danger, engine: Engine) -> Option<String> {
                 stored(table)
             )
         }
+        Engine::SqlServer => {
+            format!("SELECT SUM(rows) FROM sys.partitions WHERE index_id IN (0, 1) AND object_id = OBJECT_ID(N{})", lit(&d.target))
+        }
         _ => return None,
     })
 }
@@ -227,6 +284,28 @@ fn split_name(name: &str) -> Vec<(String, bool)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn finds_dangers_inside_tsql_batches() {
+        let found = |sql: &str| dangers(sql, Engine::SqlServer).into_iter().map(|d| (d.kind, d.target, d.sql)).collect::<Vec<_>>();
+        let sql = "DECLARE @a int = 1\nDELETE FROM [order details]\nSELECT * FROM t WHERE a = @a; UPDATE t SET a = CASE WHEN b = 1 THEN 2 ELSE 3 END WHERE c = 1";
+        assert_eq!(found(sql), [(DangerKind::Delete, "\"order details\"".into(), "DELETE FROM [order details]".into())]);
+        assert_eq!(found("IF EXISTS (SELECT 1 FROM t WHERE a = 1) BEGIN DROP TABLE dbo.[t]; TRUNCATE TABLE u END").len(), 2);
+        for harmless in [
+            "MERGE t USING s ON t.a = s.a WHEN MATCHED THEN DELETE;",
+            "CREATE PROC p AS DELETE FROM t",
+            "EXPLAIN DELETE FROM t",
+            "UPDATE STATISTICS t",
+            "SELECT [delete] FROM t",
+            "GRANT SELECT, DELETE ON t TO u",
+            "WITH a AS (SELECT * FROM t) DELETE FROM a WHERE b = 1",
+        ] {
+            assert_eq!(found(harmless), [], "{harmless}");
+        }
+        assert_eq!(found("ALTER TABLE t DROP COLUMN a"), []);
+        let d = &dangers("DELETE FROM dbo.[it's]", Engine::SqlServer)[0];
+        assert!(row_estimate_query(d, Engine::SqlServer).unwrap().ends_with("OBJECT_ID(N'dbo.\"it''s\"')"));
+    }
 
     fn found(sql: &str) -> Vec<(DangerKind, String)> {
         dangers(sql, Engine::Postgres).into_iter().map(|d| (d.kind, d.target)).collect()

@@ -29,6 +29,7 @@ impl PlanNode {
         let op = self.operation.as_str();
         let name = ["Seq Scan on ", "Parallel Seq Scan on ", "Table scan on ", "SCAN TABLE ", "SCAN ", "TABLE ACCESS FULL "]
             .iter()
+            .chain(&["Table Scan on ", "Clustered Index Scan on "])
             .find_map(|p| op.strip_prefix(p))?;
         // SQLite: "SCAN t USING COVERING INDEX i" doesn't read the table; "SCAN CONSTANT ROW" reads nothing
         if op.starts_with("SCAN ") && (op.contains(" USING ") || name.starts_with("CONSTANT") || name.starts_with('(')) {
@@ -126,6 +127,8 @@ pub fn parse(r: &QueryResult) -> Option<PlanNode> {
         sqlite(r)
     } else if names.iter().any(|n| n == "select_type") {
         mariadb(r, &names)
+    } else if names.iter().any(|n| n == "stmttext") {
+        showplan(r, &names)
     } else if names.len() == 1 {
         text_tree(&lines(r))
     } else {
@@ -176,6 +179,42 @@ fn nest(items: Vec<(usize, PlanNode)>) -> Vec<PlanNode> {
     }
     close(&mut stack, &mut roots, 0);
     roots
+}
+
+/// SQL Server's `SHOWPLAN_ALL`: a row for the statement, then one for each step with the id of the step above.
+fn showplan(r: &QueryResult, names: &[String]) -> Vec<PlanNode> {
+    let col = |name: &str| names.iter().position(|n| n == name);
+    let (id, parent, op, kind) = (col("nodeid"), col("parent"), col("physicalop"), col("type"));
+    let (argument, rows, cost) = (col("argument"), col("estimaterows"), col("totalsubtreecost"));
+    let mut depths: Vec<(String, usize)> = Vec::new();
+    let mut items = Vec::new();
+    for row in &r.rows {
+        let cell = |c: Option<usize>| c.and_then(|c| row.get(c)).map(text).unwrap_or_default();
+        let above = cell(parent);
+        let depth = depths.iter().rev().find(|(n, _)| *n == above).map_or(0, |(_, d)| d + 1);
+        depths.push((cell(id), depth));
+        // names come as [shop].[dbo].[orders].[PK_orders]
+        let argument = cell(argument).replace(['[', ']'], "");
+        let mut operation = cell(op);
+        let mut details = Vec::new();
+        if operation.is_empty() {
+            operation = cell(kind);
+        } else {
+            let object = argument.split_once("OBJECT:(").and_then(|(_, o)| o.split([')', ' ']).next());
+            if let Some(table) = object.and_then(|o| o.split('.').nth(2)) {
+                operation = format!("{operation} on {table}");
+            }
+            if let Some((_, filter)) = argument.split_once("WHERE:") {
+                details.push(format!("Filter: {filter}"));
+            }
+            if !argument.is_empty() {
+                details.push(argument);
+            }
+        }
+        let number = |c: Option<usize>| c.and_then(|c| row.get(c)).and_then(number);
+        items.push((depth, PlanNode { operation, details, cost: number(cost), rows: number(rows), ..Default::default() }));
+    }
+    nest(items)
 }
 
 /// PostgreSQL's text format and MySQL's tree: steps start with `->`, PostgreSQL's first one without.
@@ -331,6 +370,48 @@ fn oracle_table(lines: &[String]) -> Vec<PlanNode> {
 mod tests {
     use super::*;
     use crate::result::Column;
+
+    #[test]
+    fn reads_showplan() {
+        let names = ["StmtText", "NodeId", "Parent", "PhysicalOp", "Argument", "EstimateRows", "TotalSubtreeCost", "Type"];
+        let row = |id: i64, parent: i64, op: Value, arg: &str, rows: f64, cost: f64, ty: &str| {
+            vec![
+                Value::Null,
+                Value::Int(id),
+                Value::Int(parent),
+                op,
+                Value::Text(arg.into()),
+                Value::Float(rows),
+                Value::Float(cost),
+                Value::Text(ty.into()),
+            ]
+        };
+        let op = |s: &str| Value::Text(s.into());
+        let r = QueryResult {
+            sql: "EXPLAIN SELECT 1".into(),
+            columns: names.iter().map(|n| Column { name: n.to_string(), type_name: String::new() }).collect(),
+            rows: vec![
+                row(1, 0, Value::Null, "1", 5.0, 0.9, "SELECT"),
+                row(2, 1, op("Nested Loops"), "", 5.0, 0.9, "PLAN_ROW"),
+                row(
+                    3,
+                    2,
+                    op("Clustered Index Scan"),
+                    "OBJECT:([shop].[dbo].[orders].[PK_orders] AS [o]), WHERE:([shop].[dbo].[orders].[status]='x')",
+                    5.0,
+                    0.5,
+                    "PLAN_ROW",
+                ),
+                row(4, 2, op("Index Seek"), "OBJECT:([shop].[dbo].[users].[ix]), SEEK:(x)", 1.0, 0.1, "PLAN_ROW"),
+            ],
+            ..Default::default()
+        };
+        let plan = parse(&r).unwrap();
+        let steps: Vec<_> = plan.walk().into_iter().map(|(d, n)| (d, n.operation.as_str())).collect();
+        assert_eq!(steps, [(0, "SELECT"), (1, "Nested Loops"), (2, "Clustered Index Scan on orders"), (2, "Index Seek on users")]);
+        assert_eq!(plan.hints(), ["Every row of orders is read. An index on (status) may help."]);
+        assert_eq!((plan.cost, plan.children[0].children[0].rows), (Some(0.9), Some(5.0)));
+    }
 
     fn one_column(sql: &str, plan: &str) -> QueryResult {
         QueryResult {

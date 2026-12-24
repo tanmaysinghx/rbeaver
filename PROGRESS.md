@@ -88,7 +88,7 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
 - [x] Test-data generator that respects foreign keys
 
 ### R6 — More engines and platform
-- [ ] SQL Server driver
+- [x] SQL Server driver (**never run on a real server**: tested against a small stand-in that speaks the protocol)
 - [x] ClickHouse driver (HTTP interface; reading and cancelling tested on a real server, writing not yet)
 - [ ] Oracle driver
 - [~] Installers (AppImage / .deb, .dmg, .exe) + update check. Update check, download and checksum tested against a local
@@ -374,3 +374,9 @@ Still to fix (in order):
   `git`; pushing and fetching are left to the user's own tools.
 - 2026-12-24 — Team connections from a shared file (Preferences), also in `rbeaver-cli`. The file never holds passwords or user names. A
   password saved for a team connection is tied to its server and security settings, so changing the file can't send it elsewhere.
+- 2026-12-24 — SQL Server driver (TDS through `tiberius`, pure Rust): SQL and Windows sign-in, named instances, TLS, SSH tunnel,
+  navigator, table editor with DDL, procedures, execution plans, cancel, read-only connections (the server has no such mode, so
+  the driver refuses anything that is not a query). The core learned T-SQL: `[names]`, `GO`, batches that must stay whole, dates
+  that mean the same under every language, and the dangerous-query check looks inside batches. **Never run on a real server**:
+  there is none here; the tests use a stand-in that speaks the protocol. `RBEAVER_MSSQL_TEST="host port user password"` runs the live
+  test. Open: `GO 5`, other databases in the navigator, IDENTITY_INSERT in data-compare scripts.
