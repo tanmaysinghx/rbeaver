@@ -1005,7 +1005,36 @@ def mock_data_dialog(b: B, mode, x, y):
     for line in ("Adds made-up rows that suit the column names and types. Foreign keys point to",
                  "rows that exist. Either every row is added or none."):
         b.text(body, line, size=12, color="text_secondary")
-    dialog_footer(b, dlg, right=(("Cancel", False), ("Generate", True)))
+    dialog_footer(b, dlg, left=(), right=(("Cancel", False), ("Generate", True)))
+    return outer
+
+
+def compare_dialog(b: B, mode, x, y, data=False):
+    """DBeaver's Compare, in one dialog. "Compare schemas…" is in the context menu of a schema (of the connection for
+    SQLite), "Compare data…" in that of a table, both after "ER diagram". Changes that can lose data or fail are red;
+    those that drop a table or column start unticked. "Open script" opens an SQL editor on the target, it runs nothing."""
+    title = "Compare data" if data else "Compare schemas"
+    outer, dlg = scrim_dialog(b, mode, x, y, f"{title} — {mode}", 660, 460)
+    dialog_header(b, dlg, title, "What has to change in the target to make it like the source")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=10)
+    for side, conn in (("Source", "dev-postgres"), ("Target", "prod-postgres")):
+        r = b.frame(body, side, sh="fill", sv="hug", layout="horizontal", gap=8, cross="center")
+        b.text(r, side, size=12, color="text_secondary")
+        field(b, r, "", f"{conn}  ▾", w=170)
+        field(b, r, "", "public  ▾", w=130)
+        if data:
+            field(b, r, "", "orders  ▾", w=150)
+    button(b, body, "Compare")
+    if data:
+        b.text(body, "3 to add, 1 to change, 2 only in the target, 40 equal.", size=12.5)
+        checkbox(b, body, "Delete the rows that are only in the target", False)
+    else:
+        b.text(body, "customers", size=12.5, weight=W_SEMI)
+        checkbox(b, body, "Add column phone text")
+        checkbox(b, body, "Drop column fax", False)
+        b.text(body, "Red: can lose data, or fail because of existing rows. Checks, triggers and views aren't compared.",
+               size=11.5, color="text_muted")
+    dialog_footer(b, dlg, left=(), right=(("Cancel", False), ("Open script", True)))
     return outer
 
 
@@ -1999,6 +2028,8 @@ def build(tokens) -> list[dict]:
         find_actions(b, m, i * STEP, 6 * (1080 + GAP))
         execution_plan(b, m, i * STEP, 7 * (1080 + GAP))
         mock_data_dialog(b, m, i * STEP, 8 * (1080 + GAP))
+        compare_dialog(b, m, i * STEP, 9 * (1080 + GAP))
+        compare_dialog(b, m, i * STEP, 10 * (1080 + GAP), data=True)
     page("Table editor")
     table_editor(b, "Light", 0, 0)
     table_editor(b, "Dark", STEP, 0)

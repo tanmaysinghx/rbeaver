@@ -56,6 +56,7 @@ keeps everything you already know, so there's nothing to relearn, and replaces w
 - Results load page by page as you scroll, or all at once with **Fetch all data**.
 - Edit data in place: change cells, add or delete rows, preview the generated SQL, then **Save** in one transaction.
   Either every change is applied or none is.
+- **Compare schemas…** and **Compare data…** write the script that makes one side like the other, for you to review and run.
 - Fill tables with made-up rows that respect foreign keys (**Generate mock data…** in the menu of a table).
 - Export to CSV, TSV, JSON, Markdown, SQL `INSERT` or XLSX, to the clipboard or a file.
 

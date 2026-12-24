@@ -82,8 +82,8 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
       **Tested against a mock service only: no real request has been sent yet**
 - [x] Command palette `Ctrl+3` (actions, tables, scripts)
 - [ ] Git for the Scripts folder (commit, diff, history)
-- [ ] Schema compare → generated ALTER migration
-- [ ] Data compare between two tables
+- [x] Schema compare → generated ALTER migration (tested on SQLite; the statements for the other engines in unit tests only)
+- [x] Data compare between two tables
 - [ ] Editable ER diagram → DDL
 - [x] Test-data generator that respects foreign keys
 
@@ -365,3 +365,8 @@ Still to fix (in order):
   changed packaging scripts have only been checked for syntax.
 - 2026-12-24 — Generate mock data (menu of a table): values follow names, types, lengths, unique keys, foreign keys and CHECK … IN lists;
   all rows or none. Tested on SQLite; the types and rules of the other databases in unit tests only.
+- 2026-12-24 — Compare schemas and Compare data: list what differs and open the script that makes the target like the source; nothing is run
+  by itself, and drops start unticked. An empty SQLite copy became equal to the demo database this way; the statements for PostgreSQL,
+  MySQL, Oracle and ClickHouse were never run on a server. CHECK rules, triggers, views and identity columns aren't compared.
+- 2026-12-24 — An SSH test could hang: the port it took for "nothing listens here" went to another test. It now keeps the port. Seen while
+  looking: a server that accepts the connection but never answers still leaves RBeaver on "Connecting" without a time limit.

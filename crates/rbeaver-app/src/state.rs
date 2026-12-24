@@ -1352,6 +1352,7 @@ impl AppState {
                         t.info = Some(result);
                     }
                 }
+                Event::Compared { id, side, result } => crate::compare::received(self, id, side, result),
                 Event::MockData { conn, table, result } => match result {
                     Ok(n) => {
                         self.toast = Some((format!("Added {n} row{} to {table}", if n == 1 { "" } else { "s" }), true));

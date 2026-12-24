@@ -6,6 +6,7 @@
 //! * [`result`] — values, columns and result sets returned by drivers.
 //! * [`sql`] — SQL tokenizer (for highlighting) and statement splitting (Ctrl+Enter / Alt+X).
 
+pub mod compare;
 pub mod complete;
 pub mod config;
 pub mod connection;

@@ -116,6 +116,7 @@ pub enum Dialog {
     Preferences,
     AiSettings(AiForm),
     MockData(crate::mock_data::MockForm),
+    Compare(Box<crate::compare::CompareForm>),
     Shortcuts,
     About(AboutTab),
 }
@@ -173,6 +174,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState) {
         Dialog::Preferences => preferences(ctx, s, t),
         Dialog::AiSettings(f) => ai_settings(ctx, s, f, t),
         Dialog::MockData(f) => crate::mock_data::show(ctx, s, f, t),
+        Dialog::Compare(f) => crate::compare::show(ctx, s, f, t),
         Dialog::Shortcuts => shortcuts_dialog(ctx, t),
         Dialog::About(tab) => about(ctx, s, tab, t),
     };

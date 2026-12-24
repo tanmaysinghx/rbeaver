@@ -10,10 +10,11 @@ use std::time::{Duration, Instant};
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use rbeaver_core::{ConnectionType, Value};
+use rbeaver_core::{ConnectionConfig, ConnectionType, Engine, Value};
 use rbeaver_ui::Theme;
 
 use crate::app::RBeaverApp;
+use crate::compare::{CompareForm, Place};
 use crate::dialogs::{AboutTab, Dialog};
 use crate::mock_data::MockForm;
 use crate::state::{Action, AppState, ExecMode, ResultView, RowEstimate, Tab, TableView};
@@ -418,6 +419,57 @@ fn explain_shows_a_plan() {
     let plan = st(&mut h).editors[&id].meta[0].plan.clone().expect("a plan");
     assert!(plan.walk().iter().any(|(_, n)| n.full_scan().is_some()), "{plan:?}");
     shot(&mut h, "37-execution-plan");
+}
+
+#[test]
+fn compares_schemas_and_data() {
+    let mut h = app();
+    let (_, demo) = open_demo(&mut h);
+    let ctx = h.ctx.clone();
+    // an empty database next to the demo
+    let mut c = ConnectionConfig::new("copy", Engine::Sqlite);
+    c.path = temp_dir().join("copy.sqlite").to_string_lossy().into_owned();
+    let copy = c.id.clone();
+    st(&mut h).connections.push(c);
+    st(&mut h).connect(&copy, &ctx);
+    wait(&mut h, "second connection", |s| s.is_connected(&copy));
+    let place = |conn: &str, table: &str| Place { conn: conn.into(), schema: None, table: table.into() };
+    let compare = |h: &mut App<'_>, table: &str| {
+        let mut f = CompareForm::new(!table.is_empty(), place(&demo, table));
+        f.sides[1] = place(&copy, table);
+        st(h).dialog = Some(Dialog::Compare(Box::new(f)));
+        h.run_steps(3);
+        h.get_by_label("Compare").click();
+        h.run_steps(2);
+        wait(h, "comparison", |s| matches!(&s.dialog, Some(Dialog::Compare(f)) if f.outcome.is_some()));
+        h.run_steps(2);
+        let s: &AppState = st(h);
+        let Some(Dialog::Compare(f)) = &s.dialog else { unreachable!() };
+        crate::compare::script(s, f)
+    };
+    let apply = |h: &mut App<'_>, sql: String| {
+        let id = st(h).new_editor(Some(copy.clone()), "s.sql".into(), sql);
+        st(h).execute(id, ExecMode::Script, &ctx);
+        wait(h, "script", |s| !s.editors[&id].running);
+        assert_eq!(st(h).editors[&id].error, None);
+        st(h).refresh(&copy);
+        h.run_steps(5);
+    };
+    let script = compare(&mut h, "").expect("everything is missing");
+    shot(&mut h, "39-compare-schemas");
+    apply(&mut h, script);
+    wait(&mut h, "new tables", |s| {
+        s.tree_of(&copy).iter().any(|n| n.children.as_ref().is_some_and(|c| c.iter().any(|t| t.name == "orders")))
+    });
+    assert_eq!(compare(&mut h, ""), None, "no difference is left");
+
+    let script = compare(&mut h, "categories").expect("the copy has no rows");
+    shot(&mut h, "40-compare-data");
+    apply(&mut h, script);
+    apply(&mut h, "UPDATE categories SET name = 'x' WHERE id = 1; INSERT INTO categories (id, name) VALUES (999, 'y')".into());
+    let script = compare(&mut h, "categories").expect("one row differs");
+    assert_eq!(script.matches("UPDATE").count(), 1, "{script}");
+    assert!(!script.contains("DELETE"), "deleting has to be ticked: {script}");
 }
 
 #[test]

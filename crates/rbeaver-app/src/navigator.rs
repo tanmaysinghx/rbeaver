@@ -6,6 +6,7 @@ use rbeaver_core::{ConnectionConfig, ConnectionType, Engine, ObjectKind, ObjectN
 use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::{Tokens, fonts, theme};
 
+use crate::compare::{CompareForm, Place};
 use crate::dialogs::Dialog;
 use crate::fit::elided;
 use crate::mock_data::MockForm;
@@ -24,11 +25,32 @@ enum NavAction {
     Edit(String),
     Delete(String),
     NewScript(String),
-    OpenData { conn: String, schema: Option<String>, table: String },
-    OpenTable { conn: String, schema: Option<String>, table: String },
-    OpenRoutine { conn: String, schema: Option<String>, name: String },
-    OpenEr { conn: String, schema: Option<String> },
-    MockData { conn: String, schema: Option<String>, table: String },
+    OpenData {
+        conn: String,
+        schema: Option<String>,
+        table: String,
+    },
+    OpenTable {
+        conn: String,
+        schema: Option<String>,
+        table: String,
+    },
+    OpenRoutine {
+        conn: String,
+        schema: Option<String>,
+        name: String,
+    },
+    OpenEr {
+        conn: String,
+        schema: Option<String>,
+    },
+    MockData {
+        conn: String,
+        schema: Option<String>,
+        table: String,
+    },
+    /// Schemas, or the data of `table` when it is named.
+    Compare(Place),
 }
 
 pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
@@ -178,6 +200,7 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
             NavAction::OpenTable { conn, schema, table } => s.actions.push(Action::OpenTable { conn, schema, table }),
             NavAction::OpenRoutine { conn, schema, name } => s.actions.push(Action::OpenRoutine { conn, schema, name }),
             NavAction::OpenEr { conn, schema } => s.actions.push(Action::OpenEr { conn, schema }),
+            NavAction::Compare(p) => s.dialog = Some(Dialog::Compare(Box::new(CompareForm::new(!p.table.is_empty(), p)))),
             NavAction::MockData { conn, schema, table } => {
                 s.dialog = Some(Dialog::MockData(MockForm { conn, schema, table, rows: 100 }));
             }
@@ -222,6 +245,9 @@ fn conn_menu(resp: &egui::Response, c: &ConnectionConfig, connected: bool, actio
         }
         if connected && c.engine.is_file_based() && ui.button("ER diagram").clicked() {
             actions.push(NavAction::OpenEr { conn: c.id.clone(), schema: None });
+        }
+        if connected && c.engine.is_file_based() && ui.button("Compare schemas…").clicked() {
+            actions.push(NavAction::Compare(Place { conn: c.id.clone(), ..Default::default() }));
         }
         ui.separator();
         if ui.add(egui::Button::new("Edit connection…").shortcut_text("F4")).clicked() {
@@ -298,6 +324,13 @@ fn node_rows(
                 actions.push(NavAction::OpenEr { conn: c.id.clone(), schema: schema.map(str::to_string) });
             }
             if node.kind == ObjectKind::Table {
+                if ui.button("Compare data…").clicked() {
+                    actions.push(NavAction::Compare(Place {
+                        conn: c.id.clone(),
+                        schema: schema.map(str::to_string),
+                        table: node.name.clone(),
+                    }));
+                }
                 // made-up rows have no business in production
                 let allowed = !c.read_only && c.conn_type != ConnectionType::Prod;
                 let button = ui.add_enabled(allowed, egui::Button::new("Generate mock data…"));
@@ -331,6 +364,9 @@ fn node_rows(
         resp.context_menu(|ui| {
             if ui.button("ER diagram").clicked() {
                 actions.push(NavAction::OpenEr { conn: c.id.clone(), schema: Some(node.name.clone()) });
+            }
+            if ui.button("Compare schemas…").clicked() {
+                actions.push(NavAction::Compare(Place { conn: c.id.clone(), schema: Some(node.name.clone()), ..Default::default() }));
             }
             if ui.button("Copy name").clicked() {
                 ui.ctx().copy_text(node.name.clone());

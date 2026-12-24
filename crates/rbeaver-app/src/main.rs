@@ -6,6 +6,7 @@ mod ai;
 mod ai_chat;
 mod app;
 mod clock;
+mod compare;
 mod dialogs;
 mod editor;
 mod er;

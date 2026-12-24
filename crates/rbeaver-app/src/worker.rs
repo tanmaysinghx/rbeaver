@@ -57,6 +57,12 @@ pub enum Request {
         tab: u64,
         schema: Option<String>,
     },
+    /// Read one side of a comparison.
+    Compare {
+        id: u64,
+        side: usize,
+        what: What,
+    },
     /// Add made-up rows to a table.
     MockData {
         schema: Option<String>,
@@ -109,6 +115,12 @@ pub enum Event {
         tab: u64,
         conn: String,
         result: Result<(), String>,
+    },
+    /// Answer to [`Request::Compare`].
+    Compared {
+        id: u64,
+        side: usize,
+        result: Result<Got, String>,
     },
     /// Answer to [`Request::MockData`]: how many rows were added.
     MockData {
@@ -188,6 +200,8 @@ impl Session {
         }
     }
 }
+
+use crate::compare::{Got, What};
 
 /// Transaction bookkeeping for one connection.
 #[derive(Default)]
@@ -408,6 +422,17 @@ pub fn spawn(config: ConnectionConfig, manual: bool, events: Sender<Event>, repa
                     Request::ForeignKeys { tab, schema } => {
                         let result = driver.foreign_keys(schema.as_deref()).map_err(|e| e.to_string());
                         send(Event::ForeignKeys { tab, result });
+                    }
+                    Request::Compare { id, side, what } => {
+                        let result = match what {
+                            What::Rows(sql) => driver.execute(&sql, crate::compare::MAX_ROWS).map(Got::Rows),
+                            What::Schema { schema, tables } => tables
+                                .into_iter()
+                                .map(|t| driver.table_info(schema.as_deref(), &t).map(|i| (t, i)))
+                                .collect::<Result<Vec<_>, _>>()
+                                .map(Got::Schema),
+                        };
+                        send(Event::Compared { id, side, result: result.map_err(|e| e.to_string()) });
                     }
                     Request::MockData { schema, table, rows, seed } => {
                         let made = crate::mock_data::statements(driver.as_mut(), config.engine, schema.as_deref(), &table, rows, seed);
