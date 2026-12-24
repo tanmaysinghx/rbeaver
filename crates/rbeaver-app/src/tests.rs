@@ -21,7 +21,7 @@ use crate::er_edit::{ErForm, New};
 use crate::git::GitForm;
 use crate::mock_data::MockForm;
 use crate::prefs::{Page, PrefsForm};
-use crate::state::{Action, AppState, ExecMode, ResultView, RowEstimate, Tab, TableView};
+use crate::state::{Action, AppState, Closing, ExecMode, ResultView, RowEstimate, Tab, TableView};
 
 type App<'a> = Harness<'a, RBeaverApp>;
 
@@ -1212,4 +1212,158 @@ fn narrow_windows_keep_the_results_usable() {
         }
         assert!(st(&mut h).editors[&id].value_panel, "{name}: hiding is automatic, the user's choice is kept");
     }
+}
+
+/// Click the widget called `label` with the mouse, as a user would.
+fn press(h: &mut App<'_>, label: &str) {
+    let at = h.get_by_label(label).rect().center();
+    click_at(h, at, 1);
+    h.run_steps(15); // let the double-click window pass
+}
+
+/// Every tab in the workbench can be picked and closed with the mouse, active or not.
+#[test]
+fn the_cross_closes_every_tab() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    for title in ["one.sql", "two.sql", "three.sql"] {
+        st(&mut h).actions.push(Action::OpenEditor { conn: None, title: title.into(), sql: String::new(), run: false });
+        h.run_steps(2);
+    }
+    let id = |h: &mut App<'_>, title: &str| st(h).editors.iter().find(|(_, d)| d.title == title).map(|(id, _)| *id);
+    let two = id(&mut h, "two.sql").unwrap();
+    press(&mut h, "<None> one.sql");
+    let one = id(&mut h, "one.sql").unwrap();
+    assert_eq!(st(&mut h).active_editor, Some(one), "a click picks the tab");
+    press(&mut h, "Close <None> one.sql");
+    assert_eq!(id(&mut h, "one.sql"), None, "the active tab closes");
+    press(&mut h, "<None> two.sql");
+    assert_eq!(st(&mut h).active_editor, Some(two));
+    press(&mut h, "Close <None> three.sql");
+    assert_eq!(id(&mut h, "three.sql"), None, "a tab in the background closes");
+    assert_eq!(st(&mut h).active_editor, Some(two), "…and the one in front stays there");
+
+    st(&mut h).actions.push(Action::OpenTable { conn: conn.clone(), schema: None, table: "orders".into() });
+    h.run_steps(3);
+    press(&mut h, "Close orders");
+    assert!(st(&mut h).tables.is_empty(), "a table's tab closes");
+    for view in [("Connections", Tab::Navigator), ("Projects", Tab::Projects), ("Files", Tab::Files), ("Chat", Tab::AiChat)] {
+        assert!(h.state().has_tab(view.1));
+        press(&mut h, view.0);
+        press(&mut h, &format!("Close {}", view.0));
+        assert!(!h.state().has_tab(view.1), "the {} view closes", view.0);
+    }
+    shot(&mut h, "60-views-closed");
+}
+
+/// The ✕ of a result closes that result only; with changed rows it asks first.
+#[test]
+fn the_cross_closes_results_and_the_value_panel() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    let id = run(&mut h, &conn, "SELECT 1 AS a");
+    let ctx = h.ctx.clone();
+    st(&mut h).run_statements(id, ["SELECT 1 AS a", "SELECT * FROM orders", "SELECT 3 AS c"].map(String::from).to_vec(), &ctx);
+    wait(&mut h, "three results", |s| !s.editors[&id].running && s.editors[&id].results.len() == 3);
+    h.run_steps(3);
+    let left = |h: &mut App<'_>| st(h).editors[&id].results.iter().map(|r| r.sql.clone()).collect::<Vec<_>>();
+    let view = |h: &mut App<'_>| st(h).editors[&id].view;
+    assert_eq!(view(&mut h), ResultView::Result(2));
+
+    press(&mut h, "Close Value");
+    assert!(!st(&mut h).editors[&id].value_panel);
+    assert!(h.query_by_label("Close Value").is_none(), "the panel is gone and stays away");
+    st(&mut h).editors.get_mut(&id).unwrap().value_panel = true;
+    h.run_steps(3);
+    press(&mut h, "Hide the panel");
+    assert!(!st(&mut h).editors[&id].value_panel);
+
+    press(&mut h, "Close Results 1");
+    assert_eq!(left(&mut h), ["SELECT * FROM orders", "SELECT 3 AS c"]);
+    assert_eq!(view(&mut h), ResultView::Result(1), "the result on screen stays on screen");
+
+    let doc = st(&mut h).editors.get_mut(&id).unwrap();
+    doc.meta[0].changes.toggle_delete(&doc.results[0], 0);
+    h.run_steps(2);
+    press(&mut h, "Close orders 1");
+    assert_eq!(left(&mut h).len(), 2, "changed rows aren't dropped without asking");
+    shot(&mut h, "61-close-unsaved");
+    press(&mut h, "Cancel");
+    assert!(st(&mut h).dialog.is_none());
+    assert_eq!(left(&mut h).len(), 2);
+    st(&mut h).actions.push(Action::CloseTab(Tab::Editor(id)));
+    h.run_steps(3);
+    assert!(matches!(st(&mut h).dialog, Some(Dialog::ConfirmClose(Closing::Tab(_)))), "the same goes for the whole script");
+    press(&mut h, "Close (Esc)");
+    press(&mut h, "Close orders 1");
+    press(&mut h, "Close without saving");
+    assert_eq!(left(&mut h), ["SELECT 3 AS c"]);
+    assert_eq!(view(&mut h), ResultView::Result(0));
+
+    // rows that are still arriving belong to a position, so nothing closes meanwhile
+    st(&mut h).editors.get_mut(&id).unwrap().running = true;
+    h.run_steps(2);
+    press(&mut h, "Close Results 1");
+    assert_eq!(left(&mut h).len(), 1);
+    st(&mut h).editors.get_mut(&id).unwrap().running = false;
+    h.run_steps(2);
+    press(&mut h, "Close Results 1");
+    assert!(left(&mut h).is_empty(), "the last one closes too");
+    shot(&mut h, "62-results-closed");
+}
+
+/// Maximise and minimise at the right of a tab strip, and a double click on a tab.
+#[test]
+fn tab_strip_buttons_answer_to_the_mouse() {
+    let mut h = app();
+    open_demo(&mut h);
+    h.run_steps(3);
+    let buttons = |h: &App<'_>, label: &str| h.get_all_by_label(label).map(|n| n.rect().center()).collect::<Vec<_>>();
+    let strips = buttons(&h, "Maximize").len();
+    assert_eq!(strips, 4, "Connections, Files, scripts, Chat");
+    let editors = |h: &App<'_>| h.get_by_label_contains("Close <").rect().center();
+    let right_of =
+        |h: &App<'_>, x: f32, label: &str| buttons(h, label).into_iter().filter(|p| p.x > x).min_by(|a, b| a.x.total_cmp(&b.x)).unwrap();
+    let at = editors(&h);
+    let max = right_of(&h, at.x, "Maximize");
+    click_at(&mut h, max, 1);
+    h.run_steps(15);
+    assert_eq!(buttons(&h, "Maximize").len(), 1, "only the scripts are left");
+    let at = editors(&h);
+    let min = right_of(&h, at.x, "Minimize");
+    click_at(&mut h, min, 1);
+    h.run_steps(15);
+    assert_eq!(buttons(&h, "Maximize").len(), strips, "back again");
+    let tab = editors(&h) - egui::vec2(40.0, 0.0);
+    click_at(&mut h, tab, 2);
+    h.run_steps(15);
+    assert_eq!(buttons(&h, "Maximize").len(), 1, "a double click maximises");
+}
+
+/// The ✕ at the top right of every dialog that has one.
+#[test]
+fn the_cross_closes_every_dialog() {
+    let mut h = app();
+    let (id, conn) = open_demo(&mut h);
+    let place = crate::compare::CompareForm::new(false, Default::default());
+    let cfg = st(&mut h).connection(&conn).unwrap().clone();
+    let dialogs = vec![
+        ("new connection", Dialog::new_connection()),
+        ("connection settings", Dialog::edit_connection(cfg)),
+        ("delete", Dialog::ConfirmDelete(conn.clone())),
+        ("unsaved", Dialog::ConfirmClose(Closing::Tab(Tab::Editor(id)))),
+        ("AI settings", Dialog::ai_settings(st(&mut h))),
+        ("mock data", Dialog::MockData(MockForm { conn: conn.clone(), schema: None, table: "orders".into(), rows: 100 })),
+        ("compare", Dialog::Compare(Box::new(place))),
+        ("git", Dialog::Git(GitForm::new(&temp_dir(), false, None))),
+        ("shortcuts", Dialog::Shortcuts),
+        ("about", Dialog::About(AboutTab::About)),
+    ];
+    for (name, dialog) in dialogs {
+        st(&mut h).dialog = Some(dialog);
+        h.run_steps(5);
+        press(&mut h, "Close (Esc)");
+        assert!(st(&mut h).dialog.is_none(), "{name}");
+    }
+    assert!(st(&mut h).connection(&conn).is_some() && st(&mut h).editors.contains_key(&id), "closing a question does nothing else");
 }

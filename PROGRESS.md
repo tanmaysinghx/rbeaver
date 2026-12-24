@@ -408,3 +408,7 @@ Still to fix (in order):
   has built it, and the website says "Coming soon" until then. Tests and packages run side by side, a failed run keeps its build
   cache, website changes skip the app's tests, and macOS runs for releases only. The app doesn't offer an update that has no file for
   its system. Version 0.2.0. None of the new steps has run on GitHub yet.
+- 2026-12-25 — Fixed: nothing in the tab strips answered to the mouse (picking a tab, its ✕, minimise, maximise), because the strip's
+  background lay over them. The ✕ of a result was only a picture, as was the Value panel's minimise button; Projects has a ✕ while it is
+  the selected view. A result, script, table or diagram with changes that aren't in the database asks before it closes (new "Unsaved
+  changes" screen in the design generator, which hasn't been run). New tests click every ✕ with the mouse.
