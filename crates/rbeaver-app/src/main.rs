@@ -2,17 +2,26 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod ai;
 mod ai_chat;
 mod app;
 mod clock;
+mod compare;
 mod dialogs;
 mod editor;
 mod er;
+mod er_edit;
 mod export;
+mod federate;
 mod files_view;
 mod fit;
+mod git;
 mod menus;
+mod mock_data;
 mod navigator;
+mod palette;
+mod plan_view;
+mod prefs;
 mod routine;
 mod secrets;
 mod splash;
@@ -20,6 +29,7 @@ mod state;
 mod table;
 #[cfg(test)]
 mod tests;
+mod update;
 mod workbench;
 mod worker;
 

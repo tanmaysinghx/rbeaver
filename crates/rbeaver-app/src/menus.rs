@@ -145,7 +145,7 @@ pub fn menu_bar(ui: &mut egui::Ui, s: &mut AppState, wb: &mut Workbench) {
     let ctx = ui.ctx().clone();
     let editor_id = s.active_editor;
     let has_editor = editor_id.is_some();
-    let conn = editor_id.and_then(|id| s.editors.get(&id)).and_then(|d| d.conn.clone());
+    let conn = s.active_conn.clone();
     let connected = conn.as_deref().is_some_and(|c| s.is_connected(c));
     let running = editor_id.and_then(|id| s.editors.get(&id)).is_some_and(|d| d.running);
     let tx = conn.as_deref().and_then(|c| s.tx.get(c)).copied().unwrap_or_default();
@@ -331,7 +331,9 @@ pub fn menu_bar(ui: &mut egui::Ui, s: &mut AppState, wb: &mut Workbench) {
             item(ui, None, "Select all rows", "Shift+Ctrl+Alt+A", false);
             item(ui, None, "Evaluate SQL expression", "Ctrl+Alt+'", false);
             sep(ui);
-            item(ui, Some(Icon::Ai), "AI assistant", "Ctrl+I", false);
+            if item(ui, Some(Icon::Ai), "AI assistant", "Ctrl+I", true) {
+                s.actions.push(Action::ShowAi);
+            }
             item(ui, Some(Icon::Panels), "Show multiple results in a single tab", "", false);
             sep(ui);
             if item(ui, Some(Icon::Plan), "Explain Execution Plan", "Shift+Ctrl+E", can_run)
@@ -442,7 +444,7 @@ pub fn menu_bar(ui: &mut egui::Ui, s: &mut AppState, wb: &mut Workbench) {
             sub(ui, None, "Navigation", false, |_| {});
             sep(ui);
             if item(ui, None, "Preferences", "", true) {
-                s.dialog = Some(Dialog::Preferences);
+                s.dialog = Some(Dialog::preferences(s));
             }
         });
         top(ui, "Help", 0, |ui| {
@@ -460,7 +462,10 @@ pub fn menu_bar(ui: &mut egui::Ui, s: &mut AppState, wb: &mut Workbench) {
             item(ui, None, "Show \"Tip of the day\"", "", false);
             item(ui, None, "Show Product Configuration...", "", false);
             item(ui, None, "Show End-User License Agreement", "", false);
-            item(ui, Some(Icon::Download), "Check for Updates", "", false);
+            let idle = !matches!(s.update_status, crate::update::Status::Checking | crate::update::Status::Downloading(..));
+            if item(ui, Some(Icon::Download), "Check for Updates", "", idle) {
+                s.check_for_updates(true, &ctx);
+            }
             item(ui, None, "Install New Software...", "", false);
             item(ui, None, "Collect Diagnostic Info", "", false);
             item(ui, None, "Reset Settings...", "", false);

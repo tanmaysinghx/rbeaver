@@ -12,6 +12,26 @@ pub fn ssh_key(conn_id: &str) -> String {
     format!("{conn_id}.ssh")
 }
 
+/// The password or passphrase of one SSH server of a connection.
+pub struct SshSecret<'a> {
+    pub password: &'a mut String,
+    pub save: bool,
+}
+
+/// Every SSH server of a connection with the name of its secret. Those of jump servers go by address, so that removing
+/// one doesn't mix up the others.
+pub fn ssh_secrets(cfg: &mut rbeaver_core::ConnectionConfig) -> Vec<(String, SshSecret<'_>)> {
+    let main = ssh_key(&cfg.id);
+    let ssh = &mut cfg.ssh;
+    let mut all = Vec::with_capacity(1 + ssh.jumps.len());
+    for jump in &mut ssh.jumps {
+        let key = format!("{main}.{}@{}:{}", jump.user.trim(), jump.host.trim(), jump.port);
+        all.push((key, SshSecret { password: &mut jump.password, save: jump.save_credentials }));
+    }
+    all.push((main, SshSecret { password: &mut ssh.password, save: ssh.save_credentials }));
+    all
+}
+
 pub trait SecretStore {
     fn get(&self, conn_id: &str) -> Option<String>;
     fn set(&mut self, conn_id: &str, password: &str) -> Result<(), String>;

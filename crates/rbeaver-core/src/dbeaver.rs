@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use crate::connection::{ConnectionConfig, Engine};
+use crate::connection::{ConnectionConfig, ConnectionType, Engine};
 
 fn engine_for(provider: &str, driver: &str) -> Option<Engine> {
     let key = format!("{provider} {driver}").to_lowercase();
@@ -82,6 +82,11 @@ pub fn import(json: &str) -> Result<(Vec<ConnectionConfig>, Vec<String>), String
             cfg.user = s(&conf, "user");
         }
         cfg.read_only = c.get("read-only").and_then(|b| b.as_bool()).unwrap_or(false);
+        cfg.conn_type = match s(&conf, "type").as_str() {
+            "prod" => ConnectionType::Prod,
+            "test" => ConnectionType::Test,
+            _ => ConnectionType::Dev, // including types the user made in DBeaver
+        };
         out.push(cfg);
     }
     Ok((out, skipped))
@@ -97,7 +102,7 @@ mod tests {
           "folders": {},
           "connections": {
             "postgres-jdbc-1": {"provider": "postgresql", "driver": "postgres-jdbc", "name": "prod", "read-only": true,
-              "configuration": {"host": "db.example.com", "port": "6432", "database": "shop", "url": "jdbc:postgresql://db.example.com:6432/shop", "user": "app"}},
+              "configuration": {"host": "db.example.com", "port": "6432", "database": "shop", "url": "jdbc:postgresql://db.example.com:6432/shop", "user": "app", "type": "prod"}},
             "sqlite_jdbc-2": {"provider": "generic", "driver": "sqlite_jdbc", "name": "local",
               "configuration": {"database": "/tmp/x.db", "url": "jdbc:sqlite:/tmp/x.db"}},
             "mysql8-3": {"provider": "mysql", "driver": "mysql8", "name": "my", "configuration": {"host": "h", "port": "3306"}},
@@ -113,6 +118,7 @@ mod tests {
             (pg.engine, pg.host.as_str(), pg.port, pg.database.as_str(), pg.user.as_str(), pg.read_only),
             (Engine::Postgres, "db.example.com", Some(6432), "shop", "app", true)
         );
+        assert_eq!(pg.conn_type, ConnectionType::Prod);
         assert_eq!(conns.iter().find(|c| c.name == "local").unwrap().path, "/tmp/x.db");
         assert_eq!(conns.iter().find(|c| c.name == "my").unwrap().engine, Engine::MySql);
         let ids: std::collections::HashSet<_> = conns.iter().map(|c| &c.id).collect();

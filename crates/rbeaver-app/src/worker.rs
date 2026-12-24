@@ -5,8 +5,10 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::thread;
 
 use rbeaver_core::driver::CancelHandle;
-use rbeaver_core::sql::{TokenKind, begins_transaction, leading_keyword, tokenize};
-use rbeaver_core::{ConnectionConfig, Driver, DriverError, ForeignKey, ObjectNode, QueryResult, RoutineInfo, TableInfo};
+use rbeaver_core::sql::{TokenKind, begins_transaction, leading_keyword, tokenize, with_row_limit};
+use rbeaver_core::{
+    ConnectionConfig, ConnectionType, Driver, DriverError, Engine, ForeignKey, ObjectNode, QueryResult, RoutineInfo, TableInfo, Value,
+};
 
 pub enum Request {
     /// Run statements in order; stops at the first error.
@@ -14,6 +16,8 @@ pub enum Request {
         editor: u64,
         statements: Vec<String>,
         fetch_size: usize,
+        /// Other connections the statements read from (DuckDB, see [`crate::federate`]).
+        others: Vec<ConnectionConfig>,
     },
     /// The rows of result `idx` after the first `skip` (next page, or all of them).
     FetchMore {
@@ -28,6 +32,12 @@ pub enum Request {
         editor: u64,
         idx: usize,
         statements: Vec<String>,
+    },
+    /// Run a query from [`rbeaver_core::guard::row_estimate_query`] for question `id`.
+    EstimateRows {
+        id: u64,
+        danger: usize,
+        sql: String,
     },
     RefreshTree,
     TableInfo {
@@ -48,6 +58,19 @@ pub enum Request {
     ForeignKeys {
         tab: u64,
         schema: Option<String>,
+    },
+    /// Read one side of a comparison.
+    Compare {
+        id: u64,
+        side: usize,
+        what: What,
+    },
+    /// Add made-up rows to a table.
+    MockData {
+        schema: Option<String>,
+        table: String,
+        rows: usize,
+        seed: u64,
     },
     /// Switch between auto-commit and manual transactions.
     SetManual(bool),
@@ -95,6 +118,18 @@ pub enum Event {
         conn: String,
         result: Result<(), String>,
     },
+    /// Answer to [`Request::Compare`].
+    Compared {
+        id: u64,
+        side: usize,
+        result: Result<Got, String>,
+    },
+    /// Answer to [`Request::MockData`]: how many rows were added.
+    MockData {
+        conn: String,
+        table: String,
+        result: Result<usize, String>,
+    },
     /// Answer to [`Request::FetchMore`].
     Fetched {
         editor: u64,
@@ -102,6 +137,12 @@ pub enum Event {
         sql: String,
         skip: usize,
         result: Result<QueryResult, DriverError>,
+    },
+    /// Answer to [`Request::EstimateRows`]; `None` when the engine doesn't know.
+    RowEstimate {
+        id: u64,
+        danger: usize,
+        rows: Option<u64>,
     },
     ForeignKeys {
         tab: u64,
@@ -125,6 +166,19 @@ pub enum Event {
         conn: String,
         error: String,
     },
+    /// News from the AI assistant for one conversation.
+    Ai {
+        chat: u64,
+        update: crate::ai::Update,
+    },
+    /// The newest release, if there is one ("Check for Updates" when `manual`).
+    UpdateChecked {
+        manual: bool,
+        result: Result<Option<crate::update::Release>, String>,
+    },
+    UpdateProgress(u64, u64),
+    /// The new version (or its installer) was started; true when this one should close.
+    UpdateReady(Result<bool, String>),
     /// A message from a background job (export, import).
     Toast {
         message: String,
@@ -148,6 +202,9 @@ impl Session {
         }
     }
 }
+
+use crate::compare::{Got, What};
+use crate::federate::Remotes;
 
 /// Transaction bookkeeping for one connection.
 #[derive(Default)]
@@ -193,6 +250,33 @@ fn execute(driver: &mut dyn Driver, tx: &mut Tx, sql: &str, fetch_size: usize) -
     Ok(r)
 }
 
+/// Run `run` with `sql`, limited to the rows that will be shown when `limit` names an engine (production connections).
+/// The result keeps the user's own statement.
+fn limited(
+    sql: &str,
+    limit: Option<Engine>,
+    rows: usize,
+    run: impl FnOnce(&str) -> Result<QueryResult, DriverError>,
+) -> Result<QueryResult, DriverError> {
+    // one row more than shown, so that the driver still notices there are others
+    let Some(short) = limit.filter(|_| rows < usize::MAX).and_then(|e| with_row_limit(sql, e, rows.saturating_add(1))) else {
+        return run(sql);
+    };
+    let mut r = run(&short)?;
+    r.sql = sql.trim().trim_end_matches(';').trim_end().to_string();
+    Ok(r)
+}
+
+/// The single number a row-estimate query returned, if the engine knows it.
+fn estimate(r: Result<QueryResult, DriverError>) -> Option<u64> {
+    match r.ok()?.rows.first()?.first()? {
+        Value::Int(n) => u64::try_from(*n).ok(),
+        Value::Float(n) if *n >= 0.0 => Some(*n as u64),
+        Value::Text(s) => s.trim().parse().ok(),
+        _ => None,
+    }
+}
+
 fn finish(driver: &mut dyn Driver, tx: &mut Tx, commit: bool) -> Result<(), String> {
     if !tx.open {
         return Ok(());
@@ -205,7 +289,9 @@ fn finish(driver: &mut dyn Driver, tx: &mut Tx, commit: bool) -> Result<(), Stri
     r
 }
 
-fn apply(driver: &mut dyn Driver, tx: &mut Tx, statements: &[String]) -> Result<usize, String> {
+/// Run `statements` all or not at all: in a transaction of their own, or behind a savepoint of the open one. With
+/// `one_row` each must change exactly one row, as grid edits do.
+fn apply(driver: &mut dyn Driver, tx: &mut Tx, statements: &[String], one_row: bool) -> Result<usize, String> {
     const SP: &str = "rbeaver_apply";
     let own = !tx.open;
     if own {
@@ -226,7 +312,7 @@ fn apply(driver: &mut dyn Driver, tx: &mut Tx, statements: &[String]) -> Result<
         match driver.execute(sql, 1) {
             Ok(r) => {
                 let n = r.affected.unwrap_or(0);
-                if n != 1 {
+                if one_row && n != 1 {
                     abort(driver);
                     return Err(format!("Expected to change exactly 1 row but changed {n}; nothing was saved.\n{sql}"));
                 }
@@ -283,9 +369,14 @@ pub fn spawn(config: ConnectionConfig, manual: bool, events: Sender<Event>, repa
                 Ok(d) => d,
                 Err(error) => return send(Event::ConnectFailed { conn: conn_id, error }),
             };
+            let limit = (config.conn_type == ConnectionType::Prod).then_some(config.engine);
             let version = driver.server_version().unwrap_or_default();
+            let mut remotes = Remotes::default();
             match driver.list_objects() {
-                Ok(tree) => send(Event::Connected { conn: conn_id.clone(), version, tree, cancel: driver.cancel_handle() }),
+                Ok(tree) => {
+                    let cancel = remotes.cancel_handle(driver.cancel_handle());
+                    send(Event::Connected { conn: conn_id.clone(), version, tree, cancel });
+                }
                 Err(error) => return send(Event::ConnectFailed { conn: conn_id, error }),
             }
             let mut state = Tx { manual, ..Default::default() };
@@ -293,9 +384,13 @@ pub fn spawn(config: ConnectionConfig, manual: bool, events: Sender<Event>, repa
             // runs until every Sender (the Session) is dropped
             for req in rx {
                 match req {
-                    Request::Execute { editor, statements, fetch_size } => {
+                    Request::Execute { editor, statements, fetch_size, others } => {
+                        remotes.sources = others;
                         for sql in statements {
-                            let r = execute(driver.as_mut(), &mut state, &sql, fetch_size).map_err(|e| (sql.clone(), e));
+                            let r = remotes
+                                .prepare(driver.as_mut(), &sql, true)
+                                .and_then(|()| limited(&sql, limit, fetch_size, |q| execute(driver.as_mut(), &mut state, q, fetch_size)))
+                                .map_err(|e| (sql.clone(), e));
                             let failed = r.is_err();
                             send(Event::Statement { editor, result: r });
                             if failed {
@@ -306,13 +401,18 @@ pub fn spawn(config: ConnectionConfig, manual: bool, events: Sender<Event>, repa
                         send(Event::Finished { editor });
                     }
                     Request::FetchMore { editor, idx, sql, skip, fetch_size } => {
-                        let result = driver.fetch_page(&sql, skip, fetch_size);
+                        let result = remotes.prepare(driver.as_mut(), &sql, false).and_then(|()| {
+                            limited(&sql, limit, skip.saturating_add(fetch_size), |q| driver.fetch_page(q, skip, fetch_size))
+                        });
                         send(Event::Fetched { editor, idx, sql, skip, result });
                     }
                     Request::Apply { editor, idx, statements } => {
-                        let result = apply(driver.as_mut(), &mut state, &statements);
+                        let result = apply(driver.as_mut(), &mut state, &statements, true);
                         send(tx_event(&state));
                         send(Event::Applied { editor, idx, result });
+                    }
+                    Request::EstimateRows { id, danger, sql } => {
+                        send(Event::RowEstimate { id, danger, rows: estimate(driver.execute(&sql, 1)) });
                     }
                     Request::RefreshTree => {
                         let tree = driver.list_objects().map_err(|e| e.to_string());
@@ -334,6 +434,32 @@ pub fn spawn(config: ConnectionConfig, manual: bool, events: Sender<Event>, repa
                     Request::ForeignKeys { tab, schema } => {
                         let result = driver.foreign_keys(schema.as_deref()).map_err(|e| e.to_string());
                         send(Event::ForeignKeys { tab, result });
+                    }
+                    Request::Compare { id, side, what } => {
+                        let result = match what {
+                            What::Rows(sql) => driver.execute(&sql, crate::compare::MAX_ROWS).map(Got::Rows),
+                            What::Schema { schema, tables } => tables
+                                .into_iter()
+                                .map(|t| driver.table_info(schema.as_deref(), &t).map(|i| (t, i)))
+                                .collect::<Result<Vec<_>, _>>()
+                                .map(Got::Schema),
+                        };
+                        send(Event::Compared { id, side, result: result.map_err(|e| e.to_string()) });
+                    }
+                    Request::MockData { schema, table, rows, seed } => {
+                        let made = crate::mock_data::statements(driver.as_mut(), config.engine, schema.as_deref(), &table, rows, seed);
+                        let result = made.and_then(|(n, sql)| {
+                            // ClickHouse has no transactions
+                            let done = if config.engine == Engine::ClickHouse {
+                                apply_routine(driver.as_mut(), &mut state, &sql, false)
+                            } else {
+                                apply(driver.as_mut(), &mut state, &sql, false).map(|_| ())
+                            };
+                            // the error ends with the statement, which lists every row
+                            done.map(|()| n).map_err(|e| e.split("\nINSERT INTO").next().unwrap_or_default().to_string())
+                        });
+                        send(tx_event(&state));
+                        send(Event::MockData { conn: conn_id.clone(), table, result });
                     }
                     Request::SetManual(manual) => {
                         // leaving manual mode commits what is pending, like DBeaver
@@ -380,7 +506,6 @@ fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rbeaver_core::Value;
     use rbeaver_drivers::sqlite::SqliteDriver;
 
     fn driver() -> SqliteDriver {
@@ -418,17 +543,36 @@ mod tests {
     }
 
     #[test]
+    fn production_queries_only_ask_for_the_rows_shown() {
+        let mut d = driver();
+        let mut sent = Vec::new();
+        let mut run = |sql: &str, limit, rows: usize| {
+            limited(sql, limit, rows, |q| {
+                sent.push(q.to_string());
+                d.execute(q, rows)
+            })
+            .unwrap()
+        };
+        let r = run("select * from t;", Some(Engine::Sqlite), 1);
+        assert_eq!((r.rows.len(), r.truncated, r.sql.as_str()), (1, true, "select * from t"));
+        assert!(!run("select * from t", Some(Engine::Sqlite), 2).truncated);
+        run("select * from t", None, 1);
+        run("select * from t", Some(Engine::Sqlite), usize::MAX);
+        assert_eq!(sent, ["select * from t\nLIMIT 2", "select * from t\nLIMIT 3", "select * from t", "select * from t"]);
+    }
+
+    #[test]
     fn apply_is_atomic() {
         let mut d = driver();
         let mut tx = Tx::default();
         let bad = vec!["update t set v = 'x' where id = 1".to_string(), "update t set nope = 1 where id = 2".to_string()];
-        assert!(apply(&mut d, &mut tx, &bad).is_err());
+        assert!(apply(&mut d, &mut tx, &bad, true).is_err());
         assert_eq!(d.execute("select v from t where id = 1", 1).unwrap().rows[0][0], Value::Text("a".into()));
         // a statement that hits no row (stale key) rolls everything back too
         let stale = vec!["update t set v = 'x' where id = 1".to_string(), "delete from t where id = 99".to_string()];
-        assert!(apply(&mut d, &mut tx, &stale).unwrap_err().contains("exactly 1 row"));
+        assert!(apply(&mut d, &mut tx, &stale, true).unwrap_err().contains("exactly 1 row"));
         let good = vec!["update t set v = 'x' where id = 1".to_string(), "delete from t where id = 2".to_string()];
-        assert_eq!(apply(&mut d, &mut tx, &good).unwrap(), 2);
+        assert_eq!(apply(&mut d, &mut tx, &good, true).unwrap(), 2);
         assert_eq!(count(&mut d), Value::Int(1));
     }
 
@@ -453,13 +597,13 @@ mod tests {
         execute(&mut d, &mut tx, "insert into t values (3, 'c')", 1).unwrap();
         assert!(tx.open);
         let stale = vec!["update t set v = 'x' where id = 1".to_string(), "delete from t where id = 99".to_string()];
-        assert!(apply(&mut d, &mut tx, &stale).unwrap_err().contains("exactly 1 row"));
+        assert!(apply(&mut d, &mut tx, &stale, true).unwrap_err().contains("exactly 1 row"));
         // the batch was rolled back, but the earlier manual-mode insert is still intact
         assert!(tx.open);
         assert_eq!(d.execute("select v from t where id = 1", 1).unwrap().rows[0][0], Value::Text("a".into()));
         assert_eq!(count(&mut d), Value::Int(3));
         let bad = vec!["update t set v = 'y' where id = 1".to_string(), "update t set nope = 1 where id = 2".to_string()];
-        assert!(apply(&mut d, &mut tx, &bad).is_err());
+        assert!(apply(&mut d, &mut tx, &bad, true).is_err());
         assert_eq!(d.execute("select v from t where id = 1", 1).unwrap().rows[0][0], Value::Text("a".into()));
         assert_eq!(count(&mut d), Value::Int(3));
     }

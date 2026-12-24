@@ -7,15 +7,24 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 
 use rbeaver_core::complete::Suggestion;
 use rbeaver_core::config::{self, Paths, Settings};
+use rbeaver_core::ddl;
 use rbeaver_core::edit::{self, ChangeSet, TableSource};
+use rbeaver_core::guard;
 use rbeaver_core::history::{History, HistoryEntry};
+use rbeaver_core::mask;
+use rbeaver_core::plan::{self, PlanNode};
 use rbeaver_core::scripts::ScriptStore;
 use rbeaver_core::sql;
-use rbeaver_core::{ConnectionConfig, DriverError, Engine, ForeignKey, HostKeyPrompt, ObjectNode, QueryResult, RoutineInfo, TableInfo};
+use rbeaver_core::{
+    ConnectionConfig, ConnectionType, DriverError, Engine, ForeignKey, HostKeyPrompt, ObjectNode, QueryResult, RoutineInfo, SshQuestion,
+    TableInfo,
+};
 use rbeaver_ui::Theme;
 use rbeaver_ui::grid::GridState;
 
+use crate::federate;
 use crate::secrets::{self, Keychain, Memory, SecretStore};
+use crate::update;
 use crate::worker::{self, Event, Request, Session};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -26,7 +35,7 @@ pub enum Tab {
     Projects,
     /// "Files" view under the navigator (Bookmarks / Dashboards / Diagrams / Scripts).
     Files,
-    /// "AI Chat" view on the right (shell only for now).
+    /// "AI Chat" view on the right.
     AiChat,
     Editor(u64),
     /// Table editor (columns / keys / indexes / DDL).
@@ -58,6 +67,8 @@ pub struct ResultMeta {
     /// The table behind the result when it is a plain `SELECT * FROM table`.
     pub source: Option<TableSource>,
     pub changes: ChangeSet,
+    /// The execution plan, if the result is one.
+    pub plan: Option<PlanNode>,
     /// Text of the results filter box (DBeaver's: starts empty, ANDed with the query's own WHERE).
     pub filter: String,
     /// The query's own WHERE condition, kept so filters are added on top of it.
@@ -147,6 +158,24 @@ pub enum ExecMode {
     Explain,
 }
 
+/// How many rows a dangerous statement would hit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowEstimate {
+    Pending,
+    Unknown,
+    Rows(u64),
+}
+
+/// Statements waiting for the user's confirmation, and why.
+#[derive(Debug, Clone)]
+pub struct DangerQuestion {
+    pub id: u64,
+    pub editor: u64,
+    pub conn: String,
+    pub statements: Vec<String>,
+    pub items: Vec<(guard::Danger, RowEstimate)>,
+}
+
 /// Things that change the dock layout; applied after the dock is drawn.
 pub enum Action {
     OpenEditor {
@@ -176,6 +205,8 @@ pub enum Action {
         schema: Option<String>,
     },
     CloseTab(Tab),
+    /// Bring up the AI Chat view, ready to type.
+    ShowAi,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -190,8 +221,19 @@ pub enum TableView {
     #[default]
     Columns,
     Keys,
+    ForeignKeys,
     Indexes,
+    References,
     Ddl,
+}
+
+/// The pages of the table editor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TablePage {
+    #[default]
+    Properties,
+    Data,
+    Diagram,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -230,8 +272,13 @@ pub struct TableTab {
     pub conn: String,
     pub schema: Option<String>,
     pub table: String,
+    pub page: TablePage,
     pub view: TableView,
     pub info: Option<Result<TableInfo, String>>,
+    /// Name of the selected column or foreign key.
+    pub selected: Option<String>,
+    /// The editor that holds the rows of the "Data" page; it has no tab of its own.
+    pub data: Option<u64>,
 }
 
 pub struct ErTab {
@@ -242,6 +289,10 @@ pub struct ErTab {
     pub pos: HashMap<String, egui::Pos2>,
     pub pan: egui::Vec2,
     pub selected: Option<String>,
+    /// Changes made in the diagram that aren't in the database yet.
+    pub edits: Vec<ddl::Change>,
+    /// Where the background was right-clicked, in diagram space: a new table goes there.
+    pub new_at: egui::Pos2,
 }
 
 pub struct AppState {
@@ -257,6 +308,10 @@ pub struct AppState {
     pub routines: HashMap<u64, RoutineTab>,
     pub diagrams: HashMap<u64, ErTab>,
     pub active_editor: Option<u64>,
+    /// Connection of the tab in front, whatever its kind: what the main toolbar, commit and rollback are about.
+    pub active_conn: Option<String>,
+    /// The tab in front.
+    pub front: Option<Tab>,
     pub next_id: u64,
     pub events_tx: Sender<Event>,
     pub events_rx: Receiver<Event>,
@@ -264,6 +319,10 @@ pub struct AppState {
     pub queued: HashMap<String, Vec<(u64, Vec<String>)>>,
     /// Connections waiting for the user to confirm their SSH server's key.
     pub host_keys: Vec<(String, HostKeyPrompt)>,
+    /// Connections whose SSH server asks for something, such as a one-time code, and what is typed so far.
+    pub ssh_questions: Vec<(String, SshQuestion, String)>,
+    /// Answers given while a connection is being made (see `SshConfig::answers`).
+    pub ssh_answers: HashMap<String, Vec<(String, String)>>,
     pub expanded: HashSet<String>,
     pub nav_filter: String,
     pub nav_selected: Option<String>,
@@ -290,6 +349,15 @@ pub struct AppState {
     pub splash_closing: Option<u32>,
     pub logo_small: Option<egui::TextureHandle>,
     pub show_splash: bool,
+    /// A newer release than this one, and what is being done about it.
+    pub update: Option<crate::update::Release>,
+    pub update_status: crate::update::Status,
+    pub update_source: crate::update::Source,
+    pub ai: crate::ai::Assistant,
+    /// "Find Actions", while it is open.
+    pub palette: Option<crate::palette::Palette>,
+    /// Close the window: the new version is taking over.
+    pub quit: bool,
 }
 
 impl AppState {
@@ -302,6 +370,7 @@ impl AppState {
         {
             s.save_connections();
         }
+        s.load_team();
         s
     }
 
@@ -309,6 +378,7 @@ impl AppState {
     pub fn rooted(dir: &std::path::Path) -> Self {
         let mut s = Self::with_paths(Some(Paths::rooted(dir)), Box::<Memory>::default());
         s.show_splash = false;
+        s.load_team();
         s
     }
 
@@ -357,11 +427,15 @@ impl AppState {
             routines: HashMap::new(),
             diagrams: HashMap::new(),
             active_editor: None,
+            active_conn: None,
+            front: None,
             next_id: 1,
             events_tx,
             events_rx,
             queued: HashMap::new(),
             host_keys: Vec::new(),
+            ssh_questions: Vec::new(),
+            ssh_answers: HashMap::new(),
             expanded: HashSet::new(),
             nav_filter: String::new(),
             nav_selected: None,
@@ -380,6 +454,12 @@ impl AppState {
             splash_started: None,
             splash_closing: None,
             logo_small: None,
+            update: None,
+            update_status: Default::default(),
+            update_source: Default::default(),
+            ai: Default::default(),
+            palette: None,
+            quit: false,
         }
     }
 
@@ -408,6 +488,69 @@ impl AppState {
         }
     }
 
+    /// Look for a new release: when the user asks, else once a day.
+    pub fn check_for_updates(&mut self, manual: bool, ctx: &egui::Context) {
+        let now = unix_now();
+        let due = self.settings.check_updates && now.saturating_sub(self.settings.last_update_check) >= update::CHECK_EVERY;
+        if !(manual || due) || matches!(self.update_status, update::Status::Checking | update::Status::Downloading(..)) {
+            return;
+        }
+        self.settings.last_update_check = now;
+        self.save_settings();
+        self.update_status = update::Status::Checking;
+        update::check(self.update_source.clone(), manual, self.events_tx.clone(), ctx.clone());
+    }
+
+    fn update_checked(&mut self, manual: bool, result: Result<Option<update::Release>, String>) {
+        self.update_status = update::Status::Idle;
+        match result {
+            Ok(Some(r)) if update::is_newer(&r.version, update::VERSION) => {
+                if manual {
+                    self.dialog = Some(crate::dialogs::Dialog::Update);
+                } else if r.version == self.settings.skipped_version {
+                    return;
+                } else {
+                    self.toast =
+                        Some((format!("RBeaver {} is available. Click Update in the toolbar to see what's new.", r.version), true));
+                }
+                self.update = Some(r);
+            }
+            Ok(_) if manual => self.toast = Some((format!("RBeaver {} is up to date.", update::VERSION), true)),
+            Err(e) if manual => self.toast = Some((format!("Couldn't check for updates: {e}"), false)),
+            Err(e) => log::warn!("update check: {e}"),
+            Ok(_) => {}
+        }
+    }
+
+    /// Replace this copy with the new release, or show its download page when that isn't possible.
+    pub fn install_update(&mut self, ctx: &egui::Context) {
+        let Some(release) = self.update.clone() else { return };
+        let method = update::Method::detect();
+        let dir = self.paths.as_ref().map(|p| p.data_dir.join("updates")).filter(|_| method != update::Method::Page);
+        let Some(dir) = dir else { return update::open_page(ctx, &self.update_source.page) };
+        self.update_status = update::Status::Downloading(0, 0);
+        update::fetch(self.update_source.clone(), release, method, dir, self.events_tx.clone(), ctx.clone());
+    }
+
+    pub fn skip_update(&mut self) {
+        if let Some(r) = self.update.take() {
+            self.settings.skipped_version = r.version;
+            self.save_settings();
+        }
+    }
+
+    /// Hide or show sensitive columns again after the setting or a connection's type changed.
+    pub fn refresh_masks(&mut self) {
+        let Self { editors, connections, settings, .. } = self;
+        for doc in editors.values_mut() {
+            for r in &mut doc.results {
+                let hide = settings.mask_sensitive.applies_to(data_kind(connections, doc.conn.as_deref(), &r.sql));
+                r.masked = if hide { mask::sensitive_columns(r) } else { Vec::new() };
+            }
+            doc.grid.editing = None;
+        }
+    }
+
     pub fn set_theme(&mut self, theme: Theme) {
         self.theme = theme;
         self.theme_dirty = true;
@@ -423,6 +566,7 @@ impl AppState {
             cfg.password = self.secrets.get(id).unwrap_or_default();
         }
         self.fill_ssh_password(&mut cfg);
+        cfg.ssh.answers = self.ssh_answers.get(id).cloned().unwrap_or_default();
         self.conn_state.insert(id.to_string(), ConnState::Connecting);
         self.expanded.insert(id.to_string());
         let manual = self.tx.get(id).is_some_and(|t| t.manual);
@@ -430,11 +574,31 @@ impl AppState {
         self.sessions.insert(id.to_string(), session);
     }
 
-    /// Take the saved SSH password or passphrase from the secret store, unless one was typed.
+    /// Take the saved SSH passwords and passphrases from the secret store, unless they were typed.
     pub fn fill_ssh_password(&self, cfg: &mut ConnectionConfig) {
-        if cfg.ssh.enabled && cfg.ssh.save_credentials && cfg.ssh.password.is_empty() {
-            cfg.ssh.password = self.secrets.get(&secrets::ssh_key(&cfg.id)).unwrap_or_default();
+        if cfg.ssh.enabled {
+            for (key, server) in secrets::ssh_secrets(cfg) {
+                if server.save && server.password.is_empty() {
+                    *server.password = self.secrets.get(&key).unwrap_or_default();
+                }
+            }
         }
+    }
+
+    /// The user's answer to the oldest question of an SSH server (`None` = cancelled): connect again with it.
+    pub fn answer_ssh_question(&mut self, answer: Option<String>, ctx: &egui::Context) {
+        if self.ssh_questions.is_empty() {
+            return;
+        }
+        let (conn, q, _) = self.ssh_questions.remove(0);
+        let Some(text) = answer else {
+            self.ssh_answers.remove(&conn);
+            return self.connect_failed(conn, q.to_string());
+        };
+        let answers = self.ssh_answers.entry(conn.clone()).or_default();
+        answers.retain(|(key, _)| *key != q.key());
+        answers.push((q.key(), text));
+        self.connect(&conn, ctx);
     }
 
     pub fn disconnect(&mut self, id: &str) {
@@ -444,6 +608,8 @@ impl AppState {
         self.conn_state.remove(id);
         self.queued.remove(id);
         self.host_keys.retain(|(conn, _)| conn != id);
+        self.ssh_questions.retain(|(conn, ..)| conn != id);
+        self.ssh_answers.remove(id);
         if let Some(t) = self.tx.get_mut(id) {
             t.pending = 0;
         }
@@ -480,19 +646,33 @@ impl AppState {
         }
     }
 
-    pub fn add_connection(&mut self, cfg: ConnectionConfig) {
+    pub fn add_connection(&mut self, mut cfg: ConnectionConfig) {
+        // a changed team connection becomes the user's own
+        cfg.team = false;
         if !cfg.password.is_empty()
             && let Err(e) = self.secrets.set(&cfg.id, &cfg.password)
         {
             self.toast = Some((format!("Password not saved to the keychain ({e}); it is kept for this session only."), false));
         }
-        let ssh_key = secrets::ssh_key(&cfg.id);
-        if !cfg.ssh.save_credentials {
-            self.secrets.delete(&ssh_key);
-        } else if !cfg.ssh.password.is_empty()
-            && let Err(e) = self.secrets.set(&ssh_key, &cfg.ssh.password)
-        {
-            self.toast = Some((format!("SSH password not saved to the keychain ({e}); it is kept for this session only."), false));
+        cfg.ssh.answers.clear();
+        let mut kept = Vec::new();
+        for (key, server) in secrets::ssh_secrets(&mut cfg) {
+            if !server.save {
+                self.secrets.delete(&key);
+            } else if !server.password.is_empty()
+                && let Err(e) = self.secrets.set(&key, server.password)
+            {
+                self.toast = Some((format!("SSH password not saved to the keychain ({e}); it is kept for this session only."), false));
+            }
+            kept.push(key);
+        }
+        // the passwords of jump servers that were removed
+        if let Some(mut old) = self.connection(&cfg.id).cloned() {
+            for (key, _) in secrets::ssh_secrets(&mut old) {
+                if !kept.contains(&key) {
+                    self.secrets.delete(&key);
+                }
+            }
         }
         if let Some(existing) = self.connections.iter_mut().find(|c| c.id == cfg.id) {
             *existing = cfg;
@@ -500,12 +680,54 @@ impl AppState {
             self.connections.push(cfg);
         }
         self.save_connections();
+        self.refresh_masks();
+    }
+
+    /// Read the team's connections again. A connection the user has changed is their own and hides the team's version.
+    pub fn load_team(&mut self) {
+        let file = self.settings.team_file.trim().to_string();
+        let team = if file.is_empty() {
+            Vec::new()
+        } else {
+            config::load_team(std::path::Path::new(&file)).unwrap_or_else(|e| {
+                self.toast = Some((format!("Couldn't read the team's connections: {e}"), false));
+                Vec::new()
+            })
+        };
+        let gone: Vec<String> =
+            self.connections.iter().filter(|c| c.team && !team.iter().any(|t| t.id == c.id)).map(|c| c.id.clone()).collect();
+        for id in &gone {
+            self.disconnect(id);
+        }
+        self.connections.retain(|c| !c.team);
+        for c in team {
+            if self.connection(&c.id).is_none() {
+                self.connections.push(c);
+            }
+        }
+    }
+
+    pub fn share_with_team(&mut self, id: &str) {
+        let Some(c) = self.connection(id) else { return };
+        let name = c.name.clone();
+        self.toast = Some(match config::share_with_team(std::path::Path::new(self.settings.team_file.trim()), c) {
+            Ok(()) => (format!("Added {name} to the team's file, without user name and password"), true),
+            Err(e) => (format!("Couldn't write the team's file: {e}"), false),
+        });
     }
 
     pub fn delete_connection(&mut self, id: &str) {
+        if self.connection(id).is_some_and(|c| c.team) {
+            self.toast = Some(("This connection comes from the team's file; remove it there.".into(), false));
+            return;
+        }
         self.disconnect(id);
         self.secrets.delete(id);
-        self.secrets.delete(&secrets::ssh_key(id));
+        if let Some(mut old) = self.connection(id).cloned() {
+            for (key, _) in secrets::ssh_secrets(&mut old) {
+                self.secrets.delete(&key);
+            }
+        }
         self.connections.retain(|c| c.id != id);
         for doc in self.editors.values_mut() {
             if doc.conn.as_deref() == Some(id) {
@@ -513,6 +735,8 @@ impl AppState {
             }
         }
         self.save_connections();
+        // the team's version of a connection the user had changed
+        self.load_team();
     }
 
     pub fn new_editor(&mut self, conn: Option<String>, title: String, sql: String) -> u64 {
@@ -657,6 +881,16 @@ impl AppState {
         self.new_script(conn, "", false);
     }
 
+    /// The selection, else the statement under the caret.
+    pub fn current_sql(&self, editor: u64) -> Option<String> {
+        let doc = self.editors.get(&editor)?;
+        let (a, b) = (doc.selection.start.min(doc.selection.end), doc.selection.start.max(doc.selection.end));
+        let engine = doc.conn.as_deref().map_or(Engine::Sqlite, |c| self.engine_of(c));
+        let selected = doc.sql.get(a..b).map(str::trim).filter(|q| !q.is_empty());
+        let sql = selected.or_else(|| sql::statement_at_for(&doc.sql, doc.cursor(), engine).map(|r| doc.sql[r].trim()))?;
+        (!sql.is_empty()).then(|| sql.to_string())
+    }
+
     pub fn execute(&mut self, editor: u64, mode: ExecMode, ctx: &egui::Context) {
         let Some(doc) = self.editors.get_mut(&editor) else { return };
         if doc.running {
@@ -685,6 +919,9 @@ impl AppState {
             let prefix = match engine {
                 Engine::Sqlite => "EXPLAIN QUERY PLAN ",
                 Engine::Oracle => "EXPLAIN PLAN FOR ",
+                // the only form with costs and nesting; MariaDB doesn't have it
+                Engine::MySql => "EXPLAIN FORMAT=TREE ",
+                Engine::DuckDb => "EXPLAIN (FORMAT JSON) ",
                 _ => "EXPLAIN ",
             };
             statements[0].insert_str(0, prefix);
@@ -693,7 +930,38 @@ impl AppState {
                 statements.push("SELECT PLAN_TABLE_OUTPUT FROM TABLE(DBMS_XPLAN.DISPLAY())".into());
             }
         }
+        let prod = self.connection(&conn).is_some_and(|c| c.conn_type == ConnectionType::Prod);
+        if self.settings.confirm_dangerous || prod {
+            let dangers: Vec<_> = statements.iter().flat_map(|q| guard::dangers(q, engine)).collect();
+            if !dangers.is_empty() {
+                return self.ask_dangerous(editor, conn, statements, dangers);
+            }
+        }
         self.run_statements(editor, statements, ctx);
+    }
+
+    /// Hold `statements` back until the user confirms them, and look up how many rows they would hit.
+    fn ask_dangerous(&mut self, editor: u64, conn: String, statements: Vec<String>, dangers: Vec<guard::Danger>) {
+        let engine = self.engine_of(&conn);
+        let id = self.next_id;
+        self.next_id += 1;
+        let session = self.sessions.get(&conn).filter(|_| self.is_connected(&conn));
+        let items = dangers
+            .into_iter()
+            .enumerate()
+            .map(|(i, danger)| {
+                let query = guard::row_estimate_query(&danger, engine);
+                let rows = match (query, session) {
+                    (Some(sql), Some(s)) => {
+                        s.send(Request::EstimateRows { id, danger: i, sql });
+                        RowEstimate::Pending
+                    }
+                    _ => RowEstimate::Unknown,
+                };
+                (danger, rows)
+            })
+            .collect();
+        self.dialog = Some(crate::dialogs::Dialog::ConfirmDangerous(DangerQuestion { id, editor, conn, statements, items }));
     }
 
     /// Run `statements` for `editor` on its connection (connecting first if needed).
@@ -713,11 +981,28 @@ impl AppState {
         if let Some(s) = self.sessions.get(&conn)
             && self.is_connected(&conn)
         {
-            s.send(Request::Execute { editor, statements, fetch_size: fetch });
+            let others = self.others_in(&conn, &statements);
+            s.send(Request::Execute { editor, statements, fetch_size: fetch, others });
         } else {
             self.queued.entry(conn.clone()).or_default().push((editor, statements));
             self.connect(&conn, ctx);
         }
+    }
+
+    /// The other connections that `statements` name, ready to connect; only DuckDB can read from them.
+    fn others_in(&self, conn: &str, statements: &[String]) -> Vec<ConnectionConfig> {
+        if self.engine_of(conn) != Engine::DuckDb {
+            return Vec::new();
+        }
+        let candidates: Vec<ConnectionConfig> = self.connections.iter().filter(|c| c.id != conn).cloned().collect();
+        let mut used = federate::named_in(&statements.join(";\n"), &candidates).into_iter().cloned().collect::<Vec<_>>();
+        for c in &mut used {
+            if c.password.is_empty() && !c.engine.is_file_based() {
+                c.password = self.secrets.get(&c.id).unwrap_or_default();
+            }
+            self.fill_ssh_password(c);
+        }
+        used
     }
 
     /// Fetch the next page of a result (`all`: every remaining row) by running its query again, as DBeaver does.
@@ -819,6 +1104,29 @@ impl AppState {
         }
     }
 
+    /// Keep `active_editor` and `active_conn` in step with the tab in front.
+    pub fn follow_tab(&mut self, tab: Option<Tab>, open: &[Tab]) {
+        self.front = tab;
+        match tab {
+            Some(Tab::Editor(id)) => self.active_editor = Some(id),
+            // the rows of a table are run, saved and exported like those of a script
+            Some(Tab::Table(id)) if self.tables.get(&id).is_some_and(|t| t.page == TablePage::Data) => {
+                self.active_editor = self.tables[&id].data;
+            }
+            _ => {
+                if self.active_editor.is_some_and(|id| !open.contains(&Tab::Editor(id))) {
+                    self.active_editor = None;
+                }
+            }
+        }
+        self.active_conn = match tab {
+            Some(Tab::Table(id)) => self.tables.get(&id).map(|t| t.conn.clone()),
+            Some(Tab::Er(id)) => self.diagrams.get(&id).map(|d| d.conn.clone()),
+            Some(Tab::Routine(id)) => self.routines.get(&id).map(|r| r.conn.clone()),
+            _ => self.active_editor.and_then(|id| self.editors.get(&id)).and_then(|d| d.conn.clone()),
+        };
+    }
+
     pub fn new_table_tab(&mut self, conn: String, schema: Option<String>, table: String) -> u64 {
         if let Some((id, _)) = self.tables.iter().find(|(_, t)| t.conn == conn && t.schema == schema && t.table == table) {
             return *id;
@@ -828,7 +1136,19 @@ impl AppState {
         if let Some(s) = self.sessions.get(&conn) {
             s.send(Request::TableInfo { tab: id, schema: schema.clone(), table: table.clone() });
         }
-        self.tables.insert(id, TableTab { conn, schema, table, view: TableView::default(), info: None });
+        self.tables.insert(
+            id,
+            TableTab {
+                conn,
+                schema,
+                table,
+                page: TablePage::default(),
+                view: TableView::default(),
+                info: None,
+                selected: None,
+                data: None,
+            },
+        );
         id
     }
 
@@ -894,7 +1214,7 @@ impl AppState {
         }
         let kind = r.info.as_ref().and_then(|i| i.as_ref().ok()).map(|i| i.kind.as_str()).unwrap_or("");
         let leading = sql::leading_keyword(edited);
-        let transactional = matches!(engine, Engine::Sqlite | Engine::Postgres);
+        let transactional = matches!(engine, Engine::Sqlite | Engine::Postgres | Engine::SqlServer);
         let statements = match engine {
             // SQLite trigger bodies contain internal `;` inside BEGIN … END; never split them.
             Engine::Sqlite if kind == "trigger" && leading == "CREATE" => {
@@ -926,7 +1246,7 @@ impl AppState {
             }
             // Postgres dollar-quotes protect function/procedure bodies from splitting on internal `;`.
             _ => {
-                let parts: Vec<String> = sql::split_statements(edited).into_iter().map(|rg| edited[rg].to_string()).collect();
+                let parts: Vec<String> = sql::split_statements_for(edited, engine).into_iter().map(|rg| edited[rg].to_string()).collect();
                 if parts.is_empty() { vec![edited.trim_end_matches(';').to_string()] } else { parts }
             }
         };
@@ -948,7 +1268,17 @@ impl AppState {
         if let Some(s) = self.sessions.get(&conn) {
             s.send(Request::ForeignKeys { tab: id, schema: schema.clone() });
         }
-        self.diagrams.insert(id, ErTab { conn, schema, fks: None, pos: HashMap::new(), pan: egui::Vec2::ZERO, selected: None });
+        let tab = ErTab {
+            conn,
+            schema,
+            fks: None,
+            pos: HashMap::new(),
+            pan: egui::Vec2::ZERO,
+            selected: None,
+            edits: Vec::new(),
+            new_at: egui::Pos2::ZERO,
+        };
+        self.diagrams.insert(id, tab);
         id
     }
 
@@ -1017,6 +1347,7 @@ impl AppState {
             any = true;
             match ev {
                 Event::Connected { conn, version, tree, cancel } => {
+                    self.ssh_answers.remove(&conn);
                     if let Some(s) = self.sessions.get_mut(&conn) {
                         s.cancel = Some(cancel);
                     }
@@ -1027,7 +1358,8 @@ impl AppState {
                     if let Some(queue) = self.queued.remove(&conn) {
                         for (editor, statements) in queue {
                             if let Some(s) = self.sessions.get(&conn) {
-                                s.send(Request::Execute { editor, statements, fetch_size: self.settings.fetch_size });
+                                let others = self.others_in(&conn, &statements);
+                                s.send(Request::Execute { editor, statements, fetch_size: self.settings.fetch_size, others });
                             }
                         }
                     }
@@ -1037,13 +1369,25 @@ impl AppState {
                     match error {
                         // queued statements wait for the answer
                         DriverError::HostKey(key) => self.host_keys.push((conn, *key)),
-                        e => self.connect_failed(conn, e.to_string()),
+                        DriverError::SshQuestion(q) => self.ssh_questions.push((conn, *q, String::new())),
+                        e => {
+                            self.ssh_answers.remove(&conn);
+                            self.connect_failed(conn, e.to_string());
+                        }
                     }
                 }
                 Event::Tree { conn, tree } => match tree {
                     Ok(tree) => {
                         if let Some(ConnState::Connected { tree: t, .. }) = self.conn_state.get_mut(&conn) {
                             *t = tree;
+                        }
+                        if let Some(session) = self.sessions.get(&conn) {
+                            for (tab, d) in self.diagrams.iter().filter(|(_, d)| d.conn == conn) {
+                                session.send(Request::ForeignKeys { tab: *tab, schema: d.schema.clone() });
+                            }
+                            for (tab, d) in self.tables.iter().filter(|(_, d)| d.conn == conn) {
+                                session.send(Request::TableInfo { tab: *tab, schema: d.schema.clone(), table: d.table.clone() });
+                            }
                         }
                     }
                     Err(e) => self.toast = Some((format!("Refresh failed: {e}"), false)),
@@ -1060,10 +1404,14 @@ impl AppState {
                         Ok(r) if r.is_query() => edit::table_source(&r.sql, self.tree_of(conn.as_deref().unwrap_or(""))),
                         _ => None,
                     };
+                    let hide = self.settings.mask_sensitive.applies_to(data_kind(&self.connections, conn.as_deref(), &sql));
                     if let Some(doc) = self.editors.get_mut(&editor) {
                         doc.log.push(LogEntry { time: now_hms(), sql, outcome: summary, ok });
                         match result {
-                            Ok(r) => {
+                            Ok(mut r) => {
+                                if hide {
+                                    r.masked = mask::sensitive_columns(&r);
+                                }
                                 if !r.is_query() && looks_like_ddl(&r.sql) {
                                     ddl = doc.conn.clone();
                                 }
@@ -1078,6 +1426,7 @@ impl AppState {
                                     let pageable = r.truncated && sql::can_run_again(&r.sql);
                                     doc.meta.push(ResultMeta {
                                         source,
+                                        plan: plan::parse(&r),
                                         filter,
                                         base_where,
                                         tail,
@@ -1124,6 +1473,24 @@ impl AppState {
                             };
                             self.toast = Some((text, false));
                         }
+                    }
+                }
+                Event::Ai { chat, update } => self.ai.apply(chat, update),
+                Event::UpdateChecked { manual, result } => self.update_checked(manual, result),
+                Event::UpdateProgress(got, total) => self.update_status = update::Status::Downloading(got, total),
+                Event::UpdateReady(result) => match result {
+                    Ok(quit) => {
+                        self.update_status = update::Status::Idle;
+                        self.quit = quit;
+                    }
+                    Err(e) => self.update_status = update::Status::Failed(e),
+                },
+                Event::RowEstimate { id, danger, rows } => {
+                    if let Some(crate::dialogs::Dialog::ConfirmDangerous(q)) = &mut self.dialog
+                        && q.id == id
+                        && let Some((_, e)) = q.items.get_mut(danger)
+                    {
+                        *e = rows.map_or(RowEstimate::Unknown, RowEstimate::Rows);
                     }
                 }
                 Event::Finished { editor } => {
@@ -1177,6 +1544,16 @@ impl AppState {
                         t.info = Some(result);
                     }
                 }
+                Event::Compared { id, side, result } => crate::compare::received(self, id, side, result),
+                Event::MockData { conn, table, result } => match result {
+                    Ok(n) => {
+                        self.toast = Some((format!("Added {n} row{} to {table}", if n == 1 { "" } else { "s" }), true));
+                        if let Some(session) = self.sessions.get(&conn) {
+                            session.send(Request::RefreshTree);
+                        }
+                    }
+                    Err(e) => self.toast = Some((format!("Couldn't add rows to {table}: {e}"), false)),
+                },
                 Event::RoutineInfo { tab, result } => {
                     if let Some(r) = self.routines.get_mut(&tab) {
                         if let Ok(info) = &result {
@@ -1211,6 +1588,7 @@ impl AppState {
                     if let Some(d) = self.diagrams.get_mut(&tab) {
                         d.fks = Some(result);
                     }
+                    crate::er_edit::forget_done(self, tab);
                 }
                 Event::Tx { conn, manual, pending } => {
                     self.tx.insert(conn, TxState { manual, pending });
@@ -1255,6 +1633,14 @@ impl AppState {
     }
 }
 
+/// The type of connection the rows of `sql` come from: production as soon as one of those it reads from is.
+fn data_kind(connections: &[ConnectionConfig], conn: Option<&str>, sql: &str) -> ConnectionType {
+    let Some(own) = connections.iter().find(|c| Some(c.id.as_str()) == conn) else { return ConnectionType::default() };
+    let production =
+        own.engine == Engine::DuckDb && federate::named_in(sql, connections).iter().any(|c| c.conn_type == ConnectionType::Prod);
+    if production { ConnectionType::Prod } else { own.conn_type }
+}
+
 pub const DEMO_SQL: &str = "-- Top customers by revenue, last 30 days
 SELECT o.customer_id,
        c.email,
@@ -1272,6 +1658,10 @@ SELECT * FROM orders o WHERE o.created_at >= '2026-11-01' ORDER BY o.id;
 
 fn looks_like_ddl(sql: &str) -> bool {
     matches!(sql::leading_keyword(sql).as_str(), "CREATE" | "DROP" | "ALTER")
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 fn now_hms() -> String {

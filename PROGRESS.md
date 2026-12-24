@@ -40,8 +40,8 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
       version, DBeaver's SSL page in the connection dialog, readable certificate errors. **MySQL verified live** (MySQL 8.0.46
       on freedb.tech: prefer → TLSv1.3, disable → plain, verify-full → refused, round trip OK). **PostgreSQL TLS not
       yet run against a live server.**
-- [ ] Post-quantum TLS key exchange (rustls deprecated the ring provider for lacking it; aws-lc-rs has it and is part of
-      the build since the Oracle driver, so switching is now possible)
+- [x] Post-quantum TLS key exchange: aws-lc-rs everywhere, X25519MLKEM768 offered first. A unit test checks the order;
+      **the live MySQL / PostgreSQL tests have not been repeated since the switch**
 - [~] Oracle driver (`oracledb`, Oracle's own thin driver, beta 26.0.0-beta.7): Basic / TNS / Custom connections, SID or
       service name, roles, SSH tunnel, navigator, table and PL/SQL source viewers, auto and manual commit, explain plan.
       **Compiles only: no tests written, never run against a server**
@@ -49,7 +49,8 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
       without the ALTER SYSTEM privilege (the crate has no break call)
 - [~] SSH tunnel (password / private key, host-key check), DBeaver's SSH tab. Tested against an in-process SSH server;
       **not yet run against a real one**
-- [ ] SSH: Agent sign-in, jump servers, DBeaver's "Advanced settings", variables, server host certificates, one-time codes
+- [x] SSH: Agent sign-in, jump servers, one-time codes
+- [ ] SSH: DBeaver's "Advanced settings", variables, server host certificates
 - [ ] MySQL / MariaDB verify-full through a tunnel (the `mysql` crate checks the name it dials; refused with a hint for now)
 - [x] Live-server tests: PostgreSQL 17 (TLS on), MySQL 8.4, MariaDB 11.4 passed on GitHub (e0abccd). Not in the single
       pipeline (owner: keep it simple); run them locally with the `RBEAVER_*_TEST` variables
@@ -66,34 +67,36 @@ Agreed priority order (2026-12-23). Work top to bottom; each item gets ticked he
 - [ ] Benchmarks in CI (start time, memory, rows/s rendered) with numbers in the README
 
 ### R3 — Things DBeaver can't do
-- [ ] DuckDB driver
-- [ ] Query CSV / Parquet / JSON files and folders directly with SQL (via DuckDB)
-- [ ] Cross-database queries (join Postgres + MySQL + files in one query)
-- [ ] Visual query-plan view (EXPLAIN as a tree with costs, slow-node highlights, index hints)
+- [x] DuckDB driver
+- [x] Query CSV / Parquet / JSON files and folders directly with SQL (via DuckDB)
+- [x] Cross-database queries (join Postgres + MySQL + files in one query)
+- [x] Visual query-plan view (EXPLAIN as a tree with costs, slow-node highlights, index hints)
 
 ### R4 — Safety
-- [ ] Connection types Dev / Test / Prod with coloured toolbar; Prod read-only by default
-- [ ] Dangerous-query guard: UPDATE/DELETE without WHERE, DROP, TRUNCATE → confirm with affected-row estimate
-- [ ] Automatic row limit for unbounded SELECTs on Prod
-- [ ] Column masking (email, password, card numbers) in grid and exports
+- [x] Connection types Dev / Test / Prod with coloured toolbar; Prod read-only by default
+- [x] Dangerous-query guard: UPDATE/DELETE without WHERE, DROP, TRUNCATE → confirm with affected-row estimate
+- [x] Automatic row limit for unbounded SELECTs on Prod (not Oracle)
+- [x] Column masking (email, password, card numbers) in grid, value panel, record / text views and exports
 
 ### R5 — Modern workflow
-- [ ] Working AI assistant in the AI Chat panel (schema-aware; write / explain / fix queries; key in the OS keychain)
-- [ ] Command palette `Ctrl+3` (actions, tables, scripts)
-- [ ] Git for the Scripts folder (commit, diff, history)
-- [ ] Schema compare → generated ALTER migration
-- [ ] Data compare between two tables
-- [ ] Editable ER diagram → DDL
-- [ ] Test-data generator that respects foreign keys
+- [~] Working AI assistant in the AI Chat panel (schema-aware; write / explain / fix queries; key in the OS keychain).
+      **Tested against a mock service only: no real request has been sent yet**
+- [x] Command palette `Ctrl+3` (actions, tables, scripts)
+- [x] Git for the Scripts folder (commit, diff, history)
+- [x] Schema compare → generated ALTER migration (tested on SQLite; the statements for the other engines in unit tests only)
+- [x] Data compare between two tables
+- [x] Editable ER diagram → DDL
+- [x] Test-data generator that respects foreign keys
 
 ### R6 — More engines and platform
-- [ ] SQL Server driver
-- [ ] ClickHouse driver
-- [ ] Oracle driver
-- [ ] Installers (AppImage / .deb, .dmg, .msi) + update check
+- [x] SQL Server driver (**never run on a real server**: tested against a small stand-in that speaks the protocol)
+- [x] ClickHouse driver (HTTP interface; reading and cancelling tested on a real server, writing not yet)
+- [~] Oracle driver (see R1)
+- [~] Installers (AppImage / .deb, .dmg, .exe) + update check. Update check, download and checksum tested against a local
+      server; **installing a real update has never been run, nothing is published yet**
 - [ ] Plugin system (WebAssembly drivers / tools)
-- [ ] `rbeaver` CLI companion (query / export with saved connections)
-- [ ] Shared team connection profiles (no secrets) via a file in git
+- [x] `rbeaver-cli` companion (query / export with saved connections)
+- [x] Shared team connection profiles (no secrets) via a file in git
 
 ## UI bug pass (resume here)
 QA run of the real app at 1280×900 on Xvfb (`--portable` scratch profile). Fixed so far:
@@ -147,10 +150,11 @@ Still to fix (in order):
 - [ ] Regenerate the FigCraft file: the generator has a new "Splash" page (`splash()`), not run yet (no Python / figcraft-cli
       on the Windows machine)
 - [ ] FigCraft: Typography/Density page still describes the old Inter / 4px look
-- [ ] FigCraft + app: Table editor (Properties / Data / Diagram tabs, vertical section list) → refs 02–04
+- [x] FigCraft + app: Table editor (Properties / Data / Diagram tabs, vertical section list) → refs 02–04. Left out, because the
+      drivers don't read them: description, triggers, virtual columns, length, auto increment
 - [ ] FigCraft + app: ER diagram → ref 05
 - [ ] FigCraft + app: Connection wizard ("Select a driver" step, Main / Advanced / Driver properties, "+ SSH, SSL, …") → refs 06–08
-- [ ] FigCraft + app: Preferences (General / Appearance / Keys pages) → refs 10–12
+- [x] FigCraft + app: Preferences (General / Appearance / Keys pages) → refs 10–12. The key bindings are shown, not editable
 - [ ] Workspace gaps: drag-and-drop docking of views, toolbar ▾ menu contents, "Execute in new tab", fetch-all, editor
       horizontal scrollbar, Projects view (drawn without a reference shot), AI Chat is a shell only
 
@@ -337,3 +341,61 @@ Still to fix (in order):
 - 2026-12-24 — One pipeline (`pipeline.yml`) replaces ci, pages and release: app tests on three systems, website on every
   push to `main`, downloads on a `v*` tag. The website is now an Angular 22 app in `site/`, rendered to HTML at build time;
   same design, checked in Chrome at `/` and `/rbeaver/`, with and without JavaScript.
+- 2026-12-24 — R4 safety: connection types, a confirmation with a row estimate before DROP / TRUNCATE / DELETE and UPDATE
+  without WHERE, and a row limit on Production. TLS moved from ring to aws-lc-rs. The `conn_test` / `conn_prod` colours are
+  estimates, not read from a DBeaver theme file. The FigCraft generator was changed to match but not run (no Python here).
+- 2026-12-24 — In-app updates: a daily check of the GitHub releases, an Update button in the toolbar, Help ▸ Check for
+  Updates, skip a version, and a preference to turn it off. Downloads are checked against `SHA256SUMS.txt` before anything
+  runs. Not tried with a real release: silent install and restart on Windows, AppImage replacement, opening the disk image.
+- 2026-12-24 — Column masking: email, password / secret and card-number columns show as dots on Production (preference: never /
+  production / always), found by column name or by content, so a renamed column is caught too. It hides values on screen and in
+  exports; it is not access control: the rows are still in memory and a query can transform a value past it.
+- 2026-12-24 — AI assistant (Claude, through Anthropic's Rust SDK): the Chat view answers with streaming text, knows table and
+  column names of the connection, can take the current query and its error along, and puts SQL into the editor on request; it
+  never runs anything. Off until set up in AI settings. Models: Opus 5.6 (default), Sonnet 5.6, Haiku 5.5. A question the
+  chosen model declines may be answered by a fallback model. Conversations are not saved between runs. The SDK needs Rust 1.94.1,
+  so the workspace's minimum went from 1.89 to 1.95.
+- 2026-12-24 — Find Actions (Ctrl+3): commands, tables of connected databases and scripts in one list, best match first.
+- 2026-12-24 — Execution plan as a tree with cost bars and index advice (Shift+Ctrl+E). Read from PostgreSQL's text plan, MySQL's
+  FORMAT=TREE, MariaDB's table, SQLite's query plan and Oracle's DBMS_XPLAN; only SQLite's was checked against a live database, the
+  others against sample output written from their documentation.
+- 2026-12-24 — ClickHouse driver over its HTTP interface. Browsing, reading and cancelling were checked against ClickHouse's public demo
+  server; writing, SSH tunnels and own certificates were not. Its result grids are read-only: keys
+  aren't unique in ClickHouse and it has no transactions.
+- 2026-12-24 — `rbeaver-cli`: list connections, list tables, run SQL and export results from a terminal, with the same safety rules as the
+  app. A separate program because a Windows terminal doesn't wait for window programs. Added to the packages (not in the AppImage); the
+  changed packaging scripts have only been checked for syntax.
+- 2026-12-24 — Generate mock data (menu of a table): values follow names, types, lengths, unique keys, foreign keys and CHECK … IN lists;
+  all rows or none. Tested on SQLite; the types and rules of the other databases in unit tests only.
+- 2026-12-24 — Compare schemas and Compare data: list what differs and open the script that makes the target like the source; nothing is run
+  by itself, and drops start unticked. An empty SQLite copy became equal to the demo database this way; the statements for PostgreSQL,
+  MySQL, Oracle and ClickHouse were never run on a server. CHECK rules, triggers, views and identity columns aren't compared.
+- 2026-12-24 — An SSH test could hang: the port it took for "nothing listens here" went to another test. It now keeps the port. Seen while
+  looking: a server that accepts the connection but never answers still leaves RBeaver on "Connecting" without a time limit.
+- 2026-12-24 — Git for the Scripts folder: commit chosen scripts, see their changes and history, open an older version. Uses the installed
+  `git`; pushing and fetching are left to the user's own tools.
+- 2026-12-24 — Team connections from a shared file (Preferences), also in `rbeaver-cli`. The file never holds passwords or user names. A
+  password saved for a team connection is tied to its server and security settings, so changing the file can't send it elsewhere.
+- 2026-12-24 — SQL Server driver (TDS through `tiberius`, pure Rust): SQL and Windows sign-in, named instances, TLS, SSH tunnel,
+  navigator, table editor with DDL, procedures, execution plans, cancel, read-only connections (the server has no such mode, so
+  the driver refuses anything that is not a query). The core learned T-SQL: `[names]`, `GO`, batches that must stay whole, dates
+  that mean the same under every language, and the dangerous-query check looks inside batches. **Never run on a real server**:
+  there is none here; the tests use a stand-in that speaks the protocol. `RBEAVER_MSSQL_TEST="host port user password"` runs the live
+  test. Open: `GO 5`, other databases in the navigator, IDENTITY_INSERT in data-compare scripts.
+- 2026-12-24 — DuckDB (2.0.1, built in through the `duckdb` crate; needs a C++ compiler and makes the first build long): its own files,
+  `:memory:`, and CSV / TSV / Parquet / JSON files or a folder of them as views. In a script on a DuckDB connection,
+  `"Connection name"."schema"."table"` reads from that connection: the table is copied into memory (up to 1,000,000 rows), so every
+  engine and tunnel works; rows from a production source are masked like production. Not in `rbeaver-cli`.
+- 2026-12-24 — ER diagram: context menus create and delete tables, columns and foreign keys. Changes are only collected; "Generate SQL"
+  opens the script (`rbeaver-core/src/ddl.rs`, for every engine), and once it was run they disappear from the list. Shots 43, 44.
+  Generator updated, not run.
+- 2026-12-24 — SSH: sign-in with the keys of the running agent (OpenSSH's, PuTTY's Pageant on Windows), any number of jump servers with
+  their own sign-in and keychain entry, and questions of the server such as one-time codes, also as a second step after a key or
+  password. A code is asked for in a dialog and the connection is made again with it. Tested against the in-process server and
+  agent only. Shots 28, 45. Generator updated, not run.
+- 2026-12-24 — Table editor rebuilt after DBeaver's (refs 02–04): pages Properties / Data / Diagram, the list of sections at the left,
+  References, the toolbar at the bottom. New and deleted columns and foreign keys share the diagram's pending changes; "Save" opens
+  the script. The Data page is the results grid with everything it can do. The main toolbar (commit, rollback, connection) now
+  follows whatever tab is in front, not only scripts. Toolbar buttons have names for screen readers. Shots 13–16, 46–49.
+- 2026-12-24 — Preferences rebuilt after DBeaver's (refs 10–12): tree of pages with a filter, "Restore Defaults" and "Apply" per page.
+  Changes wait for "Apply", "Cancel" drops them (before, everything took effect at once). `rbeaver-app/src/prefs.rs`, shots 50–52.

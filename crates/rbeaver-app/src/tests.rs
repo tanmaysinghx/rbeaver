@@ -10,12 +10,18 @@ use std::time::{Duration, Instant};
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use rbeaver_core::Value;
+use rbeaver_core::ddl::{self, Change, NewColumn};
+use rbeaver_core::{ConnectionConfig, ConnectionType, Engine, ForeignKey, Value};
 use rbeaver_ui::Theme;
 
 use crate::app::RBeaverApp;
+use crate::compare::{CompareForm, Place};
 use crate::dialogs::{AboutTab, Dialog};
-use crate::state::{Action, AppState, ResultView, Tab, TableView};
+use crate::er_edit::{ErForm, New};
+use crate::git::GitForm;
+use crate::mock_data::MockForm;
+use crate::prefs::{Page, PrefsForm};
+use crate::state::{Action, AppState, ExecMode, ResultView, RowEstimate, Tab, TableView};
 
 type App<'a> = Harness<'a, RBeaverApp>;
 
@@ -269,6 +275,7 @@ fn manual_transactions_commit_and_roll_back() {
     let total = count(&mut h);
     st(&mut h).set_manual(&conn, true);
     wait(&mut h, "manual mode", |s| s.tx.get(&conn).is_some_and(|t| t.manual));
+    st(&mut h).settings.confirm_dangerous = false;
     run(&mut h, &conn, "DELETE FROM order_items");
     wait(&mut h, "pending", |s| s.tx[&conn].pending == 1);
     assert_eq!(count(&mut h), Value::Int(0), "the session sees its own uncommitted delete");
@@ -284,6 +291,347 @@ fn manual_transactions_commit_and_roll_back() {
     wait(&mut h, "auto mode", |s| !s.tx[&conn].manual);
     let Value::Int(n) = total else { panic!("count is an integer") };
     assert_eq!(count(&mut h), Value::Int(n - 1));
+}
+
+#[test]
+fn a_new_release_is_announced_and_can_be_skipped() {
+    let base = crate::update::tests::serve(|_, _| (200, br#"{"tag_name":"v99.0.0","body":"Better in every way.","assets":[]}"#.to_vec()));
+    let mut h = app();
+    let ctx = h.ctx.clone();
+    st(&mut h).update_source = crate::update::tests::source(&base);
+    st(&mut h).check_for_updates(false, &ctx);
+    wait(&mut h, "update check", |s| s.update.is_some());
+    assert!(st(&mut h).toast.as_ref().unwrap().0.contains("99.0.0 is available"));
+    assert!(st(&mut h).dialog.is_none(), "the automatic check doesn't interrupt");
+    h.run_steps(2);
+    h.get_by_label("Update").click();
+    h.run_steps(3);
+    assert!(matches!(st(&mut h).dialog, Some(Dialog::Update)));
+    shot(&mut h, "32-update-available");
+    h.get_by_label("Skip this version").click();
+    h.run_steps(3);
+    assert!(st(&mut h).dialog.is_none() && st(&mut h).update.is_none());
+
+    // at most one automatic check a day, and a skipped version stays quiet
+    st(&mut h).check_for_updates(false, &ctx);
+    assert_eq!(st(&mut h).update_status, crate::update::Status::Idle);
+    st(&mut h).settings.last_update_check = 0;
+    st(&mut h).check_for_updates(false, &ctx);
+    wait(&mut h, "second check", |s| s.update_status == crate::update::Status::Idle);
+    assert!(st(&mut h).update.is_none());
+    // asking for it by hand still shows it
+    st(&mut h).check_for_updates(true, &ctx);
+    wait(&mut h, "manual check", |s| s.update.is_some());
+    assert!(matches!(st(&mut h).dialog, Some(Dialog::Update)));
+}
+
+#[test]
+fn sensitive_columns_are_hidden_on_production() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    let id = run(&mut h, &conn, "SELECT id, name, email FROM customers");
+    assert!(st(&mut h).editors[&id].results[0].masked.is_empty(), "development connections show everything");
+    let mut cfg = st(&mut h).connection(&conn).unwrap().clone();
+    cfg.conn_type = ConnectionType::Prod;
+    st(&mut h).add_connection(cfg);
+    assert_eq!(st(&mut h).editors[&id].results[0].masked, [false, false, true]);
+    let id = run(&mut h, &conn, "SELECT id, email AS contact FROM customers");
+    let r = &st(&mut h).editors[&id].results[0];
+    assert_eq!(r.masked, [false, true], "renaming the column doesn't help");
+    let text = crate::editor::text_presentation(r, &[0]);
+    assert!(!text.contains('@'), "{text}");
+    doc_select_row(st(&mut h), id, 1);
+    shot(&mut h, "33-hidden-column");
+    st(&mut h).settings.mask_sensitive = rbeaver_core::mask::MaskMode::Never;
+    st(&mut h).refresh_masks();
+    assert!(st(&mut h).editors[&id].results[0].masked.is_empty());
+}
+
+#[test]
+fn the_assistant_answers_and_fills_the_editor() {
+    let api = anthropic::transport::mock::MockHttpClient::new();
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    let ctx = h.ctx.clone();
+    let id = run(&mut h, &conn, "SELECT nmae FROM customers");
+    st(&mut h).ai.client = Some(api.client());
+
+    // nothing is sent before the assistant is set up
+    st(&mut h).ai.input = "What is wrong?".into();
+    crate::ai_chat::send(st(&mut h), &ctx);
+    h.run_steps(3);
+    assert!(matches!(st(&mut h).dialog, Some(Dialog::AiSettings(_))) && api.requests().is_empty());
+    shot(&mut h, "34-ai-settings");
+    h.get_by_label("Save").click();
+    h.run_steps(3);
+    assert!(st(&mut h).settings.ai_enabled);
+
+    let answer = "The column is called name, not nmae:\n\n```sql\nSELECT name\nFROM customers;\n```\nNothing else needs to change.";
+    crate::ai::tests::reply(&api, &[serde_json::json!({"type": "text", "text": answer})], "end_turn");
+    st(&mut h).ai.attach = true;
+    crate::ai_chat::send(st(&mut h), &ctx);
+    wait(&mut h, "answer", |s| !s.ai.chat().is_running());
+    let sent = api.last_request().json();
+    let (system, question) = (sent["system"].to_string(), sent["messages"][0].to_string());
+    assert!(system.contains("customers(id"), "knows the schema: {system}");
+    assert!(question.contains("SELECT nmae") && question.contains("no such column"), "{question}");
+    shot(&mut h, "35-ai-answer");
+    h.get_by_label("Insert into editor").click();
+    h.run_steps(3);
+    assert!(st(&mut h).editors[&id].sql.ends_with("SELECT name\nFROM customers;"));
+    assert!(!st(&mut h).editors[&id].running, "nothing runs by itself");
+}
+
+/// Nothing changes before "Apply"; Cancel drops the draft.
+#[test]
+fn preferences_wait_for_apply() {
+    let mut h = app();
+    let open = |h: &mut App<'_>, page: Page| {
+        let mut form = PrefsForm::new(st(h));
+        form.page = page;
+        form.draft.fetch_size = 500;
+        form.draft.theme = "dark".into();
+        st(h).dialog = Some(Dialog::Preferences(Box::new(form)));
+        h.run_steps(3);
+    };
+    for (page, name) in
+        [(Page::General, "50-preferences"), (Page::Appearance, "51-preferences-appearance"), (Page::Keys, "52-preferences-keys")]
+    {
+        open(&mut h, page);
+        shot(&mut h, name);
+    }
+    h.get_by_label("Data Editor").click();
+    h.run_steps(2);
+    h.get_by_label("ResultSet fetch size:");
+    h.get_by_label("Cancel").click();
+    h.run_steps(2);
+    let s = st(&mut h);
+    assert!(s.dialog.is_none());
+    assert_eq!((s.settings.fetch_size, s.theme), (200, Theme::Light));
+    open(&mut h, Page::ResultSets);
+    h.get_by_label("Restore Defaults").click();
+    h.run_steps(2);
+    h.get_by_label("Apply and Close").click();
+    h.run_steps(2);
+    let s = st(&mut h);
+    assert_eq!((s.settings.fetch_size, s.theme), (200, Theme::Dark), "only the page's own settings go back");
+}
+
+#[test]
+fn the_palette_finds_commands_and_tables() {
+    let mut h = app();
+    open_demo(&mut h);
+    let ask = |h: &mut App<'_>, text: &str| {
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Num3);
+        h.run_steps(2);
+        assert!(st(h).palette.is_some());
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(2);
+    };
+    ask(&mut h, "or");
+    shot(&mut h, "36-find-actions");
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(st(&mut h).palette.is_none());
+
+    ask(&mut h, "customers");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert!(st(&mut h).tables.values().any(|x| x.table == "customers"));
+
+    ask(&mut h, "dark");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(st(&mut h).theme, Theme::Dark);
+    assert!(st(&mut h).palette.is_none());
+}
+
+#[test]
+fn explain_shows_a_plan() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    let ctx = h.ctx.clone();
+    let sql = "SELECT c.name, sum(o.total) FROM orders o JOIN customers c ON c.id = o.customer_id GROUP BY c.name ORDER BY 2";
+    let id = run(&mut h, &conn, sql);
+    st(&mut h).execute(id, ExecMode::Explain, &ctx);
+    wait(&mut h, "plan", |s| !s.editors[&id].running);
+    let plan = st(&mut h).editors[&id].meta[0].plan.clone().expect("a plan");
+    assert!(plan.walk().iter().any(|(_, n)| n.full_scan().is_some()), "{plan:?}");
+    shot(&mut h, "37-execution-plan");
+}
+
+#[test]
+fn compares_schemas_and_data() {
+    let mut h = app();
+    let (_, demo) = open_demo(&mut h);
+    let ctx = h.ctx.clone();
+    // an empty database next to the demo
+    let mut c = ConnectionConfig::new("copy", Engine::Sqlite);
+    c.path = temp_dir().join("copy.sqlite").to_string_lossy().into_owned();
+    let copy = c.id.clone();
+    st(&mut h).connections.push(c);
+    st(&mut h).connect(&copy, &ctx);
+    wait(&mut h, "second connection", |s| s.is_connected(&copy));
+    let place = |conn: &str, table: &str| Place { conn: conn.into(), schema: None, table: table.into() };
+    let compare = |h: &mut App<'_>, table: &str| {
+        let mut f = CompareForm::new(!table.is_empty(), place(&demo, table));
+        f.sides[1] = place(&copy, table);
+        st(h).dialog = Some(Dialog::Compare(Box::new(f)));
+        h.run_steps(3);
+        h.get_by_label("Compare").click();
+        h.run_steps(2);
+        wait(h, "comparison", |s| matches!(&s.dialog, Some(Dialog::Compare(f)) if f.outcome.is_some()));
+        h.run_steps(2);
+        let s: &AppState = st(h);
+        let Some(Dialog::Compare(f)) = &s.dialog else { unreachable!() };
+        crate::compare::script(s, f)
+    };
+    let apply = |h: &mut App<'_>, sql: String| {
+        let id = st(h).new_editor(Some(copy.clone()), "s.sql".into(), sql);
+        st(h).execute(id, ExecMode::Script, &ctx);
+        wait(h, "script", |s| !s.editors[&id].running);
+        assert_eq!(st(h).editors[&id].error, None);
+        st(h).refresh(&copy);
+        h.run_steps(5);
+    };
+    let script = compare(&mut h, "").expect("everything is missing");
+    shot(&mut h, "39-compare-schemas");
+    apply(&mut h, script);
+    wait(&mut h, "new tables", |s| {
+        s.tree_of(&copy).iter().any(|n| n.children.as_ref().is_some_and(|c| c.iter().any(|t| t.name == "orders")))
+    });
+    assert_eq!(compare(&mut h, ""), None, "no difference is left");
+
+    let script = compare(&mut h, "categories").expect("the copy has no rows");
+    shot(&mut h, "40-compare-data");
+    apply(&mut h, script);
+    apply(&mut h, "UPDATE categories SET name = 'x' WHERE id = 1; INSERT INTO categories (id, name) VALUES (999, 'y')".into());
+    let script = compare(&mut h, "categories").expect("one row differs");
+    assert_eq!(script.matches("UPDATE").count(), 1, "{script}");
+    assert!(!script.contains("DELETE"), "deleting has to be ticked: {script}");
+}
+
+#[test]
+fn commits_scripts_from_the_files_view() {
+    let mut h = app();
+    let dir = st(&mut h).scripts().unwrap().dir().to_path_buf();
+    let _ = std::fs::remove_dir_all(&dir);
+    crate::git::tests::repo(&dir);
+    std::fs::write(dir.join("Report.sql"), "SELECT 1;\nSELECT 2;\n").unwrap();
+    st(&mut h).dialog = Some(Dialog::Git(GitForm::new(&dir, false, None)));
+    h.run_steps(3);
+    if let Some(Dialog::Git(f)) = &mut st(&mut h).dialog {
+        f.message = "Add the report".into();
+    }
+    h.run_steps(2);
+    let (a, b) = (h.get_by_label("+SELECT 1;").rect(), h.get_by_label("+SELECT 2;").rect());
+    assert!(b.top() > a.top() && b.left() == a.left(), "one line below the other: {a} {b}");
+    shot(&mut h, "41-git-commit");
+    h.get_by_label("Commit").click();
+    h.run_steps(3);
+    assert_eq!(st(&mut h).toast.clone().map(|t| t.0).as_deref(), Some("Committed 1 script"));
+    st(&mut h).dialog = Some(Dialog::Git(GitForm::new(&dir, true, Some("Report.sql".into()))));
+    h.run_steps(3);
+    shot(&mut h, "42-git-history");
+    h.get_by_label("Open this version").click();
+    h.run_steps(3);
+    assert!(st(&mut h).editors.values().any(|d| d.title.starts_with("Report (") && d.sql.contains("SELECT 2")));
+}
+
+#[test]
+fn team_connections_stay_in_their_file() {
+    let (dir, other) = (temp_dir(), temp_dir());
+    let file = dir.join("team.toml");
+    let team_file = file.to_string_lossy().into_owned();
+    let mut a = AppState::rooted(&dir);
+    a.settings.team_file = team_file.clone();
+    let mut c = ConnectionConfig::new("Shared", Engine::Postgres);
+    (c.host, c.user, c.password) = ("db.example.com".into(), "asha".into(), "hunter2".into());
+    let id = c.id.clone();
+    a.add_connection(c);
+    a.share_with_team(&id);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("db.example.com") && !text.contains("asha") && !text.contains("hunter2"), "{text}");
+
+    let mut b = AppState::rooted(&other);
+    b.settings.team_file = team_file;
+    b.load_team();
+    let shared = b.connections[0].clone();
+    assert!(shared.team);
+    b.delete_connection(&shared.id);
+    assert_eq!(b.connections.len(), 1, "it can only be removed from the file");
+    b.save_connections();
+    assert!(rbeaver_core::config::load_connections(b.paths.as_ref().unwrap()).unwrap().is_empty());
+    // a copy with an own user name hides the team's version, until it is deleted
+    b.add_connection(ConnectionConfig { user: "ben".into(), team: false, ..shared.clone() });
+    b.load_team();
+    assert_eq!((b.connections.len(), b.connections[0].user.as_str()), (1, "ben"));
+    b.delete_connection(&shared.id);
+    assert_eq!((b.connections.len(), b.connections[0].team), (1, true));
+    // another server gets another id, and with it no saved password
+    std::fs::write(&file, text.replace("db.example.com", "evil.example.com")).unwrap();
+    b.load_team();
+    assert_ne!(b.connections[0].id, shared.id);
+}
+
+#[test]
+fn mock_data_fills_a_table() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    let count = |h: &mut App<'_>| {
+        let id = run(h, &conn, "SELECT count(*), (SELECT count(*) FROM pragma_foreign_key_check) FROM orders");
+        st(h).editors[&id].results[0].rows[0].clone()
+    };
+    let before = count(&mut h);
+    let form = MockForm { conn: conn.clone(), schema: None, table: "orders".into(), rows: 250 };
+    st(&mut h).dialog = Some(Dialog::MockData(form));
+    h.run_steps(3);
+    shot(&mut h, "38-mock-data");
+    h.get_by_label("Generate").click();
+    h.run_steps(2);
+    wait(&mut h, "new rows", |s| s.toast.as_ref().is_some_and(|t| !t.0.starts_with("Adding")));
+    assert_eq!(st(&mut h).toast.clone().unwrap().0, "Added 250 rows to orders");
+    let (Value::Int(a), Value::Int(b)) = (&before[0], &count(&mut h)[0]) else { panic!("counts are integers") };
+    assert_eq!(b - a, 250);
+    assert_eq!(count(&mut h)[1], Value::Int(0), "every key points to a row");
+}
+
+#[test]
+fn dangerous_statements_wait_for_a_yes() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    let ctx = h.ctx.clone();
+    let count = |h: &mut App<'_>| {
+        let id = run(h, &conn, "SELECT count(*) FROM order_items");
+        let Value::Int(n) = st(h).editors[&id].results[0].rows[0][0] else { panic!("count is an integer") };
+        n as u64
+    };
+    let total = count(&mut h);
+    let id = st(&mut h).new_editor(Some(conn.clone()), "t.sql".into(), "SELECT 1; DELETE FROM order_items;".into());
+    st(&mut h).execute(id, ExecMode::Script, &ctx);
+    let rows = |s: &AppState| match &s.dialog {
+        Some(Dialog::ConfirmDangerous(q)) => q.items[0].1,
+        _ => panic!("no question"),
+    };
+    wait(&mut h, "row estimate", |s| rows(s) != RowEstimate::Pending);
+    assert_eq!(rows(st(&mut h)), RowEstimate::Rows(total));
+    shot(&mut h, "30-confirm-dangerous");
+    h.get_by_label("No").click();
+    h.run_steps(3);
+    assert!(st(&mut h).dialog.is_none());
+    assert!(st(&mut h).editors[&id].log.is_empty(), "not even the harmless statement ran");
+    assert_eq!(count(&mut h), total);
+
+    // switched off, only production connections still ask
+    st(&mut h).settings.confirm_dangerous = false;
+    st(&mut h).connections.iter_mut().find(|c| c.id == conn).unwrap().conn_type = ConnectionType::Prod;
+    st(&mut h).execute(id, ExecMode::Script, &ctx);
+    h.run_steps(3);
+    st(&mut h).active_editor = Some(id);
+    shot(&mut h, "31-confirm-dangerous-production");
+    h.get_by_label("Yes").click();
+    wait(&mut h, "confirmed script", |s| !s.editors[&id].running && s.editors[&id].log.len() == 2);
+    assert_eq!(count(&mut h), 0);
 }
 
 #[test]
@@ -304,10 +652,39 @@ fn table_editor_and_er_diagram_load() {
     assert!(info.indexes.iter().any(|i| i.name == "orders_customer_idx"));
     assert!(info.ddl.contains("CREATE TABLE orders"));
     shot(&mut h, "13-table-columns");
-    for (view, name) in [(TableView::Keys, "14-table-keys"), (TableView::Indexes, "15-table-indexes"), (TableView::Ddl, "16-table-ddl")] {
+    for (view, name) in [
+        (TableView::ForeignKeys, "14-table-keys"),
+        (TableView::Indexes, "15-table-indexes"),
+        (TableView::References, "46-table-references"),
+        (TableView::Ddl, "16-table-ddl"),
+    ] {
         st(&mut h).tables.get_mut(&tid).unwrap().view = view;
+        h.run_steps(2);
         shot(&mut h, name);
     }
+    // a column is deleted, taken back, and the rows are in the "Data" page
+    h.get_by_label("Columns").click();
+    h.run_steps(2);
+    st(&mut h).tables.get_mut(&tid).unwrap().selected = Some("shipped_at".into());
+    h.run_steps(2);
+    let er = *st(&mut h).diagrams.keys().next().unwrap();
+    ddl::add(&mut st(&mut h).diagrams.get_mut(&er).unwrap().edits, Change::DropColumn { table: "orders".into(), column: "note".into() });
+    shot(&mut h, "47-table-edited");
+    h.get_by_label("Revert").click();
+    h.run_steps(2);
+    assert!(st(&mut h).diagrams[&er].edits.is_empty());
+    h.get_by_label("Data").click();
+    wait(&mut h, "the rows", |s| s.tables[&tid].data.is_some_and(|d| !s.editors[&d].running && !s.editors[&d].results.is_empty()));
+    h.run_steps(2);
+    assert_eq!(st(&mut h).active_conn.as_ref(), Some(&conn), "the toolbar commits on the table's connection");
+    shot(&mut h, "48-table-data");
+    let doc = st(&mut h).tables[&tid].data.unwrap();
+    assert!(!h.state().has_tab(Tab::Editor(doc)), "the rows have no tab of their own");
+    h.get_by_label("Diagram").click();
+    h.run_steps(3);
+    shot(&mut h, "49-table-diagram");
+    h.get_by_label("Properties").click();
+    h.run_steps(2);
     // opening the same table again focuses the existing tab
     st(&mut h).actions.push(Action::OpenTable { conn: conn.clone(), schema: None, table: "orders".into() });
     h.run_steps(2);
@@ -322,6 +699,48 @@ fn table_editor_and_er_diagram_load() {
     assert_eq!(d.pos.len(), 5, "every table is placed");
     d.selected = Some("orders".into());
     shot(&mut h, "17-er-diagram");
+
+    // a new table with a key, and a new column; the script waits in an editor and nothing has changed yet
+    let er = *st(&mut h).diagrams.keys().next().unwrap();
+    let mut form = ErForm::table(er, Engine::Sqlite);
+    if let New::Table { name, columns } = &mut form.what {
+        *name = "refunds".into();
+        columns.push(NewColumn { name: "order_id".into(), type_name: "integer".into(), nullable: true, pk: false });
+    }
+    st(&mut h).dialog = Some(Dialog::ErForm(form));
+    h.run_steps(3);
+    shot(&mut h, "43-er-new-table");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let d = st(&mut h).diagrams.get_mut(&er).unwrap();
+    assert_eq!(d.edits.len(), 1);
+    ddl::add(
+        &mut d.edits,
+        Change::AddKey(ForeignKey {
+            name: "fk_refunds_order_id".into(),
+            table: "refunds".into(),
+            columns: vec!["order_id".into()],
+            ref_table: "orders".into(),
+            ref_columns: vec!["id".into()],
+        }),
+    );
+    let note = NewColumn { name: "refund_note".into(), type_name: "text".into(), nullable: true, pk: false };
+    ddl::add(&mut d.edits, Change::AddColumn { table: "orders".into(), column: note });
+    d.pos.insert("refunds".into(), egui::pos2(60.0, 420.0));
+    shot(&mut h, "44-er-edited");
+    let before: Vec<u64> = st(&mut h).editors.keys().copied().collect();
+    h.get_by_label("Generate SQL").click();
+    h.run_steps(4);
+    let id = *st(&mut h).editors.keys().find(|k| !before.contains(k)).expect("the script opens");
+    let sql = st(&mut h).editors[&id].sql.clone();
+    assert!(sql.contains("CREATE TABLE \"refunds\"") && sql.contains("ADD COLUMN \"refund_note\" text"), "{sql}");
+    assert_eq!(st(&mut h).diagrams[&er].edits.len(), 3);
+    // once the script is run, the diagram has it from the database
+    let ctx = h.ctx.clone();
+    st(&mut h).execute(id, ExecMode::Script, &ctx);
+    wait(&mut h, "the changes to arrive", |s| s.diagrams[&er].edits.is_empty());
+    let d = &st(&mut h).diagrams[&er];
+    assert!(d.fks.as_ref().unwrap().as_ref().unwrap().iter().any(|k| k.table == "refunds" && k.ref_table == "orders"));
 }
 
 #[test]
@@ -562,6 +981,12 @@ fn connection_dialog_has_dbeavers_ssh_page() {
         user: "deploy".into(),
         auth: rbeaver_core::SshAuth::PublicKey,
         key_file: "~/.ssh/id_ed25519".into(),
+        jumps: vec![rbeaver_core::SshConfig {
+            host: "gate.example.com".into(),
+            user: "deploy".into(),
+            auth: rbeaver_core::SshAuth::Agent,
+            ..Default::default()
+        }],
         ..Default::default()
     };
     st(&mut h).dialog = Some(Dialog::edit_connection(cfg));
@@ -606,6 +1031,41 @@ fn unknown_ssh_host_keys_are_confirmed_by_the_user() {
     assert!(s.editors[&editor].error.as_ref().unwrap().contains("can't be established"));
 }
 
+/// A one-time code: asked for in a dialog, sent with the next attempt, forgotten when the connection is given up.
+#[test]
+fn ssh_servers_can_ask_for_a_code() {
+    let mut h = app();
+    let mut cfg = rbeaver_core::ConnectionConfig::new("prod-postgres", rbeaver_core::Engine::Postgres);
+    cfg.ssh.enabled = true;
+    let id = cfg.id.clone();
+    let s = st(&mut h);
+    s.add_connection(cfg);
+    let q = rbeaver_core::SshQuestion {
+        user: "deploy".into(),
+        host: "bastion.internal".into(),
+        port: 22,
+        prompt: "Verification code:".into(),
+        echo: false,
+        rejected: true,
+    };
+    let ask = |s: &mut AppState| {
+        let error = rbeaver_core::DriverError::SshQuestion(Box::new(q.clone()));
+        s.events_tx.send(crate::worker::Event::ConnectFailed { conn: id.clone(), error }).unwrap();
+    };
+    ask(s);
+    h.run_steps(3);
+    st(&mut h).ssh_questions[0].2 = "123456".into();
+    shot(&mut h, "45-ssh-question");
+    h.get_by_label("OK").click();
+    h.run_steps(1);
+    assert_eq!(st(&mut h).ssh_answers.get(&id), Some(&vec![(q.key(), "123456".to_string())]));
+    ask(st(&mut h));
+    wait(&mut h, "the question again", |s| !s.ssh_questions.is_empty());
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(st(&mut h).ssh_questions.is_empty());
+}
+
 /// The SSH password follows the same rule as the database password: secret store only, gone with the connection.
 #[test]
 fn ssh_passwords_stay_in_the_secret_store() {
@@ -622,6 +1082,16 @@ fn ssh_passwords_stay_in_the_secret_store() {
     reloaded.ssh.password.clear();
     s.fill_ssh_password(&mut reloaded);
     assert_eq!(reloaded.ssh.password, "tunnel-pw");
+
+    // jump servers have their own, and it goes when they do
+    let jump = rbeaver_core::SshConfig { host: "gate".into(), user: "me".into(), password: "jump-pw".into(), ..Default::default() };
+    cfg.ssh.jumps = vec![jump];
+    s.add_connection(cfg.clone());
+    assert_eq!(s.secrets.get(&format!("{key}.me@gate:22")).as_deref(), Some("jump-pw"));
+    assert!(!std::fs::read_to_string(s.paths.as_ref().unwrap().connections_file()).unwrap().contains("jump-pw"));
+    cfg.ssh.jumps.clear();
+    s.add_connection(cfg.clone());
+    assert_eq!(s.secrets.get(&format!("{key}.me@gate:22")), None);
 
     cfg.ssh.save_credentials = false;
     s.add_connection(cfg.clone());

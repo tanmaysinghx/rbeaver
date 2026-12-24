@@ -1,11 +1,12 @@
 //! Modal dialogs: new/edit connection wizard, preferences, shortcuts, about.
 
 use egui::{Align, Layout, RichText, Sense, Vec2};
-use rbeaver_core::{ConnectionConfig, DriverError, Engine, HostKeyPrompt};
+use rbeaver_core::{ConnectionConfig, ConnectionType, DriverError, Engine, HostKeyPrompt, SshQuestion};
 use rbeaver_ui::icons::{self, Icon};
-use rbeaver_ui::{Theme, Tokens, fonts, theme};
+use rbeaver_ui::{Tokens, fonts, theme};
 
-use crate::state::AppState;
+use crate::state::{AppState, DangerQuestion, RowEstimate};
+use crate::update::{Method, Status};
 
 /// DBeaver-compatible shortcuts: (category, command, keys).
 pub const SHORTCUTS: &[(&str, &str, &str)] = &[
@@ -25,6 +26,8 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("Navigator", "Search objects", "Ctrl+Shift+O"),
     ("Navigator", "Open data / edit connection", "F4"),
     ("Navigator", "Refresh", "F5"),
+    ("Window", "Find actions, tables and scripts", "Ctrl+3"),
+    ("Window", "AI assistant", "Ctrl+I"),
     ("Window", "Close tab", "Ctrl+W"),
     ("Window", "Exit", "Ctrl+Q"),
 ];
@@ -37,6 +40,7 @@ pub const CREDITS: &[(&str, &str, &str)] = &[
     ("rust-mysql-simple", "MySQL / MariaDB wire protocol", "MIT OR Apache-2.0"),
     ("rust-oracledb", "Oracle Database wire protocol (Oracle)", "UPL-1.0 OR Apache-2.0"),
     ("russh", "SSH tunnels", "Apache-2.0"),
+    ("anthropic-sdk-rust", "AI assistant (Anthropic)", "Apache-2.0"),
     ("keyring", "OS keychain access for passwords", "MIT OR Apache-2.0"),
     ("rust_xlsxwriter", "Excel export", "MIT OR Apache-2.0"),
     ("rfd", "Native file dialogs", "MIT"),
@@ -65,6 +69,8 @@ pub struct ConnForm {
     testing_what: Tested,
     /// The test met an unknown SSH server; waiting for the user's answer.
     host_key: Option<HostKeyPrompt>,
+    /// The SSH server asked something during the test; with what is typed so far.
+    question: Option<(SshQuestion, String)>,
     ssh_port: String,
     browsing: Option<std::sync::mpsc::Receiver<Option<std::path::PathBuf>>>,
     /// Which field the open file picker fills.
@@ -97,6 +103,8 @@ enum BrowseTarget {
     ClientCert,
     ClientKey,
     SshKey,
+    /// The private key of a jump server.
+    JumpKey(usize),
     /// A folder, not a file.
     TnsPath,
 }
@@ -104,7 +112,16 @@ enum BrowseTarget {
 pub enum Dialog {
     Connection(Box<ConnForm>),
     ConfirmDelete(String),
-    Preferences,
+    /// A new release: what changed, and the button that installs it.
+    Update,
+    /// Statements that can destroy data, held back until confirmed.
+    ConfirmDangerous(DangerQuestion),
+    Preferences(Box<crate::prefs::PrefsForm>),
+    AiSettings(AiForm),
+    MockData(crate::mock_data::MockForm),
+    Compare(Box<crate::compare::CompareForm>),
+    Git(crate::git::GitForm),
+    ErForm(crate::er_edit::ErForm),
     Shortcuts,
     About(AboutTab),
 }
@@ -112,6 +129,19 @@ pub enum Dialog {
 impl Dialog {
     pub fn new_connection() -> Self {
         Self::connection_form(ConnectionConfig::new("", Engine::Postgres), false)
+    }
+
+    pub fn preferences(s: &AppState) -> Self {
+        Dialog::Preferences(Box::new(crate::prefs::PrefsForm::new(s)))
+    }
+
+    pub fn ai_settings(s: &AppState) -> Self {
+        Dialog::AiSettings(AiForm {
+            key: String::new(),
+            has_key: s.secrets.get(crate::ai::KEY_ENTRY).is_some(),
+            model: s.settings.ai_model.clone(),
+            send_schema: s.settings.ai_send_schema,
+        })
     }
 
     pub fn edit_connection(cfg: ConnectionConfig) -> Self {
@@ -127,6 +157,7 @@ impl Dialog {
             editing,
             testing_what: Tested::Connection,
             host_key: None,
+            question: None,
             engine_filter: String::new(),
             test: None,
             testing: None,
@@ -144,11 +175,24 @@ pub fn show(ctx: &egui::Context, s: &mut AppState) {
     {
         s.answer_host_key(trust, ctx);
     }
+    if s.host_keys.is_empty()
+        && let Some((_, q, input)) = s.ssh_questions.first_mut()
+        && let Some(answer) = ssh_question(ctx, q, input, t)
+    {
+        s.answer_ssh_question(answer, ctx);
+    }
     let Some(mut dialog) = s.dialog.take() else { return };
     let keep = match &mut dialog {
         Dialog::Connection(form) => connection(ctx, s, form, t),
         Dialog::ConfirmDelete(id) => confirm_delete(ctx, s, id.clone(), t),
-        Dialog::Preferences => preferences(ctx, s, t),
+        Dialog::ConfirmDangerous(q) => confirm_dangerous(ctx, s, q, t),
+        Dialog::Update => update_dialog(ctx, s, t),
+        Dialog::Preferences(f) => crate::prefs::show(ctx, s, f, t),
+        Dialog::AiSettings(f) => ai_settings(ctx, s, f, t),
+        Dialog::MockData(f) => crate::mock_data::show(ctx, s, f, t),
+        Dialog::Compare(f) => crate::compare::show(ctx, s, f, t),
+        Dialog::Git(f) => crate::git::show(ctx, s, f, t),
+        Dialog::ErForm(f) => crate::er_edit::show(ctx, s, f, t),
         Dialog::Shortcuts => shortcuts_dialog(ctx, t),
         Dialog::About(tab) => about(ctx, s, tab, t),
     };
@@ -182,7 +226,7 @@ pub fn system_info(s: &AppState) -> Vec<(&'static str, String)> {
     ]
 }
 
-fn modal_frame(ctx: &egui::Context, t: &Tokens) -> egui::Frame {
+pub fn modal_frame(ctx: &egui::Context, t: &Tokens) -> egui::Frame {
     egui::Frame::window(ctx.global_style().as_ref())
         .fill(t.panel)
         .stroke(egui::Stroke::new(1.0, t.border))
@@ -190,7 +234,7 @@ fn modal_frame(ctx: &egui::Context, t: &Tokens) -> egui::Frame {
         .inner_margin(egui::Margin::same(20))
 }
 
-fn hairline(ui: &mut egui::Ui, color: egui::Color32) {
+pub fn hairline(ui: &mut egui::Ui, color: egui::Color32) {
     let r = ui.available_rect_before_wrap();
     ui.painter().hline(r.x_range(), r.top(), egui::Stroke::new(1.0, color));
 }
@@ -430,7 +474,7 @@ fn shortcuts_dialog(ctx: &egui::Context, t: &Tokens) -> bool {
     keep && !resp.should_close()
 }
 
-fn header(ui: &mut egui::Ui, t: &Tokens, title: &str, subtitle: &str) -> bool {
+pub fn header(ui: &mut egui::Ui, t: &Tokens, title: &str, subtitle: &str) -> bool {
     let mut close = false;
     ui.horizontal(|ui| {
         ui.vertical(|ui| {
@@ -483,6 +527,233 @@ fn confirm_delete(ctx: &egui::Context, s: &mut AppState, id: String, t: &Tokens)
         });
     });
     keep && !resp.should_close()
+}
+
+/// Ask before statements that can destroy data in one go. "No" (also Esc) runs nothing at all.
+fn confirm_dangerous(ctx: &egui::Context, s: &mut AppState, q: &DangerQuestion, t: &Tokens) -> bool {
+    /// More than this many statements are summed up.
+    const SHOWN: usize = 5;
+    let mut answer = None;
+    let (name, prod) = s.connection(&q.conn).map(|c| (c.name.clone(), c.conn_type == ConnectionType::Prod)).unwrap_or_default();
+    let resp = egui::Modal::new(egui::Id::new("confirm-dangerous")).frame(modal_frame(ctx, t)).show(ctx, |ui| {
+        ui.set_width(520.0);
+        if header(ui, t, "Confirm query execution", &name) {
+            answer = Some(false);
+        }
+        ui.add_space(12.0);
+        if prod {
+            egui::Frame::new().fill(t.conn_prod).corner_radius(t.radius).inner_margin(8).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new("This is a production connection.").color(t.text));
+            });
+            ui.add_space(8.0);
+        }
+        for (danger, rows) in q.items.iter().take(SHOWN) {
+            ui.label(danger.describe());
+            let note = match rows {
+                RowEstimate::Pending => "Estimating the number of rows…".to_string(),
+                RowEstimate::Rows(1) => "About 1 row.".into(),
+                RowEstimate::Rows(n) => format!("About {} rows.", group_thousands(*n)),
+                RowEstimate::Unknown => String::new(),
+            };
+            if !note.is_empty() {
+                ui.label(RichText::new(note).size(11.5).color(t.text_muted));
+            }
+            ui.add_space(4.0);
+        }
+        if q.items.len() > SHOWN {
+            ui.label(format!("… and {} more dangerous statements.", q.items.len() - SHOWN));
+        }
+        if q.statements.len() > 1 {
+            ui.label(format!("The script has {} statements; none of them has run yet.", q.statements.len()));
+        }
+        ui.add_space(4.0);
+        ui.label("Are you sure you want to continue?");
+        ui.add_space(16.0);
+        hairline(ui, t.border);
+        ui.add_space(12.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let yes = egui::Button::new(RichText::new("Yes").color(t.on_accent).font(fonts::semibold(12.5)))
+                .fill(t.danger)
+                .stroke(egui::Stroke::NONE)
+                .min_size(Vec2::new(76.0, 28.0));
+            if ui.add(yes).clicked() {
+                answer = Some(true);
+            }
+            if ui.add(egui::Button::new("No").min_size(Vec2::new(76.0, 28.0))).clicked() {
+                answer = Some(false);
+            }
+        });
+    });
+    if answer == Some(true) {
+        // the script may have been moved to another connection behind the question
+        if s.editors.get(&q.editor).is_some_and(|d| d.conn.as_deref() == Some(q.conn.as_str())) {
+            s.run_statements(q.editor, q.statements.clone(), ctx);
+        }
+    }
+    answer.is_none() && !resp.should_close()
+}
+
+fn update_dialog(ctx: &egui::Context, s: &mut AppState, t: &Tokens) -> bool {
+    let Some(release) = s.update.clone() else { return false };
+    let method = Method::detect();
+    let (mut keep, mut install, mut skip) = (true, false, false);
+    let resp = egui::Modal::new(egui::Id::new("update")).frame(modal_frame(ctx, t)).show(ctx, |ui| {
+        ui.set_width(600.0);
+        if header(ui, t, "Update available", &format!("RBeaver {} · you have {}", release.version, crate::update::VERSION)) {
+            keep = false;
+        }
+        ui.add_space(12.0);
+        egui::ScrollArea::vertical().max_height(280.0).auto_shrink([false, true]).show(ui, |ui| {
+            ui.label(if release.notes.trim().is_empty() { "No release notes." } else { release.notes.trim() });
+        });
+        ui.add_space(10.0);
+        let downloading = match &s.update_status {
+            Status::Downloading(got, total) => {
+                let part = if *total > 0 { *got as f32 / *total as f32 } else { 0.0 };
+                ui.add(egui::ProgressBar::new(part).fill(t.accent).text(format!("{:.1} MB", *got as f64 / 1e6)));
+                true
+            }
+            Status::Failed(e) => {
+                ui.label(RichText::new(format!("Update failed: {e}")).color(t.danger));
+                false
+            }
+            _ => false,
+        };
+        let open: usize = s.tx.values().map(|x| x.pending).sum();
+        if open > 0 && method != Method::Page {
+            ui.label(RichText::new(format!("{open} uncommitted statements will be rolled back when RBeaver restarts.")).color(t.warning));
+        }
+        ui.add_space(12.0);
+        hairline(ui, t.border);
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if ui.add_enabled(!downloading, egui::Button::new("Skip this version").min_size(Vec2::new(124.0, 28.0))).clicked() {
+                skip = true;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let go = egui::Button::new(RichText::new(method.button()).color(t.on_accent).font(fonts::semibold(12.5)))
+                    .fill(t.accent)
+                    .stroke(egui::Stroke::NONE)
+                    .min_size(Vec2::new(140.0, 28.0));
+                install = ui.add_enabled(!downloading, go).clicked();
+                if ui.add(egui::Button::new("Later").min_size(Vec2::new(76.0, 28.0))).clicked() {
+                    keep = false;
+                }
+            });
+        });
+    });
+    if install {
+        s.install_update(ctx);
+    }
+    if skip {
+        s.skip_update();
+        keep = false;
+    }
+    keep && !resp.should_close()
+}
+
+/// Fields of the "AI settings" dialog.
+pub struct AiForm {
+    key: String,
+    has_key: bool,
+    model: String,
+    send_schema: bool,
+}
+
+fn ai_settings(ctx: &egui::Context, s: &mut AppState, f: &mut AiForm, t: &Tokens) -> bool {
+    let (mut keep, mut save, mut remove) = (true, false, false);
+    let resp = egui::Modal::new(egui::Id::new("ai-settings")).frame(modal_frame(ctx, t)).show(ctx, |ui| {
+        ui.set_width(520.0);
+        if header(ui, t, "AI settings", "Claude, by Anthropic") {
+            keep = false;
+        }
+        ui.add_space(12.0);
+        ui.label(RichText::new("API key").size(11.5).color(t.text_secondary));
+        let hint = if f.has_key { s.secrets.label() } else { "Optional" };
+        ui.add(egui::TextEdit::singleline(&mut f.key).password(true).hint_text(hint).font(fonts::mono(12.5)).desired_width(f32::INFINITY));
+        ui.label(
+            RichText::new("Without a key, RBeaver uses your “ant auth login” sign-in or the ANTHROPIC_API_KEY variable.")
+                .size(11.5)
+                .color(t.text_muted),
+        );
+        ui.add_space(8.0);
+        ui.label(RichText::new("Model").size(11.5).color(t.text_secondary));
+        let models = &crate::ai::MODELS;
+        let name = models.iter().find(|(id, _)| *id == f.model).map_or(f.model.clone(), |(_, n)| n.to_string());
+        egui::ComboBox::from_id_salt("ai-model").width(220.0).selected_text(name).show_ui(ui, |ui| {
+            for (id, name) in models {
+                ui.selectable_value(&mut f.model, id.to_string(), *name);
+            }
+        });
+        ui.add_space(8.0);
+        ui.checkbox(&mut f.send_schema, "Send table and column names with new conversations");
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new(
+                "Your questions, and any query you attach with its error message, go to Anthropic and are billed to your account. \
+                 Rows and passwords are never sent. SQL from the assistant is never run by itself.",
+            )
+            .size(12.0)
+            .color(t.text_secondary),
+        );
+        ui.add_space(12.0);
+        hairline(ui, t.border);
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            if s.settings.ai_enabled && ui.add(egui::Button::new("Turn off AI").min_size(Vec2::new(96.0, 28.0))).clicked() {
+                remove = true;
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                let ok = egui::Button::new(RichText::new("Save").color(t.on_accent).font(fonts::semibold(12.5)))
+                    .fill(t.accent)
+                    .stroke(egui::Stroke::NONE)
+                    .min_size(Vec2::new(80.0, 28.0));
+                save = ui.add(ok).clicked();
+                if ui.add(egui::Button::new("Cancel").min_size(Vec2::new(76.0, 28.0))).clicked() {
+                    keep = false;
+                }
+            });
+        });
+    });
+    if save {
+        keep = false;
+        let key = f.key.trim();
+        if !key.is_empty()
+            && let Err(e) = s.secrets.set(crate::ai::KEY_ENTRY, key)
+        {
+            s.toast = Some((format!("Couldn't save the key: {e}"), false));
+            return true;
+        }
+        s.settings.ai_enabled = true;
+        s.settings.ai_model = f.model.clone();
+        s.settings.ai_send_schema = f.send_schema;
+        s.save_settings();
+        s.ai.focus_input = true;
+    }
+    if remove {
+        keep = false;
+        s.secrets.delete(crate::ai::KEY_ENTRY);
+        s.settings.ai_enabled = false;
+        s.save_settings();
+    }
+    keep && !resp.should_close()
+}
+
+/// 1234567 → "1,234,567"
+fn group_thousands(n: u64) -> String {
+    let digits = n.to_string();
+    let mut out = String::new();
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Ask whether to trust an SSH server seen for the first time, in ssh's own words. `None` while undecided.
@@ -551,7 +822,11 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
                 f.testing = None;
                 match res {
                     Err(DriverError::HostKey(key)) => f.host_key = Some(*key),
-                    res => f.test = Some(res.map_err(|e| e.to_string())),
+                    Err(DriverError::SshQuestion(q)) => f.question = Some((*q, String::new())),
+                    res => {
+                        f.cfg.ssh.answers.clear();
+                        f.test = Some(res.map_err(|e| e.to_string()));
+                    }
                 }
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
@@ -578,6 +853,11 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
                     BrowseTarget::ClientCert => f.cfg.ssl.client_cert = text,
                     BrowseTarget::ClientKey => f.cfg.ssl.client_key = text,
                     BrowseTarget::SshKey => f.cfg.ssh.key_file = text,
+                    BrowseTarget::JumpKey(i) => {
+                        if let Some(jump) = f.cfg.ssh.jumps.get_mut(i) {
+                            jump.key_file = text;
+                        }
+                    }
                     BrowseTarget::TnsPath => f.cfg.oracle.tns_path = text,
                 }
                 f.browsing = None;
@@ -720,6 +1000,23 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
                 Ok(()) => run_test = Some(f.testing_what),
                 Err(e) => f.test = Some(Err(e)),
             }
+        }
+    }
+    if let Some((q, input)) = &mut f.question {
+        close = false;
+        if let Some(answer) = ssh_question(ctx, q, input, t) {
+            match answer {
+                Some(text) => {
+                    f.cfg.ssh.answers.retain(|(key, _)| *key != q.key());
+                    f.cfg.ssh.answers.push((q.key(), text));
+                    run_test = Some(f.testing_what);
+                }
+                None => {
+                    f.cfg.ssh.answers.clear();
+                    f.test = Some(Err(q.to_string()));
+                }
+            }
+            f.question = None;
         }
     }
     if let Some(what) = run_test {
@@ -957,8 +1254,10 @@ fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label:
         ui.end_row();
         if e.is_file_based() {
             ui.label(RichText::new("Database file").color(t.text_secondary));
+            // DuckDB also opens data files and folders of them
+            let path_hint = if e == Engine::DuckDb { "~/dev/app.duckdb, or CSV / Parquet / JSON files: ~/data" } else { "~/dev/app.db" };
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut f.cfg.path).font(fonts::mono(12.5)).hint_text("~/dev/app.db").desired_width(470.0));
+                ui.add(egui::TextEdit::singleline(&mut f.cfg.path).font(fonts::mono(12.5)).hint_text(path_hint).desired_width(470.0));
                 let browsing = f.browsing.is_some();
                 if ui.add_enabled(!browsing, egui::Button::new("Browse…")).clicked() {
                     browse(f, ctx, BrowseTarget::DatabaseFile, format!("Select {} database file", e.label()));
@@ -1013,8 +1312,21 @@ fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label:
             ui.label(RichText::new(format!("{secrets_label} · never written to connections.toml")).size(11.0).color(t.text_muted));
             ui.end_row();
         }
-        ui.label("");
-        ui.checkbox(&mut f.cfg.read_only, "Read-only connection");
+        ui.label(RichText::new("Connection type").color(t.text_secondary));
+        ui.horizontal(|ui| {
+            let kind = &mut f.cfg.conn_type;
+            let before = *kind;
+            egui::ComboBox::from_id_salt("connection-type").width(140.0).selected_text(kind.label()).show_ui(ui, |ui| {
+                for k in ConnectionType::ALL {
+                    ui.selectable_value(kind, k, k.label());
+                }
+            });
+            if *kind == ConnectionType::Prod && before != *kind {
+                f.cfg.read_only = true; // safe by default; can be unticked
+            }
+            ui.add_space(8.0);
+            ui.checkbox(&mut f.cfg.read_only, "Read-only connection");
+        });
         ui.end_row();
     });
     test_result(ui, f, t);
@@ -1180,34 +1492,82 @@ fn settings_tabs(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens) {
     ui.add_space(8.0);
 }
 
-/// DBeaver's SSH tab (references: `light-17-connect-ssh-tab.png`, `light-18-connect-ssh-auth-methods.png`). Agent sign-in,
-/// jump servers, the advanced settings and variables aren't supported yet and are left out. True = test the tunnel.
+/// DBeaver's SSH tab (references: `light-17-connect-ssh-tab.png`, `light-18-connect-ssh-auth-methods.png`). The advanced
+/// settings and variables aren't supported yet and are left out. True = test the tunnel.
 fn ssh_page(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label: &str, ctx: &egui::Context) -> bool {
-    use rbeaver_core::SshAuth;
     ui.label(RichText::new("Settings").font(fonts::semibold(11.5)).color(t.text));
     ui.add_space(4.0);
     let browsing = f.browsing.is_some();
     let testing = f.testing.is_some();
     let port = f.ssh_port.trim().parse::<u16>().ok().filter(|p| *p > 0);
-    let mut pick = false;
-    egui::Grid::new("ssh-form").num_columns(2).striped(false).spacing([16.0, 10.0]).min_col_width(130.0).show(ui, |ui| {
-        let ssh = &mut f.cfg.ssh;
-        let secret = |ui: &mut egui::Ui, value: &mut String, save: &mut bool| {
+    let mut pick = None;
+    if ssh_server(ui, "ssh-form", &mut f.cfg.ssh, Some(&mut f.ssh_port), t, browsing) {
+        pick = Some(BrowseTarget::SshKey);
+    }
+    ui.add_space(6.0);
+    let jumps = &mut f.cfg.ssh.jumps;
+    egui::CollapsingHeader::new("Jump servers").id_salt(("ssh-jumps", !jumps.is_empty())).default_open(!jumps.is_empty()).show(ui, |ui| {
+        let mut gone = None;
+        for (i, jump) in jumps.iter_mut().enumerate() {
             ui.horizontal(|ui| {
-                let w = ui.available_width() - 140.0;
-                ui.add(egui::TextEdit::singleline(value).password(true).font(fonts::mono(12.5)).desired_width(w));
-                ui.checkbox(save, "Save credentials");
+                ui.label(RichText::new(format!("Jump server {}", i + 1)).font(fonts::semibold(11.5)).color(t.text));
+                if ui.small_button("Delete").clicked() {
+                    gone = Some(i);
+                }
             });
-        };
+            if ssh_server(ui, &format!("ssh-jump-{i}"), jump, None, t, browsing) {
+                pick = Some(BrowseTarget::JumpKey(i));
+            }
+            ui.add_space(6.0);
+        }
+        if let Some(i) = gone {
+            jumps.remove(i);
+        }
+        if ui.button("Add jump server").clicked() {
+            jumps.push(rbeaver_core::SshConfig::default());
+        }
+    });
+    if let Some(target) = pick {
+        browse(f, ctx, target, "Select private key".into());
+    }
+    ui.add_space(6.0);
+    let note = if f.cfg.ssh.save_credentials { secrets_label } else { "Kept for this session only" };
+    ui.label(RichText::new(format!("{note} · never written to connections.toml")).size(11.0).color(t.text_muted));
+    ui.add_space(8.0);
+    ui.add_enabled(!testing && port.is_some(), egui::Button::new("Test tunnel configuration").min_size(Vec2::new(0.0, 28.0))).clicked()
+}
+
+/// Address and sign-in of one SSH server. `port_text` is the text of the port field, where it is checked by the dialog.
+/// True = pick the private key.
+fn ssh_server(
+    ui: &mut egui::Ui,
+    id: &str,
+    ssh: &mut rbeaver_core::SshConfig,
+    port_text: Option<&mut String>,
+    t: &Tokens,
+    browsing: bool,
+) -> bool {
+    use rbeaver_core::SshAuth;
+    let mut pick = false;
+    egui::Grid::new(id.to_string()).num_columns(2).striped(false).spacing([16.0, 10.0]).min_col_width(130.0).show(ui, |ui| {
         ui.label("Host/IP:");
         ui.horizontal(|ui| {
             let port_w = 78.0;
             ui.add(egui::TextEdit::singleline(&mut ssh.host).font(fonts::mono(12.5)).desired_width(ui.available_width() - port_w - 42.0));
-            ui.label(RichText::new("Port:").color(if port.is_none() { t.danger } else { t.text }));
-            if ui.add(egui::TextEdit::singleline(&mut f.ssh_port).font(fonts::mono(12.5)).desired_width(port_w)).changed()
-                && let Ok(p) = f.ssh_port.trim().parse()
-            {
-                ssh.port = p;
+            match port_text {
+                Some(text) => {
+                    let valid = text.trim().parse::<u16>().is_ok_and(|p| p > 0);
+                    ui.label(RichText::new("Port:").color(if valid { t.text } else { t.danger }));
+                    if ui.add(egui::TextEdit::singleline(text).font(fonts::mono(12.5)).desired_width(port_w)).changed()
+                        && let Ok(p) = text.trim().parse()
+                    {
+                        ssh.port = p;
+                    }
+                }
+                None => {
+                    ui.label("Port:");
+                    ui.add_sized([port_w, 24.0], egui::DragValue::new(&mut ssh.port).range(1..=u16::MAX));
+                }
             }
         });
         ui.end_row();
@@ -1215,7 +1575,7 @@ fn ssh_page(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label: &str
         ui.add(egui::TextEdit::singleline(&mut ssh.user).font(fonts::mono(12.5)).desired_width(f32::INFINITY));
         ui.end_row();
         ui.label("Authentication Method:");
-        egui::ComboBox::from_id_salt("ssh-auth").width(120.0).selected_text(ssh.auth.label()).show_ui(ui, |ui| {
+        egui::ComboBox::from_id_salt((id, "auth")).width(120.0).selected_text(ssh.auth.label()).show_ui(ui, |ui| {
             for a in SshAuth::ALL {
                 ui.selectable_value(&mut ssh.auth, a, a.label());
             }
@@ -1232,19 +1592,55 @@ fn ssh_page(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label: &str
             });
             ui.end_row();
         }
-        ui.label(if ssh.auth == SshAuth::PublicKey { "Passphrase:" } else { "Password:" });
-        secret(ui, &mut ssh.password, &mut ssh.save_credentials);
-        ui.end_row();
-        ui.label("");
-        let note = if ssh.save_credentials { secrets_label } else { "Kept for this session only" };
-        ui.label(RichText::new(format!("{note} · never written to connections.toml")).size(11.0).color(t.text_muted));
-        ui.end_row();
+        if ssh.auth != SshAuth::Agent {
+            ui.label(if ssh.auth == SshAuth::PublicKey { "Passphrase:" } else { "Password:" });
+            ui.horizontal(|ui| {
+                let w = ui.available_width() - 140.0;
+                ui.add(egui::TextEdit::singleline(&mut ssh.password).password(true).font(fonts::mono(12.5)).desired_width(w));
+                ui.checkbox(&mut ssh.save_credentials, "Save credentials");
+            });
+            ui.end_row();
+        }
     });
-    if pick {
-        browse(f, ctx, BrowseTarget::SshKey, "Select private key".into());
-    }
-    ui.add_space(10.0);
-    ui.add_enabled(!testing && port.is_some(), egui::Button::new("Test tunnel configuration").min_size(Vec2::new(0.0, 28.0))).clicked()
+    pick
+}
+
+/// A question of an SSH server, such as "Verification code:". `Some(None)` = cancelled.
+fn ssh_question(ctx: &egui::Context, q: &SshQuestion, input: &mut String, t: &Tokens) -> Option<Option<String>> {
+    let mut answer = None;
+    let resp = egui::Modal::new(egui::Id::new("ssh-question")).frame(modal_frame(ctx, t)).show(ctx, |ui| {
+        ui.set_width(420.0);
+        if header(ui, t, "SSH sign-in", &format!("{}@{}:{}", q.user, q.host, q.port)) {
+            answer = Some(None);
+        }
+        ui.add_space(12.0);
+        if q.rejected {
+            ui.label(RichText::new("The server didn't accept the answer. Try again.").color(t.danger));
+        }
+        ui.label(&q.prompt);
+        let field = ui.add(egui::TextEdit::singleline(input).password(!q.echo).font(fonts::mono(12.5)).desired_width(f32::INFINITY));
+        let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if !enter {
+            field.request_focus();
+        }
+        ui.add_space(16.0);
+        hairline(ui, t.border);
+        ui.add_space(12.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let ok = egui::Button::new(RichText::new("OK").color(t.on_accent).font(fonts::semibold(12.5)))
+                .fill(t.accent)
+                .stroke(egui::Stroke::NONE)
+                .min_size(Vec2::new(76.0, 28.0));
+            if (ui.add_enabled(!input.trim().is_empty(), ok).clicked() || enter) && !input.trim().is_empty() {
+                answer = Some(Some(input.trim().to_string()));
+            }
+            if ui.add(egui::Button::new("Cancel").min_size(Vec2::new(76.0, 28.0))).clicked() {
+                answer = Some(None);
+            }
+        });
+    });
+    answer.or_else(|| resp.should_close().then_some(None))
 }
 
 /// DBeaver's SSL tab (reference: `design/reference/dbeaver-26.3-linux/light-15-connect-ssl-tab.png`): Parameters
@@ -1325,7 +1721,7 @@ fn test(cfg: &ConnectionConfig, port: &str) -> Result<String, DriverError> {
         cfg.port = cfg.engine.default_port();
     }
     let path = cfg.path.trim();
-    if cfg.engine == Engine::Sqlite
+    if cfg.engine.is_file_based()
         && path != ":memory:"
         && !path.starts_with("file:")
         && !path.starts_with("~/")
@@ -1334,92 +1730,4 @@ fn test(cfg: &ConnectionConfig, port: &str) -> Result<String, DriverError> {
         return Err(DriverError::Connect(format!("{path} does not exist yet (it will be created on Finish)")));
     }
     rbeaver_drivers::connect(&cfg)?.server_version()
-}
-
-fn preferences(ctx: &egui::Context, s: &mut AppState, t: &Tokens) -> bool {
-    let mut keep = true;
-    let resp = egui::Modal::new(egui::Id::new("preferences")).frame(modal_frame(ctx, t)).show(ctx, |ui| {
-        ui.set_width(760.0);
-        if header(ui, t, "Preferences", "Appearance · Editors · Data grid") {
-            keep = false;
-        }
-        ui.add_space(12.0);
-        ui.label(RichText::new("THEME").font(fonts::semibold(10.5)).color(t.accent));
-        ui.add_space(6.0);
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 14.0;
-            for th in Theme::ALL {
-                if theme_card(ui, th, s.theme == th).clicked() {
-                    s.set_theme(th);
-                }
-            }
-        });
-        ui.add_space(16.0);
-        ui.label(RichText::new("FONTS & DATA").font(fonts::semibold(10.5)).color(t.accent));
-        ui.add_space(6.0);
-        let mut changed = false;
-        egui::Grid::new("prefs").num_columns(2).striped(false).spacing([18.0, 10.0]).show(ui, |ui| {
-            ui.label(RichText::new("UI font size").color(t.text_secondary));
-            changed |= ui.add(egui::Slider::new(&mut s.settings.ui_font_size, 11.0..=16.0).step_by(0.5).suffix(" px")).changed();
-            ui.end_row();
-            ui.label(RichText::new("Editor & grid font size").color(t.text_secondary));
-            changed |= ui.add(egui::Slider::new(&mut s.settings.editor_font_size, 11.0..=18.0).step_by(0.5).suffix(" px")).changed();
-            ui.end_row();
-            ui.label(RichText::new("Result fetch size").color(t.text_secondary));
-            changed |= ui.add(egui::DragValue::new(&mut s.settings.fetch_size).range(10..=100_000).speed(10)).changed();
-            ui.end_row();
-            ui.label(RichText::new("Startup").color(t.text_secondary));
-            changed |= ui.checkbox(&mut s.settings.show_splash, "Show splash screen").changed();
-            ui.end_row();
-        });
-        if changed {
-            s.theme_dirty = true;
-            s.save_settings();
-        }
-        ui.add_space(14.0);
-        hairline(ui, t.border);
-        ui.add_space(12.0);
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("Apply and Close").color(t.on_accent).font(fonts::semibold(12.5)))
-                        .fill(t.accent)
-                        .stroke(egui::Stroke::NONE)
-                        .min_size(Vec2::new(124.0, 30.0)),
-                )
-                .clicked()
-            {
-                keep = false;
-            }
-        });
-    });
-    keep && !resp.should_close()
-}
-
-/// Miniature of the workspace drawn with the *previewed* theme's tokens.
-fn theme_card(ui: &mut egui::Ui, th: Theme, selected: bool) -> egui::Response {
-    let cur = theme::tokens(ui.ctx());
-    let p_t = th.tokens();
-    let (rect, resp) = ui.allocate_exact_size(Vec2::new(236.0, 160.0), Sense::click());
-    let p = ui.painter();
-    let stroke = if selected { egui::Stroke::new(2.0, cur.focus) } else { egui::Stroke::new(1.0, cur.border) };
-    p.rect(rect, 6.0, cur.elevated, stroke, egui::StrokeKind::Inside);
-    let prev = egui::Rect::from_min_size(rect.min + Vec2::splat(10.0), Vec2::new(216.0, 112.0));
-    p.rect(prev, p_t.radius, p_t.app_bg, egui::Stroke::new(1.0, p_t.border), egui::StrokeKind::Inside);
-    p.rect_filled(egui::Rect::from_min_size(prev.min, Vec2::new(216.0, 12.0)), 0.0, p_t.menu_bg);
-    let nav = egui::Rect::from_min_max(prev.min + Vec2::new(0.0, 12.0), egui::pos2(prev.left() + 56.0, prev.bottom()));
-    p.rect_filled(nav, 0.0, p_t.panel);
-    for i in 0..5 {
-        p.rect_filled(egui::Rect::from_min_size(nav.min + Vec2::new(6.0, 8.0 + i as f32 * 9.0), Vec2::new(40.0, 4.0)), 2.0, p_t.text_muted);
-    }
-    let ed = egui::Rect::from_min_max(egui::pos2(nav.right(), nav.top()), prev.max);
-    p.rect_filled(ed, 0.0, p_t.editor_bg);
-    for (i, (c, w)) in
-        [(p_t.syn_keyword, 50.0), (p_t.syn_ident, 90.0), (p_t.syn_string, 70.0), (p_t.syn_function, 60.0)].into_iter().enumerate()
-    {
-        p.rect_filled(egui::Rect::from_min_size(ed.min + Vec2::new(8.0, 8.0 + i as f32 * 11.0), Vec2::new(w, 5.0)), 2.0, c);
-    }
-    p.rect_filled(egui::Rect::from_min_size(ed.min + Vec2::new(8.0, 56.0), Vec2::new(130.0, 14.0)), 2.0, p_t.selection);
-    p.text(egui::pos2(rect.left() + 12.0, rect.bottom() - 18.0), egui::Align2::LEFT_CENTER, th.label(), fonts::semibold(13.0), cur.text);
-    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }

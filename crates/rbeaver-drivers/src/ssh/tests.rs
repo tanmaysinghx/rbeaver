@@ -27,11 +27,16 @@ struct TestServer {
     user_key: Option<PublicKey>,
     /// Offer the password only as a keyboard-interactive question, like many PAM set-ups.
     only_interactive: bool,
+    /// After the password, ask for this one-time code.
+    code: Option<&'static str>,
 }
+
+/// Stands in for the user's SSH agent.
+pub(super) static AGENT: Mutex<Option<tokio::io::DuplexStream>> = Mutex::new(None);
 
 impl TestServer {
     fn new(db: SocketAddr) -> Self {
-        Self { db, user_key: None, only_interactive: false }
+        Self { db, user_key: None, only_interactive: false, code: None }
     }
 
     /// Serve in the background with the given host keys; returns the port.
@@ -64,7 +69,15 @@ impl server::Handler for TestServer {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, user: &str, password: &str) -> Result<Auth, Self::Error> {
-        Ok(if !self.only_interactive && user == "deploy" && password == PASSWORD { Auth::Accept } else { Auth::reject() })
+        let right = !self.only_interactive && user == "deploy" && password == PASSWORD;
+        Ok(match self.code {
+            Some(_) if right => Auth::Reject {
+                proceed_with_methods: Some(MethodSet::from([MethodKind::KeyboardInteractive].as_slice())),
+                partial_success: true,
+            },
+            None if right => Auth::Accept,
+            _ => Auth::reject(),
+        })
     }
 
     async fn auth_keyboard_interactive<'a>(
@@ -73,6 +86,17 @@ impl server::Handler for TestServer {
         _: &str,
         response: Option<server::Response<'a>>,
     ) -> Result<Auth, Self::Error> {
+        if let Some(code) = self.code {
+            return Ok(match response.map(|mut r| r.next()) {
+                None => Auth::Partial {
+                    name: "".into(),
+                    instructions: "".into(),
+                    prompts: Cow::Owned(vec![("Verification code: ".into(), false)]),
+                },
+                Some(Some(p)) if p == code.as_bytes() => Auth::Accept,
+                Some(_) => Auth::reject(),
+            });
+        }
         if !self.only_interactive {
             return Ok(Auth::reject());
         }
@@ -296,6 +320,92 @@ fn rsa_private_keys_sign_in() {
     round_trip(open_trusted(&c, &files.known_hosts()).unwrap().addr(), b"hello");
 }
 
+/// The code is asked for, a wrong one is asked for again, the right one opens the tunnel.
+#[test]
+fn one_time_codes_are_asked_for() {
+    let files = Files::new("code");
+    let port = TestServer { code: Some("424242"), ..TestServer::new(echo_server()) }.start(vec![ed25519(1)]);
+    let mut c = config(port);
+    let ask = |r: Result<Tunnel, DriverError>| match r {
+        Err(DriverError::SshQuestion(q)) => *q,
+        Err(e) => panic!("{e}"),
+        Ok(_) => panic!("signed in without the code"),
+    };
+    let q = ask(open_trusted(&c, &files.known_hosts()));
+    assert_eq!((q.prompt.as_str(), q.echo, q.rejected), ("Verification code:", false, false));
+    c.ssh.answers = vec![(q.key(), "1".into())];
+    assert!(ask(Tunnel::open(&c, &files.known_hosts())).rejected);
+    c.ssh.answers = vec![(q.key(), "424242".into())];
+    round_trip(Tunnel::open(&c, &files.known_hosts()).unwrap().addr(), b"hello");
+}
+
+/// The way leads over a jump server: only it can resolve the name of the SSH server.
+#[test]
+fn jump_servers_carry_the_connection() {
+    let files = Files::new("jump");
+    let last = TestServer::new(echo_server()).start(vec![ed25519(2)]);
+    let jump = TestServer::new(SocketAddr::from(([127, 0, 0, 1], last))).start(vec![ed25519(1)]);
+    let mut c = config(last);
+    c.ssh.jumps = vec![SshConfig { port: jump, ..c.ssh.clone() }];
+    c.ssh.host = DB_HOST.into();
+    let known = files.known_hosts();
+    // both servers' keys are asked about, one after the other
+    let mut hosts = Vec::new();
+    let tunnel = loop {
+        match Tunnel::open(&c, &known) {
+            Err(DriverError::HostKey(key)) if hosts.len() < 2 => {
+                trust(&key, &known).unwrap();
+                hosts.push(key.host);
+            }
+            other => break other.unwrap(),
+        }
+    };
+    assert_eq!(hosts, ["127.0.0.1", DB_HOST]);
+    round_trip(tunnel.addr(), b"hello");
+
+    c.ssh.host = "elsewhere".into();
+    assert!(error(Tunnel::open(&c, &known)).contains("127.0.0.1 can't reach elsewhere"));
+    c.ssh.jumps[0].user.clear();
+    assert!(error(Tunnel::open(&c, &known)).contains("jump server 1 needs"));
+}
+
+/// An agent with two keys, the second of which the server takes.
+#[test]
+fn the_agents_keys_sign_in() {
+    use russh::keys::agent::{client::AgentClient, server};
+    #[derive(Clone)]
+    struct Willing;
+    impl server::Agent for Willing {}
+    let files = Files::new("agent");
+    let (wrong, right) = (ed25519(8), ed25519(9));
+    let port = TestServer { user_key: Some(right.public_key().clone()), ..TestServer::new(echo_server()) }.start(vec![ed25519(1)]);
+    let runtime = || tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let mut ends = Vec::new();
+    let mut served = Vec::new();
+    for _ in 0..3 {
+        let (ours, theirs) = tokio::io::duplex(64 * 1024);
+        ends.push(ours);
+        served.push(Ok(theirs));
+    }
+    std::thread::spawn(move || {
+        runtime().block_on(async {
+            server::serve(futures_util::stream::iter(served), Willing).await.unwrap();
+            std::future::pending::<()>().await
+        })
+    });
+    runtime().block_on(async {
+        let mut agent = AgentClient::connect(ends.pop().unwrap());
+        agent.add_identity(&wrong, &[]).await.unwrap();
+        agent.add_identity(&right, &[]).await.unwrap();
+    });
+    let mut c = config(port);
+    c.ssh.auth = SshAuth::Agent;
+    c.ssh.password.clear();
+    *AGENT.lock().unwrap() = ends.pop();
+    let tunnel = open_trusted(&c, &files.known_hosts()).unwrap();
+    round_trip(tunnel.addr(), b"hello");
+}
+
 #[test]
 fn missing_settings_and_unreachable_servers_are_explained() {
     let files = Files::new("errors");
@@ -306,7 +416,10 @@ fn missing_settings_and_unreachable_servers_are_explained() {
     c.ssh.user.clear();
     assert!(error(Tunnel::open(&c, &files.known_hosts())).contains("user name isn't set"));
     c.ssh.user = "deploy".into();
-    let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // bound but not listening: nobody else gets the port while the test runs
+    let closed = tokio::net::TcpSocket::new_v4().unwrap();
+    closed.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let free = closed.local_addr().unwrap().port();
     c.ssh.port = free;
     assert!(error(Tunnel::open(&c, &files.known_hosts())).contains("can't reach 127.0.0.1"));
 }
@@ -361,8 +474,11 @@ fn a_driver_connects_through_the_tunnel() {
 #[test]
 fn an_unreachable_database_is_blamed_on_the_right_hop() {
     let files = Files::new("nodb");
-    let nowhere = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap();
-    let port = TestServer::new(nowhere).start(vec![ed25519(1)]);
+    // Bound but not listening, so it refuses connections. The port must stay taken: once released, another test's server
+    // may get it, and the driver would wait for an answer from that one.
+    let nowhere = tokio::net::TcpSocket::new_v4().unwrap();
+    nowhere.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let port = TestServer::new(nowhere.local_addr().unwrap()).start(vec![ed25519(1)]);
     let mut c = config(port);
     drop(open_trusted(&c, &files.known_hosts()).unwrap());
     let reason = |c: &ConnectionConfig| crate::connect_via(c, &files.known_hosts()).err().unwrap().to_string();

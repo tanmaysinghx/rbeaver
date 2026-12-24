@@ -90,6 +90,23 @@ pub struct Settings {
     pub show_null_as_text: bool,
     /// Show the splash screen while the workspace loads.
     pub show_splash: bool,
+    /// Ask before statements that can destroy data in one go (see [`crate::guard`]); production connections always ask.
+    pub confirm_dangerous: bool,
+    /// Look for a new release once a day.
+    pub check_updates: bool,
+    /// When that last happened (unix seconds).
+    pub last_update_check: u64,
+    /// The user doesn't want to hear about this version again.
+    pub skipped_version: String,
+    /// When columns with email addresses, passwords and card numbers are hidden.
+    pub mask_sensitive: crate::mask::MaskMode,
+    /// The file with the team's connections; empty for none.
+    pub team_file: String,
+    /// The AI assistant is set up; nothing is sent to it before that.
+    pub ai_enabled: bool,
+    pub ai_model: String,
+    /// Tell the assistant table and column names.
+    pub ai_send_schema: bool,
 }
 
 impl Default for Settings {
@@ -101,6 +118,15 @@ impl Default for Settings {
             fetch_size: 200,
             show_null_as_text: true,
             show_splash: true,
+            confirm_dangerous: true,
+            check_updates: true,
+            last_update_check: 0,
+            skipped_version: String::new(),
+            mask_sensitive: Default::default(),
+            team_file: String::new(),
+            ai_enabled: false,
+            ai_model: "claude-opus-5-6".into(),
+            ai_send_schema: true,
         }
     }
 }
@@ -185,8 +211,60 @@ pub fn load_connections(paths: &Paths) -> Result<Vec<ConnectionConfig>, ConfigEr
     read_toml::<ConnectionsFile>(&paths.connections_file()).map(|f| f.connections)
 }
 
+/// Saves the user's own connections; those from the team's file stay there.
 pub fn save_connections(paths: &Paths, connections: &[ConnectionConfig]) -> Result<(), ConfigError> {
-    write_toml(&paths.connections_file(), &ConnectionsFile { connections: connections.to_vec() })
+    let own = connections.iter().filter(|c| !c.team).cloned().collect();
+    write_toml(&paths.connections_file(), &ConnectionsFile { connections: own })
+}
+
+/// Connections that a team keeps in a file of its own, usually in a Git repository. The file holds no passwords.
+///
+/// Whoever can change that file could point a connection at another server, and a password saved for the old one must not
+/// go there. So the id, by which passwords are saved, depends on everything that decides where the password is sent and
+/// how it is protected.
+pub fn load_team(file: &Path) -> Result<Vec<ConnectionConfig>, ConfigError> {
+    use sha2::{Digest, Sha256};
+    let text = std::fs::read_to_string(file).map_err(|source| ConfigError::Io { path: file.into(), source })?;
+    let list: ConnectionsFile = toml::from_str(&text).map_err(|source| ConfigError::Parse { path: file.into(), source })?;
+    let team = |mut c: ConnectionConfig| {
+        let place = format!("{:?}", (&c.id, c.engine, &c.host, c.port, &c.database, &c.ssl, &c.ssh, &c.oracle));
+        let hash = Sha256::digest(place.as_bytes());
+        c.id = format!("team-{}", hash[..12].iter().map(|b| format!("{b:02x}")).collect::<String>());
+        // a database file next to the list
+        if c.engine.is_file_based()
+            && Path::new(&c.path).is_relative()
+            && let Some(dir) = file.parent()
+        {
+            c.path = dir.join(&c.path).to_string_lossy().into_owned();
+        }
+        c.team = true;
+        c
+    };
+    Ok(list.connections.into_iter().map(team).collect())
+}
+
+/// Adds a connection to the team's file, or replaces the one with the same name. What is personal stays out: user names
+/// and the paths of key files. Comments in the file are lost.
+pub fn share_with_team(file: &Path, c: &ConnectionConfig) -> Result<(), ConfigError> {
+    let mut list: ConnectionsFile = read_toml(file)?;
+    let mut c = c.clone();
+    c.user.clear();
+    c.ssh.user.clear();
+    c.ssh.key_file.clear();
+    for jump in &mut c.ssh.jumps {
+        jump.user.clear();
+        jump.key_file.clear();
+    }
+    c.ssl.client_cert.clear();
+    c.ssl.client_key.clear();
+    match list.connections.iter_mut().find(|o| o.name == c.name) {
+        Some(old) => {
+            c.id = old.id.clone();
+            *old = c;
+        }
+        None => list.connections.push(c),
+    }
+    write_toml(file, &list)
 }
 
 pub fn load_settings(paths: &Paths) -> Result<Settings, ConfigError> {

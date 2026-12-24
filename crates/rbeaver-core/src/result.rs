@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::fmt;
 use std::time::Duration;
 
@@ -52,6 +53,9 @@ pub struct Column {
     pub type_name: String,
 }
 
+/// Shown instead of a hidden value.
+pub const MASK: &str = "••••••";
+
 /// The outcome of one statement.
 #[derive(Debug, Clone, Default)]
 pub struct QueryResult {
@@ -63,9 +67,25 @@ pub struct QueryResult {
     /// True when more rows existed than the fetch size.
     pub truncated: bool,
     pub elapsed: Duration,
+    /// Columns whose values are hidden (see [`crate::mask`]); empty when none are.
+    pub masked: Vec<bool>,
 }
 
 impl QueryResult {
+    pub fn is_masked(&self, col: usize) -> bool {
+        self.masked.get(col).copied().unwrap_or(false)
+    }
+
+    /// `v` of column `col` as it may be shown or exported.
+    pub fn shown<'a>(&self, col: usize, v: &'a Value) -> Cow<'a, Value> {
+        if self.is_masked(col) && !v.is_null() { Cow::Owned(Value::Text(MASK.into())) } else { Cow::Borrowed(v) }
+    }
+
+    /// Row `i` as it may be shown or exported.
+    pub fn shown_row(&self, i: usize) -> impl Iterator<Item = Cow<'_, Value>> {
+        self.rows[i].iter().enumerate().map(|(c, v)| self.shown(c, v))
+    }
+
     pub fn is_query(&self) -> bool {
         !self.columns.is_empty()
     }

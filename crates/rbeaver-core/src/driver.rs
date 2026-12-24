@@ -10,12 +10,43 @@ pub enum DriverError {
     /// The SSH server isn't known yet; the user decides whether to trust its key.
     #[error("{0}")]
     HostKey(Box<HostKeyPrompt>),
+    /// The SSH server asks something only the user knows, such as a one-time code.
+    #[error("{0}")]
+    SshQuestion(Box<SshQuestion>),
     #[error("{0}")]
     Query(String),
     #[error("query cancelled")]
     Cancelled,
     #[error("{0} is not supported yet")]
     Unsupported(String),
+}
+
+/// A question of an SSH server during sign-in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SshQuestion {
+    pub user: String,
+    pub host: String,
+    pub port: u16,
+    /// As the server words it, "Verification code:".
+    pub prompt: String,
+    /// The answer may be shown while it is typed.
+    pub echo: bool,
+    /// The server didn't take the previous answer.
+    pub rejected: bool,
+}
+
+impl SshQuestion {
+    /// Names the question in `SshConfig::answers`.
+    pub fn key(&self) -> String {
+        format!("{}@{}:{} {}", self.user, self.host, self.port, self.prompt)
+    }
+}
+
+impl std::fmt::Display for SshQuestion {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let why = if self.rejected { "didn't accept the answer to" } else { "asks" };
+        write!(f, "SSH tunnel: {}:{} {why} \"{}\"", self.host, self.port, self.prompt)
+    }
 }
 
 /// An SSH server key that isn't in `known_hosts`.
@@ -158,6 +189,10 @@ impl RoutineInfo {
         match self.kind.to_ascii_lowercase().as_str() {
             "procedure" if engine == Engine::Oracle => Some(format!("BEGIN\n  {qualified}({args});\nEND;\n")),
             "function" if engine == Engine::Oracle => Some(format!("SELECT {qualified}({args}) FROM DUAL;\n")),
+            "procedure" if engine == Engine::SqlServer => Some(format!("EXEC {qualified} {args};\n").replace(" ;", ";")),
+            "function" if engine == Engine::SqlServer && self.returns.starts_with("table") => {
+                Some(format!("SELECT * FROM {qualified}({args});\n"))
+            }
             "procedure" => Some(format!("CALL {qualified}({args});\n")),
             "function" => Some(format!("SELECT {qualified}({args});\n")),
             _ => None,
@@ -197,6 +232,11 @@ pub trait Driver: Send {
     /// Definition and parameters of a stored procedure, function, or trigger.
     fn routine_info(&mut self, _schema: Option<&str>, _name: &str) -> Result<RoutineInfo, DriverError> {
         Err(DriverError::Unsupported("Stored procedure / routine viewer for this engine".into()))
+    }
+
+    /// Make `data`, read from another connection, available to queries as `catalog.schema.table`. DuckDB only.
+    fn load(&mut self, _catalog: &str, _schema: Option<&str>, _table: &str, _data: &QueryResult) -> Result<(), DriverError> {
+        Err(DriverError::Unsupported("Reading from another connection".into()))
     }
 
     /// Every foreign key in `schema` (ER diagram).

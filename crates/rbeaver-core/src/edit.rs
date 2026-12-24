@@ -165,15 +165,37 @@ pub fn sql_literal(v: &Value, engine: Engine) -> String {
         Value::Int(i) => i.to_string(),
         Value::Float(f) if f.is_finite() => f.to_string(),
         Value::Float(f) => format!("'{f}'"),
+        // without the N, letters outside the server's code page turn into question marks
+        Value::Text(s) if engine == Engine::SqlServer && !s.is_ascii() => format!("N'{}'", s.replace('\'', "''")),
         Value::Text(s) => format!("'{}'", s.replace('\'', "''")),
         Value::Bytes(b) => {
             let hex: String = b.iter().map(|x| format!("{x:02X}")).collect();
             match engine {
                 Engine::Postgres => format!("'\\x{hex}'"),
                 Engine::Oracle => format!("HEXTORAW('{hex}')"),
+                Engine::SqlServer => format!("0x{hex}"),
+                Engine::DuckDb => format!("from_hex('{hex}')"),
                 _ => format!("X'{hex}'"),
             }
         }
+    }
+}
+
+/// [`sql_literal`] for a column of type `type_name`. SQL Server reads `2026-03-04 10:00` in its older date types as the
+/// 3rd of April under some languages; the ISO form with a `T` always means the same.
+pub fn column_literal(v: &Value, engine: Engine, type_name: &str) -> String {
+    let old_date = engine == Engine::SqlServer && matches!(type_name, "datetime" | "smalldatetime");
+    match v {
+        Value::Text(s) if old_date => {
+            let date =
+                s.get(..10).filter(|d| d.bytes().zip(*b"0000-00-00").all(|(b, p)| if p == b'0' { b.is_ascii_digit() } else { b == p }));
+            match (date, s.get(10..)) {
+                (Some(d), Some("")) => sql_literal(&Value::Text(d.replace('-', "")), engine),
+                (Some(d), Some(time)) if time.starts_with(' ') => sql_literal(&Value::Text(format!("{d}T{}", time.trim())), engine),
+                _ => sql_literal(v, engine),
+            }
+        }
+        _ => sql_literal(v, engine),
     }
 }
 
@@ -284,7 +306,8 @@ impl ChangeSet {
                 .map(|&c| {
                     let v = &result.rows[row][c];
                     let col = engine.quote_ident(&result.columns[c].name);
-                    if v.is_null() { format!("{col} IS NULL") } else { format!("{col} = {}", sql_literal(v, engine)) }
+                    let ty = &result.columns[c].type_name;
+                    if v.is_null() { format!("{col} IS NULL") } else { format!("{col} = {}", column_literal(v, engine, ty)) }
                 })
                 .collect::<Vec<_>>()
                 .join(" AND ")
@@ -302,7 +325,10 @@ impl ChangeSet {
         for (row, cells) in by_row {
             let set = cells
                 .iter()
-                .map(|(c, v)| format!("{} = {}", engine.quote_ident(&result.columns[*c].name), sql_literal(v, engine)))
+                .map(|(c, v)| {
+                    let col = &result.columns[*c];
+                    format!("{} = {}", engine.quote_ident(&col.name), column_literal(v, engine, &col.type_name))
+                })
                 .collect::<Vec<_>>()
                 .join(", ");
             out.push(format!("UPDATE {table} SET {set} WHERE {}", key(row)));
@@ -321,7 +347,8 @@ impl ChangeSet {
                 });
             } else {
                 let cols = cells.iter().map(|(c, _)| engine.quote_ident(&result.columns[*c].name)).collect::<Vec<_>>().join(", ");
-                let vals = cells.iter().map(|(_, v)| sql_literal(v, engine)).collect::<Vec<_>>().join(", ");
+                let vals =
+                    cells.iter().map(|(c, v)| column_literal(v, engine, &result.columns[*c].type_name)).collect::<Vec<_>>().join(", ");
                 out.push(format!("INSERT INTO {table} ({cols}) VALUES ({vals})"));
             }
         }
@@ -333,6 +360,16 @@ impl ChangeSet {
 mod tests {
     use super::*;
     use crate::result::Column;
+
+    #[test]
+    fn sql_server_literals() {
+        let l = |v: &str, ty: &str| column_literal(&Value::Text(v.into()), Engine::SqlServer, ty);
+        assert_eq!(l("2026-03-04 10:00:00.123", "datetime"), "'2026-03-04T10:00:00.123'");
+        assert_eq!(l("2026-03-04", "smalldatetime"), "'20260304'");
+        assert_eq!(l("2026-03-04 10:00", "nvarchar"), "'2026-03-04 10:00'");
+        assert_eq!(l("żółw's", "nvarchar"), "N'żółw''s'");
+        assert_eq!(sql_literal(&Value::Bytes(vec![1, 255]), Engine::SqlServer), "0x01FF");
+    }
 
     fn result() -> QueryResult {
         QueryResult {

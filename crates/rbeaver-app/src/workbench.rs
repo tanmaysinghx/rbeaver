@@ -90,6 +90,12 @@ impl Workbench {
         }
     }
 
+    /// Make sure a view can be seen.
+    pub fn show_view(&mut self, tab: Tab) {
+        self.open.insert(tab);
+        self.maximized = None;
+    }
+
     /// The active editor-area tab (script, table, routine, ER diagram).
     pub fn active(&self) -> Option<Tab> {
         self.active_editor.filter(|t| self.editors.contains(t))

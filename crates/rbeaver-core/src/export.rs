@@ -2,7 +2,7 @@
 //! (XLSX lives in the app crate because it needs a binary writer.)
 
 use crate::connection::Engine;
-use crate::edit::sql_literal;
+use crate::edit::column_literal;
 use crate::result::{QueryResult, Value};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,7 +60,7 @@ fn delimited(r: &QueryResult, rows: &[usize], sep: char) -> String {
     out.push_str(&r.columns.iter().map(|c| csv_field(&c.name, sep)).collect::<Vec<_>>().join(&sep_s));
     out.push('\n');
     for &i in rows {
-        out.push_str(&r.rows[i].iter().map(|v| csv_field(&plain(v), sep)).collect::<Vec<_>>().join(&sep_s));
+        out.push_str(&r.shown_row(i).map(|v| csv_field(&plain(&v), sep)).collect::<Vec<_>>().join(&sep_s));
         out.push('\n');
     }
     out
@@ -83,8 +83,8 @@ fn json(r: &QueryResult, rows: &[usize]) -> String {
         .map(|&i| {
             // serde_json's Map keeps insertion order only with a feature flag, so build the text per row
             let mut m = serde_json::Map::new();
-            for (c, v) in r.columns.iter().zip(&r.rows[i]) {
-                m.insert(c.name.clone(), json_value(v));
+            for (c, v) in r.columns.iter().zip(r.shown_row(i)) {
+                m.insert(c.name.clone(), json_value(&v));
             }
             serde_json::Value::Object(m)
         })
@@ -97,7 +97,7 @@ fn markdown(r: &QueryResult, rows: &[usize]) -> String {
     let mut out = format!("| {} |\n", r.columns.iter().map(|c| esc(c.name.clone())).collect::<Vec<_>>().join(" | "));
     out.push_str(&format!("|{}\n", " --- |".repeat(r.columns.len())));
     for &i in rows {
-        out.push_str(&format!("| {} |\n", r.rows[i].iter().map(|v| esc(plain(v))).collect::<Vec<_>>().join(" | ")));
+        out.push_str(&format!("| {} |\n", r.shown_row(i).map(|v| esc(plain(&v))).collect::<Vec<_>>().join(" | ")));
     }
     out
 }
@@ -106,7 +106,7 @@ fn sql_insert(r: &QueryResult, rows: &[usize], table: &str, engine: Engine) -> S
     let cols = r.columns.iter().map(|c| engine.quote_ident(&c.name)).collect::<Vec<_>>().join(", ");
     let mut out = String::new();
     for &i in rows {
-        let vals = r.rows[i].iter().map(|v| sql_literal(v, engine)).collect::<Vec<_>>().join(", ");
+        let vals = r.shown_row(i).zip(&r.columns).map(|(v, c)| column_literal(&v, engine, &c.type_name)).collect::<Vec<_>>().join(", ");
         out.push_str(&format!("INSERT INTO {table} ({cols}) VALUES ({vals});\n"));
     }
     out
@@ -141,6 +141,15 @@ mod tests {
     fn csv_quotes_and_nulls() {
         assert_eq!(render(&sample(), &[0, 1], Format::Csv, "", Engine::Sqlite), "id,note\n1,\"a,b \"\"q\"\"\"\n2,\n");
         assert_eq!(render(&sample(), &[1], Format::Tsv, "", Engine::Sqlite), "id\tnote\n2\t\n");
+    }
+
+    #[test]
+    fn hidden_columns_stay_hidden_in_every_format() {
+        let r = QueryResult { masked: vec![false, true], ..sample() };
+        for f in Format::ALL {
+            let text = render(&r, &[0, 1], f, "t", Engine::Sqlite);
+            assert!(text.contains(crate::result::MASK) && !text.contains("a,b"), "{f:?}: {text}");
+        }
     }
 
     #[test]

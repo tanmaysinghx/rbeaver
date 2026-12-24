@@ -171,15 +171,18 @@ pub enum SshAuth {
     #[default]
     Password,
     PublicKey,
+    /// The keys of the running SSH agent.
+    Agent,
 }
 
 impl SshAuth {
-    pub const ALL: [SshAuth; 2] = [SshAuth::Password, SshAuth::PublicKey];
+    pub const ALL: [SshAuth; 3] = [SshAuth::Password, SshAuth::PublicKey, SshAuth::Agent];
 
     pub fn label(self) -> &'static str {
         match self {
             SshAuth::Password => "Password",
             SshAuth::PublicKey => "Public Key",
+            SshAuth::Agent => "Agent",
         }
     }
 }
@@ -200,6 +203,14 @@ pub struct SshConfig {
     /// The SSH password, or the private key's passphrase. In memory only, like the database password.
     #[serde(skip)]
     pub password: String,
+    /// What the user answered to the server's questions, such as a one-time code: (`SshQuestion::key`, answer). Good for
+    /// one attempt to connect.
+    #[serde(skip)]
+    pub answers: Vec<(String, String)>,
+    /// Servers to go through to reach this one, the first is reached directly (DBeaver's "Jump servers"). Their own
+    /// `jumps`, `enabled` and `answers` aren't used.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub jumps: Vec<SshConfig>,
 }
 
 impl Default for SshConfig {
@@ -213,6 +224,8 @@ impl Default for SshConfig {
             key_file: String::new(),
             save_credentials: true,
             password: String::new(),
+            answers: Vec::new(),
+            jumps: Vec::new(),
         }
     }
 }
@@ -282,6 +295,33 @@ impl OracleConfig {
     }
 }
 
+/// DBeaver's connection types. Production connections are coloured, always confirm dangerous statements and only fetch
+/// what is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ConnectionType {
+    #[default]
+    Dev,
+    Test,
+    Prod,
+}
+
+impl ConnectionType {
+    pub const ALL: [ConnectionType; 3] = [ConnectionType::Dev, ConnectionType::Test, ConnectionType::Prod];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            ConnectionType::Dev => "Development",
+            ConnectionType::Test => "Test",
+            ConnectionType::Prod => "Production",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 /// A saved connection. Secrets are never stored here (they go to the OS keychain).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ConnectionConfig {
@@ -301,6 +341,8 @@ pub struct ConnectionConfig {
     pub path: String,
     #[serde(default)]
     pub read_only: bool,
+    #[serde(default, rename = "type", skip_serializing_if = "ConnectionType::is_default")]
+    pub conn_type: ConnectionType,
     /// TLS settings (DBeaver's SSL tab). Absent in older files: the driver default (`prefer`).
     #[serde(default)]
     pub ssl: SslConfig,
@@ -312,6 +354,9 @@ pub struct ConnectionConfig {
     /// Kept in memory only for this session; never written to the TOML file.
     #[serde(skip)]
     pub password: String,
+    /// Comes from the team's file (see [`crate::config::load_team`]) and isn't saved with the user's own.
+    #[serde(skip)]
+    pub team: bool,
 }
 
 impl ConnectionConfig {
@@ -326,10 +371,12 @@ impl ConnectionConfig {
             user: String::new(),
             path: String::new(),
             read_only: false,
+            conn_type: ConnectionType::default(),
             ssl: SslConfig::default(),
             ssh: SshConfig::default(),
             oracle: OracleConfig::default(),
             password: String::new(),
+            team: false,
         }
     }
 
@@ -407,6 +454,17 @@ mod tests {
         assert!(!text.contains("s3cret"));
         let back: ConnectionConfig = toml::from_str(&text).unwrap();
         assert_eq!(back.ssh, SshConfig { password: String::new(), ..c.ssh });
+    }
+
+    #[test]
+    fn connection_type_round_trips_and_defaults_to_development() {
+        let mut c: ConnectionConfig = toml::from_str("id = \"c1\"\nname = \"x\"\nengine = \"postgres\"\n").unwrap();
+        assert_eq!(c.conn_type, ConnectionType::Dev);
+        assert!(!toml::to_string(&c).unwrap().contains("type ="));
+        c.conn_type = ConnectionType::Prod;
+        let text = toml::to_string(&c).unwrap();
+        assert!(text.contains("type = \"prod\""), "{text}");
+        assert_eq!(toml::from_str::<ConnectionConfig>(&text).unwrap(), c);
     }
 
     #[test]

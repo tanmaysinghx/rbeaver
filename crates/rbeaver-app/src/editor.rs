@@ -54,6 +54,7 @@ fn char_of_byte(s: &str, byte: usize) -> usize {
 enum ResAction {
     Exec(crate::state::ExecMode),
     Format,
+    Assistant,
     ApplyFilter(usize),
     SaveChanges(usize),
     Rerun(usize),
@@ -66,6 +67,30 @@ enum ResAction {
 }
 
 pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
+    show(ui, s, id, false);
+}
+
+/// Only the results of an editor, for the "Data" page of a table.
+pub fn data_ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
+    show(ui, s, id, true);
+}
+
+fn error_line(ui: &mut egui::Ui, t: &Tokens, doc: &mut EditorDoc) {
+    let Some(err) = doc.error.clone() else { return };
+    egui::Frame::new().fill(t.pending).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
+        ui.horizontal(|ui| {
+            icons::icon(ui, Icon::Close, t.danger, 14.0);
+            ui.label(RichText::new(err).color(t.text));
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("Dismiss").clicked() {
+                    doc.error = None;
+                }
+            });
+        });
+    });
+}
+
+fn show(ui: &mut egui::Ui, s: &mut AppState, id: u64, only_data: bool) {
     let ctx = ui.ctx().clone();
     let t = theme::tokens(&ctx);
     let th = s.theme;
@@ -90,34 +115,32 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
         if ctrl_space && let Some(cat) = &catalog {
             open_completion(doc, cat);
         }
-        let avail = ui.available_height();
-        egui::Panel::bottom(egui::Id::new(("results", id)))
-            .resizable(true)
-            .default_size(avail * 0.48)
-            .size_range(60.0..=avail - 80.0)
-            .frame(egui::Frame::new().fill(t.editor_chrome))
-            .show(ui, |ui| results(ui, doc, t, id, engine, history, history_filter, &mut settings.fetch_size, &mut actions));
-        egui::Panel::left(egui::Id::new(("side-toolbar", id)))
-            .exact_size(SIDE_W)
-            .resizable(false)
-            .frame(egui::Frame::new().fill(t.editor_chrome))
-            .show(ui, |ui| side_toolbar(ui, t, doc, connected, &mut actions));
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(t.editor_bg)).show(ui, |ui| {
-            if let Some(err) = doc.error.clone() {
-                egui::Frame::new().fill(t.pending).inner_margin(Margin::symmetric(10, 6)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        icons::icon(ui, Icon::Close, t.danger, 14.0);
-                        ui.label(RichText::new(err).color(t.text));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            if ui.small_button("Dismiss").clicked() {
-                                doc.error = None;
-                            }
-                        });
-                    });
-                });
-            }
-            code_editor(ui, doc, th, size, t, id, catalog.as_ref(), sem.as_deref());
-        });
+        let mut show_results = |ui: &mut egui::Ui, doc: &mut EditorDoc, actions: &mut Vec<ResAction>| {
+            results(ui, doc, t, id, engine, history, history_filter, &mut settings.fetch_size, actions)
+        };
+        if only_data {
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(t.editor_chrome)).show(ui, |ui| {
+                error_line(ui, t, doc);
+                show_results(ui, doc, &mut actions);
+            });
+        } else {
+            let avail = ui.available_height();
+            egui::Panel::bottom(egui::Id::new(("results", id)))
+                .resizable(true)
+                .default_size(avail * 0.48)
+                .size_range(60.0..=avail - 80.0)
+                .frame(egui::Frame::new().fill(t.editor_chrome))
+                .show(ui, |ui| show_results(ui, doc, &mut actions));
+            egui::Panel::left(egui::Id::new(("side-toolbar", id)))
+                .exact_size(SIDE_W)
+                .resizable(false)
+                .frame(egui::Frame::new().fill(t.editor_chrome))
+                .show(ui, |ui| side_toolbar(ui, t, doc, connected, &mut actions));
+            egui::CentralPanel::default().frame(egui::Frame::new().fill(t.editor_bg)).show(ui, |ui| {
+                error_line(ui, t, doc);
+                code_editor(ui, doc, th, size, t, id, catalog.as_ref(), sem.as_deref());
+            });
+        }
     }
     if s.settings.fetch_size != fetch_before {
         s.save_settings();
@@ -127,6 +150,7 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
             ResAction::Exec(mode) => s.execute(id, mode, &ctx),
             ResAction::Format => format_sql(s, id),
             ResAction::ApplyFilter(i) => s.apply_filter(id, i, &ctx),
+            ResAction::Assistant => s.actions.push(crate::state::Action::ShowAi),
             ResAction::SaveChanges(i) => s.apply_changes(id, i),
             ResAction::Rerun(i) => {
                 if let Some(sql) = s.editors.get(&id).and_then(|d| d.results.get(i)).map(|r| r.sql.clone()) {
@@ -199,7 +223,9 @@ fn side_toolbar(ui: &mut egui::Ui, t: &Tokens, doc: &EditorDoc, connected: bool,
     if icon_button(ui, slot(3), Icon::Plan, t.accent, "Explain execution plan (Shift+Ctrl+E)", can_run && connected).clicked() {
         actions.push(ResAction::Exec(crate::state::ExecMode::Explain));
     }
-    icon_button(ui, slot(4), Icon::Ai, t.accent, "AI assistant (Ctrl+I)", false);
+    if icon_button(ui, slot(4), Icon::Ai, t.accent, "AI assistant (Ctrl+I)", true).clicked() {
+        actions.push(ResAction::Assistant);
+    }
     icon_button(ui, slot(5), Icon::Console, t.accent, "Open SQL console (Ctrl+Alt+Enter)", false);
     // bottom group; in a short editor only the buttons clear of the top group are shown
     let fits = |i: usize| r.bottom() - 18.0 - i as f32 * 27.0 >= r.top() + 18.0 + 6.0 * 27.0;
@@ -480,6 +506,7 @@ fn results(
                 let res = &doc.results[i];
                 let name = match doc.meta.get(i).and_then(|m| m.source.as_ref()) {
                     Some(src) if res.is_query() => format!("{} {}", src.table, i + 1),
+                    _ if doc.meta.get(i).is_some_and(|m| m.plan.is_some()) => format!("Execution plan - {}", i + 1),
                     _ if res.is_query() => format!("Results {}", i + 1),
                     _ => format!("Statistics {}", i + 1),
                 };
@@ -767,6 +794,11 @@ fn results(
     egui::CentralPanel::default().frame(egui::Frame::new().fill(t.editor_bg)).show(ui, |ui| {
         let r = &doc.results[i];
         match doc.presentation {
+            Presentation::Grid if doc.meta.get(i).is_some_and(|m| m.plan.is_some()) => {
+                if let Some(plan) = &doc.meta[i].plan {
+                    crate::plan_view::ui(ui, t, plan);
+                }
+            }
             Presentation::Grid => {
                 let changes = if editable { doc.meta.get_mut(i).map(|m| &mut m.changes) } else { None };
                 let resp = grid::show(ui, egui::Id::new(("grid", id, i)), r, &mut doc.grid, changes);
@@ -900,8 +932,14 @@ fn results_toolbar(
     };
     if show_rows {
         sep(&mut x);
-        if ib(ui, &mut x, Icon::RowEdit, t.accent, "Edit cell", editable && doc.grid.selected.is_some_and(|(_, c)| c > 0))
-            && let Some((row, c)) = doc.grid.selected
+        if ib(
+            ui,
+            &mut x,
+            Icon::RowEdit,
+            t.accent,
+            "Edit cell",
+            editable && doc.grid.selected.is_some_and(|(_, c)| c > 0 && !doc.results[i].is_masked(c - 1)),
+        ) && let Some((row, c)) = doc.grid.selected
         {
             let ri = doc.grid.row_at(row);
             let v = doc.meta[i].changes.get(&doc.results[i], ri, c - 1).clone();
@@ -1041,7 +1079,8 @@ fn value_panel(ui: &mut egui::Ui, doc: &mut EditorDoc, t: &Tokens, i: usize) {
     let r = &doc.results[i];
     let value = doc.grid.selected.and_then(|(row, c)| {
         let ri = doc.grid.row_at(row);
-        (c > 0 && ri < r.rows.len() + doc.meta[i].changes.inserts.len()).then(|| doc.meta[i].changes.get(r, ri, c - 1).clone())
+        (c > 0 && ri < r.rows.len() + doc.meta[i].changes.inserts.len())
+            .then(|| r.shown(c - 1, doc.meta[i].changes.get(r, ri, c - 1)).into_owned())
     });
     let body = ui.available_rect_before_wrap();
     ui.painter().rect_filled(body, 0.0, t.editor_bg);
@@ -1082,7 +1121,8 @@ fn record_presentation(ui: &mut egui::Ui, doc: &EditorDoc, t: &Tokens, i: usize)
             }
             p.vline(rr.left() + 180.0, rr.y_range(), egui::Stroke::new(1.0, t.grid_line));
             p.text(pos2(rr.left() + 6.0, rr.center().y), Align2::LEFT_CENTER, &col.name, font.clone(), t.text);
-            let v = changes.get(r, row, ci);
+            let shown = r.shown(ci, changes.get(r, row, ci));
+            let v = shown.as_ref();
             let (txt, color) =
                 if v.is_null() { ("[NULL]".to_string(), t.null_value) } else { (grid::display_value(v, &col.type_name), t.text) };
             p.text(pos2(rr.left() + 186.0, rr.center().y), Align2::LEFT_CENTER, txt, font.clone(), color);
@@ -1095,8 +1135,8 @@ pub fn text_presentation(r: &rbeaver_core::QueryResult, order: &[usize]) -> Stri
     let cell = |v: &rbeaver_core::Value| if v.is_null() { "[NULL]".to_string() } else { v.to_string() };
     let mut widths: Vec<usize> = r.columns.iter().map(|c| c.name.chars().count()).collect();
     for &ri in order {
-        for (ci, v) in r.rows[ri].iter().enumerate() {
-            widths[ci] = widths[ci].max(cell(v).chars().count().min(80));
+        for (ci, v) in r.shown_row(ri).enumerate() {
+            widths[ci] = widths[ci].max(cell(&v).chars().count().min(80));
         }
     }
     let mut out = String::new();
@@ -1110,8 +1150,8 @@ pub fn text_presentation(r: &rbeaver_core::QueryResult, order: &[usize]) -> Stri
     }
     out.push('\n');
     for &ri in order {
-        for (v, w) in r.rows[ri].iter().zip(&widths) {
-            let mut s = cell(v);
+        for (v, w) in r.shown_row(ri).zip(&widths) {
+            let mut s = cell(&v);
             if s.chars().count() > 80 {
                 s = s.chars().take(79).collect::<String>() + "…";
             }

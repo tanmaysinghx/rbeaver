@@ -10,8 +10,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use rbeaver_core::{ConnectionConfig, DriverError, HostKeyPrompt, SshAuth, SshConfig};
+use rbeaver_core::{ConnectionConfig, DriverError, HostKeyPrompt, SshAuth, SshConfig, SshQuestion};
 use russh::client::{self, AuthResult, KeyboardInteractiveAuthResponse};
+use russh::keys::agent::AgentIdentity;
+use russh::keys::agent::client::{AgentClient, AgentStream};
 use russh::keys::known_hosts::{known_host_keys_path, learn_known_hosts_path};
 use russh::keys::{Algorithm, HashAlg, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{ChannelOpenFailure, Disconnect, MethodKind, MethodSet};
@@ -19,7 +21,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::oneshot;
 use tokio::task::JoinSet;
 
-/// Reaching the server and signing in, together.
+/// Reaching one server and signing in, together.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long open connections may take to finish once the tunnel is no longer used.
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(1);
@@ -44,6 +46,11 @@ impl Tunnel {
     /// Sign in to the SSH server and start forwarding. Blocks until the tunnel can be used.
     pub(crate) fn open(cfg: &ConnectionConfig, known_hosts: &Path) -> Result<Self, DriverError> {
         let ssh = cfg.ssh.clone();
+        for (i, hop) in ssh.jumps.iter().enumerate() {
+            if hop.host.trim().is_empty() || hop.user.trim().is_empty() {
+                return Err(fail(format!("jump server {} needs a host and a user name", i + 1)));
+            }
+        }
         if ssh.host.trim().is_empty() {
             return Err(fail("the SSH host isn't set"));
         }
@@ -69,11 +76,11 @@ impl Tunnel {
                     }
                 };
                 runtime.block_on(async move {
-                    let connected = tokio::time::timeout(CONNECT_TIMEOUT, establish(&ssh, known_hosts)).await;
-                    let started = match connected {
-                        Ok(Ok((session, server))) => listen().await.map(|(listener, addr)| (session, server, listener, addr)),
-                        Ok(Err(e)) => Err(e),
-                        Err(_) => Err(fail(format!("no answer from {}:{} within 20 seconds", ssh.host.trim(), ssh.port))),
+                    // the last session forwards to the database, those before it carry the next one
+                    let mut jumps = Vec::new();
+                    let started = match hops(&ssh, &known_hosts, &mut jumps).await {
+                        Ok((session, server)) => listen().await.map(|(listener, addr)| (session, server, listener, addr)),
+                        Err(e) => Err(e),
                     };
                     match started {
                         Ok((session, server, listener, addr)) => {
@@ -184,8 +191,34 @@ impl client::Handler for Client {
 
 type Session = client::Handle<Client>;
 
-/// Connect, check the server's key and sign in.
-async fn establish(ssh: &SshConfig, known_hosts: PathBuf) -> Result<(Session, String), DriverError> {
+/// Connect to the jump servers one through the other, then to the SSH server.
+async fn hops(ssh: &SshConfig, known_hosts: &Path, jumps: &mut Vec<Session>) -> Result<(Session, String), DriverError> {
+    let mut hop_before = String::new();
+    for hop in ssh.jumps.iter().chain([ssh]) {
+        let connecting = establish(hop, &ssh.answers, known_hosts.to_path_buf(), jumps.last(), &hop_before);
+        let connected = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
+            .await
+            .map_err(|_| fail(format!("no answer from {}:{} within 20 seconds", hop.host.trim(), hop.port)))??;
+        if std::ptr::eq(hop, ssh) {
+            return Ok(connected);
+        }
+        jumps.push(connected.0);
+        hop_before = hop.host.trim().to_string();
+    }
+    unreachable!("the chain ends with the SSH server itself")
+}
+
+trait Stream: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send {}
+impl<T: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send> Stream for T {}
+
+/// Connect (through the session `via`, if any), check the server's key and sign in.
+async fn establish(
+    ssh: &SshConfig,
+    answers: &[(String, String)],
+    known_hosts: PathBuf,
+    via: Option<&Session>,
+    via_name: &str,
+) -> Result<(Session, String), DriverError> {
     // known_hosts stores lower-case names
     let (host, port) = (ssh.host.trim().to_lowercase(), ssh.port);
     let known: Vec<PublicKey> = known_host_keys_path(&host, port, &known_hosts)
@@ -203,13 +236,22 @@ async fn establish(ssh: &SshConfig, known_hosts: PathBuf) -> Result<(Session, St
 
     let (refused, server) = (Arc::new(Mutex::new(None)), Arc::new(Mutex::new(String::new())));
     let client = Client { host: host.clone(), port, known, known_hosts, refused: refused.clone(), server: server.clone() };
-    let socket = TcpStream::connect((host.as_str(), port)).await.map_err(|e| fail(format!("can't reach {host}:{port}: {e}")))?;
-    let _ = socket.set_nodelay(true);
+    let socket: Box<dyn Stream> = match via {
+        Some(session) => {
+            let channel = session.channel_open_direct_tcpip(host.as_str(), port.into(), "127.0.0.1", 0).await;
+            Box::new(channel.map_err(|e| fail(format!("{via_name} can't reach {host}:{port}: {e}")))?.into_stream())
+        }
+        None => {
+            let socket = TcpStream::connect((host.as_str(), port)).await.map_err(|e| fail(format!("can't reach {host}:{port}: {e}")))?;
+            let _ = socket.set_nodelay(true);
+            Box::new(socket)
+        }
+    };
     let mut session = client::connect_stream(Arc::new(config), socket, client).await.map_err(|e| {
         let refusal = refused.lock().ok().and_then(|mut r| r.take());
         refusal.unwrap_or_else(|| fail(format!("{host}:{port}: {e}")))
     })?;
-    sign_in(&mut session, ssh).await?;
+    sign_in(&mut session, ssh, answers).await?;
     let server = server.lock().map(|s| s.clone()).unwrap_or_default();
     Ok((session, server))
 }
@@ -218,16 +260,16 @@ fn same_kind(a: &Algorithm, b: &Algorithm) -> bool {
     a == b || (a.clone().is_rsa() && b.clone().is_rsa())
 }
 
-async fn sign_in(session: &mut Session, ssh: &SshConfig) -> Result<(), DriverError> {
+async fn sign_in(session: &mut Session, ssh: &SshConfig, answers: &[(String, String)]) -> Result<(), DriverError> {
     let user = ssh.user.trim();
-    let result = match ssh.auth {
+    let mut result = match ssh.auth {
         SshAuth::Password => {
             let first = session.authenticate_password(user, ssh.password.as_str()).await.map_err(fail)?;
             match first {
                 AuthResult::Failure { remaining_methods, partial_success: false }
                     if remaining_methods.contains(&MethodKind::KeyboardInteractive) =>
                 {
-                    keyboard_interactive(session, user, &ssh.password).await?
+                    keyboard_interactive(session, ssh, Some(&ssh.password), answers).await?
                 }
                 other => other,
             }
@@ -237,11 +279,19 @@ async fn sign_in(session: &mut Session, ssh: &SshConfig) -> Result<(), DriverErr
             let hash = if key.algorithm().is_rsa() { session.best_supported_rsa_hash().await.map_err(fail)?.flatten() } else { None };
             session.authenticate_publickey(user, PrivateKeyWithHashAlg::new(Arc::new(key), hash)).await.map_err(fail)?
         }
+        SshAuth::Agent => agent_sign_in(session, user).await?,
     };
+    // the first step was right and the server wants another: a one-time code, or the password
+    if let AuthResult::Failure { remaining_methods, partial_success: true } = &result
+        && remaining_methods.contains(&MethodKind::KeyboardInteractive)
+    {
+        result = keyboard_interactive(session, ssh, None, answers).await?;
+    }
     match result {
         AuthResult::Success => Ok(()),
-        AuthResult::Failure { partial_success: true, .. } => {
-            Err(fail("the server asks for a second sign-in step, which isn't supported yet"))
+        AuthResult::Failure { partial_success: true, remaining_methods } => {
+            let methods: Vec<&str> = remaining_methods.iter().map(<&str>::from).collect();
+            Err(fail(format!("the server asks for another sign-in step RBeaver doesn't have ({})", methods.join(", "))))
         }
         AuthResult::Failure { remaining_methods, .. } => Err(fail(rejected(ssh, user, &remaining_methods))),
     }
@@ -252,31 +302,121 @@ fn rejected(ssh: &SshConfig, user: &str, accepted: &MethodSet) -> String {
         SshAuth::Password if ssh.password.is_empty() => "no password is set",
         SshAuth::Password => "the server rejected the user name or password",
         SshAuth::PublicKey => "the server rejected the private key",
+        SshAuth::Agent => "the server rejected every key of the SSH agent",
     };
     let methods: Vec<&str> = accepted.iter().map(<&str>::from).collect();
     let hint = if methods.is_empty() { String::new() } else { format!("; the server accepts: {}", methods.join(", ")) };
     format!("{what} (user \"{user}\"){hint}")
 }
 
-/// Many servers offer the password only as "keyboard-interactive" (PAM). Answer that one question; anything else
-/// (a one-time code, a second question) needs the user.
-async fn keyboard_interactive(session: &mut Session, user: &str, password: &str) -> Result<AuthResult, DriverError> {
-    let mut answered = false;
+type Agent = AgentClient<Box<dyn AgentStream + Send + Unpin>>;
+
+/// The running SSH agents: OpenSSH's, and PuTTY's on Windows.
+async fn agents() -> Vec<Agent> {
+    #[cfg(test)]
+    if let Some(stream) = tests::AGENT.lock().unwrap().take() {
+        return vec![AgentClient::connect(stream).dynamic()];
+    }
+    let mut found = Vec::new();
+    #[cfg(windows)]
+    {
+        let pipe = std::env::var("SSH_AUTH_SOCK").ok().filter(|p| p.starts_with(r"\\.\pipe\"));
+        let pipe = pipe.unwrap_or_else(|| r"\\.\pipe\openssh-ssh-agent".into());
+        if let Ok(agent) = AgentClient::connect_named_pipe(pipe).await {
+            found.push(agent.dynamic());
+        }
+        if let Ok(agent) = AgentClient::connect_pageant().await {
+            found.push(agent.dynamic());
+        }
+    }
+    #[cfg(unix)]
+    if let Ok(agent) = AgentClient::connect_env().await {
+        found.push(agent.dynamic());
+    }
+    found
+}
+
+/// Try the agents' keys one after the other.
+async fn agent_sign_in(session: &mut Session, user: &str) -> Result<AuthResult, DriverError> {
+    let mut agents = agents().await;
+    if agents.is_empty() {
+        return Err(fail("no SSH agent is running"));
+    }
+    let mut last = None;
+    for agent in &mut agents {
+        // an agent that is locked or gone doesn't keep the other one from being asked
+        let keys = agent.request_identities().await.unwrap_or_default();
+        for key in keys {
+            let AgentIdentity::PublicKey { key, .. } = key else { continue };
+            let hash = if key.algorithm().is_rsa() { session.best_supported_rsa_hash().await.map_err(fail)?.flatten() } else { None };
+            // servers hang up after a few wrong keys (OpenSSH: 6)
+            let tried = session.authenticate_publickey_with(user, key, hash, agent).await;
+            let result = tried.map_err(|e| fail(format!("the server ended the sign-in while the agent's keys were tried ({e})")))?;
+            if !matches!(result, AuthResult::Failure { partial_success: false, .. }) {
+                return Ok(result);
+            }
+            last = Some(result);
+        }
+    }
+    last.ok_or_else(|| fail("the SSH agent has no keys; add one with ssh-add"))
+}
+
+/// Whether a question is about a code that changes, not the password.
+fn asks_for_code(prompt: &str) -> bool {
+    let p = prompt.to_lowercase();
+    ["code", "otp", "token", "verification", "one-time", "authenticator"].iter().any(|w| p.contains(w))
+}
+
+/// Answer the server's questions: the first hidden one with the password (many servers ask for it only this way, PAM),
+/// the others, such as a one-time code, with what the user answered. Without an answer yet the attempt ends with the
+/// question, and is made again once the user has answered.
+async fn keyboard_interactive(
+    session: &mut Session,
+    ssh: &SshConfig,
+    mut password: Option<&str>,
+    answers: &[(String, String)],
+) -> Result<AuthResult, DriverError> {
+    let user = ssh.user.trim();
+    let question = |prompt: &str, echo: bool, rejected: bool| SshQuestion {
+        user: user.into(),
+        host: ssh.host.trim().into(),
+        port: ssh.port,
+        prompt: prompt.trim().into(),
+        echo,
+        rejected,
+    };
+    let mut used: Option<SshQuestion> = None;
     let mut reply = session.authenticate_keyboard_interactive_start(user, None).await.map_err(fail)?;
     loop {
         let answers = match reply {
             KeyboardInteractiveAuthResponse::Success => return Ok(AuthResult::Success),
             KeyboardInteractiveAuthResponse::Failure { remaining_methods, partial_success } => {
-                return Ok(AuthResult::Failure { remaining_methods, partial_success });
+                return match used {
+                    Some(q) if !partial_success => Err(DriverError::SshQuestion(Box::new(SshQuestion { rejected: true, ..q }))),
+                    _ => Ok(AuthResult::Failure { remaining_methods, partial_success }),
+                };
             }
-            KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => match prompts.as_slice() {
-                [] => vec![],
-                [p] if !p.echo && !answered => {
-                    answered = true;
-                    vec![password.to_string()]
+            KeyboardInteractiveAuthResponse::InfoRequest { prompts, .. } => {
+                let mut out = Vec::new();
+                for p in prompts {
+                    if !p.echo
+                        && !asks_for_code(&p.prompt)
+                        && let Some(password) = password.take()
+                    {
+                        out.push(password.to_string());
+                        continue;
+                    }
+                    let q = question(&p.prompt, p.echo, false);
+                    // asked again in the same attempt: the answer was wrong
+                    let again = used.as_ref().is_some_and(|u| u.key() == q.key());
+                    match answers.iter().find(|(key, _)| *key == q.key()) {
+                        Some((_, answer)) if !again => out.push(answer.clone()),
+                        _ => return Err(DriverError::SshQuestion(Box::new(SshQuestion { rejected: again, ..q }))),
+                    }
+                    used = Some(q);
                 }
-                [p, ..] => return Err(fail(format!("the server asks \"{}\", which isn't supported yet", p.prompt.trim()))),
-            },
+                out
+            }
         };
         reply = session.authenticate_keyboard_interactive_respond(answers).await.map_err(fail)?;
     }

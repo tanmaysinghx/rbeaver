@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 use egui::{Align2, Key, KeyboardShortcut, Modifiers, Rect, Sense, Stroke, Vec2, pos2};
+use rbeaver_core::ConnectionType;
 use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::{fonts, theme};
 use serde::{Deserialize, Serialize};
@@ -12,7 +13,7 @@ use crate::dialogs::{self, Dialog};
 use crate::fit;
 use crate::state::{Action, AppState, ExecMode, Tab};
 use crate::workbench::Workbench;
-use crate::{ai_chat, editor, er, files_view, menus, navigator, routine, splash, table, workbench};
+use crate::{ai_chat, editor, er, files_view, menus, navigator, palette, routine, splash, table, workbench};
 
 /// Editors restored on the next start: their script files.
 const SCRIPTS_KEY: &str = "rbeaver-open-scripts";
@@ -59,6 +60,7 @@ impl RBeaverApp {
         }
         // the window is already the splash: run it, so that it becomes the main window again
         state.show_splash |= splash::has_window();
+        state.check_for_updates(false, &cc.egui_ctx);
         let demo = std::env::args().any(|a| a == "--demo");
         Self::with_state(cc, state, demo)
     }
@@ -118,6 +120,15 @@ impl RBeaverApp {
                 hit.map(|p| i.events.remove(p)).is_some()
             })
         };
+        if ctx.memory(|m| m.has_focus(ai_chat::prompt_id())) && pressed(sc(cmd, Key::Enter)) {
+            ai_chat::send(&mut self.state, ctx);
+        }
+        if pressed(sc(cmd, Key::Num3)) {
+            palette::open(&mut self.state);
+        }
+        if pressed(sc(cmd, Key::I)) {
+            self.state.actions.push(Action::ShowAi);
+        }
         let editor = self.state.active_editor;
         if let Some(id) = editor {
             if pressed(sc(cmd, Key::Enter)) {
@@ -135,7 +146,7 @@ impl RBeaverApp {
             if pressed(sc(cmd | Modifiers::SHIFT, Key::F)) {
                 editor::format_sql(&mut self.state, id);
             }
-            if let Some(conn) = self.state.editors.get(&id).and_then(|d| d.conn.clone()) {
+            if let Some(conn) = self.state.active_conn.clone() {
                 // DBeaver 26.3 lists Ctrl+4 / Ctrl+8; Ctrl+Alt+C / R are the long-standing DBeaver bindings
                 if pressed(sc(cmd | Modifiers::ALT, Key::C)) || pressed(sc(cmd, Key::Num4)) {
                     self.state.commit(&conn);
@@ -215,6 +226,10 @@ impl RBeaverApp {
                     let id = self.state.new_er_tab(conn, schema);
                     self.wb.push(Tab::Er(id));
                 }
+                Action::ShowAi => {
+                    self.wb.show_view(Tab::AiChat);
+                    self.state.ai.focus_input = true;
+                }
                 Action::CloseTab(tab) => {
                     self.wb.close(tab);
                     match tab {
@@ -227,7 +242,9 @@ impl RBeaverApp {
                             }
                         }
                         Tab::Table(id) => {
-                            self.state.tables.remove(&id);
+                            if let Some(doc) = self.state.tables.remove(&id).and_then(|t| t.data) {
+                                self.state.editors.remove(&doc);
+                            }
                         }
                         Tab::Routine(id) => {
                             self.state.routines.remove(&id);
@@ -273,14 +290,7 @@ impl eframe::App for RBeaverApp {
         if splash::show_window(ui, &mut self.state) {
             return;
         }
-        match self.wb.active() {
-            Some(Tab::Editor(id)) => self.state.active_editor = Some(id),
-            Some(_) | None => {
-                if self.state.active_editor.is_some_and(|id| !self.wb.editors.contains(&Tab::Editor(id))) {
-                    self.state.active_editor = None;
-                }
-            }
-        }
+        self.state.follow_tab(self.wb.active(), &self.wb.editors);
         self.shortcuts(&ctx);
         let t = theme::tokens(&ctx);
 
@@ -303,9 +313,13 @@ impl eframe::App for RBeaverApp {
             workbench::show(ui, &mut self.state, &mut self.wb);
         });
 
+        palette::show(&ctx, &mut self.state, &mut self.wb);
         dialogs::show(&ctx, &mut self.state);
         toast(&ctx, &mut self.state);
         self.apply_actions(&ctx);
+        if std::mem::take(&mut self.state.quit) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
         if !splash::has_window() {
             splash::show_overlay(&ctx, &mut self.state);
         }
@@ -406,6 +420,33 @@ fn tb(
     resp
 }
 
+/// DBeaver's tinted "Update" button at the right end of the toolbar, shown while a new release is waiting.
+fn update_button(ui: &mut egui::Ui, s: &mut AppState, w: f32) {
+    let t = theme::tokens(ui.ctx());
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), Sense::click());
+    let resp = resp.on_hover_text(format!("RBeaver {} is available", s.update.as_ref().map_or("", |r| r.version.as_str())));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Update"));
+    let p = ui.painter();
+    p.rect_filled(rect, 0.0, t.grid_row_selected);
+    icons::paint(p, Rect::from_center_size(pos2(rect.left() + 13.0, rect.center().y), Vec2::splat(16.0)), Icon::Download, t.accent);
+    p.text(pos2(rect.left() + 28.0, rect.center().y), Align2::LEFT_CENTER, "Update", egui::FontId::proportional(fonts::UI_SIZE), t.text);
+    let arrow = Rect::from_min_max(pos2(rect.right() - 22.0, rect.top()), rect.max);
+    icons::paint(p, Rect::from_center_size(arrow.center(), Vec2::splat(12.0)), Icon::ChevronDown, t.text);
+    let menu = ui.interact(arrow, ui.id().with("update-menu"), Sense::click());
+    if resp.clicked() {
+        s.dialog = Some(Dialog::Update);
+    }
+    egui::Popup::menu(&menu).show(|ui| {
+        ui.set_min_width(180.0);
+        if ui.button("What's new…").clicked() {
+            s.dialog = Some(Dialog::Update);
+        }
+        if ui.button("Skip this version").clicked() {
+            s.skip_update();
+        }
+    });
+}
+
 fn grip(ui: &mut egui::Ui) {
     let t = theme::tokens(ui.ctx());
     let (r, _) = ui.allocate_exact_size(Vec2::new(8.0, 30.0), Sense::hover());
@@ -424,7 +465,7 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
     ui.horizontal_centered(|ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         let editor = s.active_editor;
-        let current = editor.and_then(|id| s.editors.get(&id)).and_then(|d| d.conn.clone());
+        let current = s.active_conn.clone();
         let target = current.clone().or_else(|| s.nav_selected.as_ref().and_then(|k| k.split('/').next().map(str::to_owned)));
         let target_connected = target.as_deref().is_some_and(|c| s.is_connected(c));
 
@@ -433,8 +474,9 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
         let font = egui::FontId::proportional(fonts::UI_SIZE);
         let name = current.as_deref().and_then(|c| s.connection(c)).map(|c| c.name.clone()).unwrap_or_else(|| "N/A".into());
         let text_w = |txt: &str| ui.painter().layout_no_wrap(txt.to_owned(), font.clone(), t.text).size().x;
+        let update_w = if s.update.is_some() { 26.0 + 8.0 + text_w("Update") + 24.0 } else { 0.0 };
         let fit::MainToolbar { ai, dashboard, tx_tools, captions, find, name_w } =
-            fit::main_toolbar(ui.available_width(), text_w("SQL"), text_w("Commit") + text_w("Rollback"), text_w(&name));
+            fit::main_toolbar(ui.available_width() - update_w, text_w("SQL"), text_w("Commit") + text_w("Rollback"), text_w(&name));
 
         grip(ui);
         if tb(
@@ -475,7 +517,14 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
         }
         separator(ui);
         if ai {
-            tb(ui, Icon::Ai, t.accent, None, "AI assistant", false, Some(&mut |_ui: &mut egui::Ui| {}));
+            let mut settings = false;
+            let menu = &mut |ui: &mut egui::Ui| settings = ui.button("AI settings…").clicked();
+            if tb(ui, Icon::Ai, t.accent, None, "AI assistant (Ctrl+I)", true, Some(menu)).clicked() {
+                s.actions.push(Action::ShowAi);
+            }
+            if settings {
+                s.dialog = Some(Dialog::ai_settings(s));
+            }
             separator(ui);
         }
         if tb(
@@ -560,7 +609,15 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
         let enabled = editor.is_some();
         let g = fit::elided(ui.painter(), &name, font, if enabled { t.text } else { t.text_muted }, name_w);
         let (cr, cresp) = ui.allocate_exact_size(Vec2::new(g.size().x + 54.0, 30.0), if enabled { Sense::click() } else { Sense::hover() });
-        if cresp.hovered() && enabled {
+        let kind = current.as_deref().and_then(|c| s.connection(c)).map(|c| c.conn_type).unwrap_or_default();
+        let tint = match kind {
+            ConnectionType::Prod => Some(t.conn_prod),
+            ConnectionType::Test => Some(t.conn_test),
+            ConnectionType::Dev => None,
+        };
+        if let Some(c) = tint {
+            ui.painter().rect_filled(cr, t.radius, c);
+        } else if cresp.hovered() && enabled {
             ui.painter().rect_filled(cr, t.radius, t.elevated);
         }
         let engine = current.as_deref().map(|c| s.engine_of(c));
@@ -576,7 +633,7 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
             Icon::ChevronDown,
             t.text,
         );
-        let cresp = cresp.on_hover_text(format!("Active datasource (connection) of this script: {name}"));
+        let cresp = cresp.on_hover_text(format!("Active datasource (connection) of this script: {name} ({})", kind.label()));
         egui::Popup::menu(&cresp).show(|ui| {
             ui.set_min_width(260.0);
             for c in &s.connections {
@@ -586,7 +643,8 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
                 }
             }
         });
-        if let (Some(c), Some(id)) = (chosen, editor) {
+        // a table or diagram belongs to its connection; only a script can be moved to another
+        if let (Some(c), Some(Tab::Editor(id))) = (chosen, s.front) {
             if let Some(d) = s.editors.get_mut(&id) {
                 d.conn = Some(c.clone());
             }
@@ -601,6 +659,9 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
         }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if s.update.is_some() {
+                update_button(ui, s, update_w);
+            }
             ui.add_space(8.0);
             let wide = ctx.memory(|m| m.has_focus(egui::Id::new("search-objects"))) || !s.nav_filter.is_empty();
             let edit = egui::TextEdit::singleline(&mut s.nav_filter)

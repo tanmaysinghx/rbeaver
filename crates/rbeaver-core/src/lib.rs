@@ -6,23 +6,30 @@
 //! * [`result`] — values, columns and result sets returned by drivers.
 //! * [`sql`] — SQL tokenizer (for highlighting) and statement splitting (Ctrl+Enter / Alt+X).
 
+pub mod compare;
 pub mod complete;
 pub mod config;
 pub mod connection;
 pub mod dbeaver;
+pub mod ddl;
 pub mod driver;
 pub mod edit;
 pub mod export;
 pub mod format;
+pub mod guard;
 pub mod history;
+pub mod mask;
+pub mod plan;
 pub mod result;
 pub mod scripts;
 pub mod sql;
+pub mod testdata;
 
 pub use connection::{
-    CertCheck, ConnectionConfig, Engine, OracleConfig, OracleConnect, OracleRole, SshAuth, SshConfig, SslConfig, SslMode,
+    CertCheck, ConnectionConfig, ConnectionType, Engine, OracleConfig, OracleConnect, OracleRole, SshAuth, SshConfig, SslConfig, SslMode,
 };
 pub use driver::{
-    ColumnInfo, Driver, DriverError, ForeignKey, HostKeyPrompt, IndexInfo, ObjectKind, ObjectNode, RoutineInfo, RoutineParam, TableInfo,
+    ColumnInfo, Driver, DriverError, ForeignKey, HostKeyPrompt, IndexInfo, ObjectKind, ObjectNode, RoutineInfo, RoutineParam, SshQuestion,
+    TableInfo,
 };
 pub use result::{Column, QueryResult, Value};

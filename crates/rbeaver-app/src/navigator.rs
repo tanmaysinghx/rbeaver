@@ -2,12 +2,14 @@
 //! engine badges, context menus and double-click to open data.
 
 use egui::{Color32, Rect, RichText, Sense, Vec2, pos2};
-use rbeaver_core::{ConnectionConfig, Engine, ObjectKind, ObjectNode};
+use rbeaver_core::{ConnectionConfig, ConnectionType, Engine, ObjectKind, ObjectNode};
 use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::{Tokens, fonts, theme};
 
+use crate::compare::{CompareForm, Place};
 use crate::dialogs::Dialog;
 use crate::fit::elided;
+use crate::mock_data::MockForm;
 use crate::state::{Action, AppState, ConnState};
 
 /// DBeaver's tree metrics (measured from the 26.3 reference).
@@ -22,11 +24,34 @@ enum NavAction {
     Refresh(String),
     Edit(String),
     Delete(String),
+    Share(String),
     NewScript(String),
-    OpenData { conn: String, schema: Option<String>, table: String },
-    OpenTable { conn: String, schema: Option<String>, table: String },
-    OpenRoutine { conn: String, schema: Option<String>, name: String },
-    OpenEr { conn: String, schema: Option<String> },
+    OpenData {
+        conn: String,
+        schema: Option<String>,
+        table: String,
+    },
+    OpenTable {
+        conn: String,
+        schema: Option<String>,
+        table: String,
+    },
+    OpenRoutine {
+        conn: String,
+        schema: Option<String>,
+        name: String,
+    },
+    OpenEr {
+        conn: String,
+        schema: Option<String>,
+    },
+    MockData {
+        conn: String,
+        schema: Option<String>,
+        table: String,
+    },
+    /// Schemas, or the data of `table` when it is named.
+    Compare(Place),
 }
 
 pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
@@ -118,7 +143,7 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
             if resp.double_clicked() && state.is_none() {
                 actions.push(NavAction::Connect(key.clone()));
             }
-            conn_menu(&resp, &c, state.is_some(), &mut actions);
+            conn_menu(&resp, &c, state.is_some(), !s.settings.team_file.is_empty(), &mut actions);
             if !open {
                 continue;
             }
@@ -176,6 +201,11 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
             NavAction::OpenTable { conn, schema, table } => s.actions.push(Action::OpenTable { conn, schema, table }),
             NavAction::OpenRoutine { conn, schema, name } => s.actions.push(Action::OpenRoutine { conn, schema, name }),
             NavAction::OpenEr { conn, schema } => s.actions.push(Action::OpenEr { conn, schema }),
+            NavAction::Share(id) => s.share_with_team(&id),
+            NavAction::Compare(p) => s.dialog = Some(Dialog::Compare(Box::new(CompareForm::new(!p.table.is_empty(), p)))),
+            NavAction::MockData { conn, schema, table } => {
+                s.dialog = Some(Dialog::MockData(MockForm { conn, schema, table, rows: 100 }));
+            }
         }
     }
 }
@@ -200,7 +230,7 @@ fn on_chevron(resp: &egui::Response, depth: usize) -> bool {
     resp.interact_pointer_pos().is_some_and(|p| (x0..x0 + 18.0).contains(&p.x))
 }
 
-fn conn_menu(resp: &egui::Response, c: &ConnectionConfig, connected: bool, actions: &mut Vec<NavAction>) {
+fn conn_menu(resp: &egui::Response, c: &ConnectionConfig, connected: bool, has_team: bool, actions: &mut Vec<NavAction>) {
     resp.context_menu(|ui| {
         if connected {
             if ui.button("Disconnect").clicked() {
@@ -218,9 +248,15 @@ fn conn_menu(resp: &egui::Response, c: &ConnectionConfig, connected: bool, actio
         if connected && c.engine.is_file_based() && ui.button("ER diagram").clicked() {
             actions.push(NavAction::OpenEr { conn: c.id.clone(), schema: None });
         }
+        if connected && c.engine.is_file_based() && ui.button("Compare schemas…").clicked() {
+            actions.push(NavAction::Compare(Place { conn: c.id.clone(), ..Default::default() }));
+        }
         ui.separator();
         if ui.add(egui::Button::new("Edit connection…").shortcut_text("F4")).clicked() {
             actions.push(NavAction::Edit(c.id.clone()));
+        }
+        if has_team && !c.team && ui.button("Share with team").clicked() {
+            actions.push(NavAction::Share(c.id.clone()));
         }
         if ui.button("Delete").clicked() {
             actions.push(NavAction::Delete(c.id.clone()));
@@ -292,6 +328,21 @@ fn node_rows(
             if ui.button("ER diagram").clicked() {
                 actions.push(NavAction::OpenEr { conn: c.id.clone(), schema: schema.map(str::to_string) });
             }
+            if node.kind == ObjectKind::Table {
+                if ui.button("Compare data…").clicked() {
+                    actions.push(NavAction::Compare(Place {
+                        conn: c.id.clone(),
+                        schema: schema.map(str::to_string),
+                        table: node.name.clone(),
+                    }));
+                }
+                // made-up rows have no business in production
+                let allowed = !c.read_only && c.conn_type != ConnectionType::Prod;
+                let button = ui.add_enabled(allowed, egui::Button::new("Generate mock data…"));
+                if button.on_disabled_hover_text("Not on read-only and production connections").clicked() {
+                    actions.push(NavAction::MockData { conn: c.id.clone(), schema: schema.map(str::to_string), table: node.name.clone() });
+                }
+            }
             ui.separator();
             if ui.button("Copy name").clicked() {
                 ui.ctx().copy_text(node.name.clone());
@@ -318,6 +369,9 @@ fn node_rows(
         resp.context_menu(|ui| {
             if ui.button("ER diagram").clicked() {
                 actions.push(NavAction::OpenEr { conn: c.id.clone(), schema: Some(node.name.clone()) });
+            }
+            if ui.button("Compare schemas…").clicked() {
+                actions.push(NavAction::Compare(Place { conn: c.id.clone(), schema: Some(node.name.clone()), ..Default::default() }));
             }
             if ui.button("Copy name").clicked() {
                 ui.ctx().copy_text(node.name.clone());

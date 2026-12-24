@@ -246,6 +246,7 @@ ICONS = {
     "file": "M4 2 H9.5 L12.5 5 V14 H4 Z M9.5 2 V5 H12.5",
     "terminal": "M2 3 H14 V13 H2 Z M4.5 6 L6.5 8 L4.5 10 M8 10.5 H11",
     "history": "M8 2.5 A5.5 5.5 0 1 1 2.6 6.8 M2.5 2.5 V6.5 H6.5 M8 5 V8.5 L10.5 10",
+    "download": "M8 2.5 V10 M5 7.5 L8 10.5 L11 7.5 M3 13.5 H13",
     "dots": "M3.5 8 H3.6 M8 8 H8.1 M12.5 8 H12.6",
 }
 
@@ -897,6 +898,181 @@ def host_key_dialog(b: B, mode, x, y):
     button(b, r, "Yes", primary=True)
 
 
+def ssh_question_dialog(b: B, mode, x, y):
+    """What an SSH server asks during sign-in besides the password, in its own words. After a wrong answer the same
+    dialog has "The server didn't accept the answer. Try again." in red above the question."""
+    outer, dlg = scrim_dialog(b, mode, x, y, f"SSH sign-in — {mode}", 460, 240)
+    dialog_header(b, dlg, "SSH sign-in", "deploy@bastion.internal:22")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=10)
+    field(b, body, "Verification code:", "••••••", focus=True)
+    dialog_footer(b, dlg, left=(), right=(("Cancel", False), ("OK", True)))
+    return outer
+
+
+def dangerous_query_dialog(b: B, mode, x, y):
+    """Before DELETE / UPDATE without WHERE, TRUNCATE and DROP. The red line only for production connections; "No" and
+    Esc run nothing. In the main toolbar the active connection has the same colour (conn_prod, or conn_test)."""
+    outer, dlg = scrim_dialog(b, mode, x, y, f"Confirm query execution — {mode}", 560, 290)
+    dialog_header(b, dlg, "Confirm query execution", "prod-postgres")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=8)
+    note = b.frame(body, "production", sh="fill", h=34, fill="conn_prod", radius="r", layout="horizontal", pad=[0, 8, 0, 8],
+                   cross="center")
+    b.text(note, "This is a production connection.", size=12.5)
+    b.text(body, "DELETE without a WHERE clause removes every row of orders.", size=12.5)
+    b.text(body, "About 1,204,331 rows.", size=11.5, color="text_muted")
+    b.text(body, "Are you sure you want to continue?", size=12.5)
+    r = b.frame(body, "buttons", sh="fill", sv="hug", layout="horizontal", gap=8, main="max")
+    button(b, r, "No")
+    button(b, r, "Yes", primary=True)
+    return outer
+
+
+def update_dialog(b: B, mode, x, y):
+    """Opened by "Update" at the right end of the main toolbar (shown only while a new release waits, as in
+    light-menu-08-help) and by Help > Check for Updates. A progress bar replaces nothing, it appears under the notes.
+    Installed on Windows / AppImage: "Update and restart"; macOS: "Download"; other copies: "Open download page"."""
+    outer, dlg = scrim_dialog(b, mode, x, y, f"Update available — {mode}", 640, 420)
+    dialog_header(b, dlg, "Update available", "RBeaver 0.2.0 · you have 0.1.0")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=8)
+    for line in ("Release notes, as published on GitHub.",):
+        b.text(body, line, size=12.5)
+    dialog_footer(b, dlg, left=("Skip this version",), right=(("Later", False), ("Update and restart", True)))
+    return outer
+
+
+def find_actions(b: B, mode, x, y):
+    """Ctrl+3, DBeaver's "Find Actions": a popup under the toolbar. Results in three groups (Commands, Tables, Scripts),
+    best match first; arrows move, Enter runs, Esc or a click outside closes. Tables show their connection at the right,
+    commands their shortcut."""
+    outer = b.frame(None, f"Find Actions — {mode}", w=1920, h=1080, x=x, y=y, fill="app_bg")
+    b.set_mode(outer, mode)
+    workspace_min(b, outer, mode)
+    pop = dbv_box(b, outer, "Find Actions", 680, 80, 560, 190, fill="panel", stroke="border")
+    inp = dbv_box(b, pop, "Query", 8, 8, 544, 24, fill="input_bg", stroke="input_border")
+    dbv_t(b, inp, "or", 6, 12)
+    rows = (("Commands", None, None), ("Format SQL", "play", "Shift+Ctrl+F"), ("Tables", None, None),
+            ("orders", "table", "demo-shop.sqlite"), ("order_items", "table", "demo-shop.sqlite"))
+    for i, (label, icon, detail) in enumerate(rows):
+        row = dbv_box(b, pop, label, 8, 40 + i * 24, 544, 22, fill="selection" if i == 1 else None)
+        if icon:
+            dbv_icon(b, row, icon, 7, 4, "accent", size=14)
+            dbv_t(b, row, detail, 420, 11, color="text_muted")
+        dbv_t(b, row, label, 28 if icon else 0, 11, size=UI if icon else 11.5, color="text" if icon else "text_secondary")
+    return outer
+
+
+def execution_plan(b: B, mode, x, y):
+    """Shift+Ctrl+E: the result tab "Execution plan - 1" shows a tree in place of the grid ("Text" shows the raw answer).
+    Columns without numbers on an engine are left out. The bar under a cost is the step's own share of the plan; steps from
+    25 % are in the warning colour, from 50 % in the danger colour, and full table scans are never plain. Advice below."""
+    outer = b.frame(None, f"Execution plan — {mode}", w=1920, h=1080, x=x, y=y, fill="app_bg")
+    b.set_mode(outer, mode)
+    workspace_min(b, outer, mode)
+    pane = dbv_box(b, outer, "Execution plan", 480, 620, 1000, 200, fill="panel", stroke="border")
+    head = dbv_box(b, pane, "header", 0, 0, 1000, 22, fill="elevated")
+    cols = ((8, "Operation"), (420, "Details"), (780, "Cost"), (890, "Rows"), (930, "Time, ms"))
+    for cx, label in cols:
+        dbv_t(b, head, label, cx, 11)
+    rows = ((0, "Hash Join", "Hash Cond: (o.customer_id = c.id)", "52.19", "40", 14, "accent", "text"),
+            (1, "Seq Scan on orders o", "Filter: (status = 'new')", "45.00", "40", 86, "danger", "danger"),
+            (1, "Hash", "", "1.04", "4", 2, "accent", "text"))
+    for i, (depth, op, detail, cost, n, bar, heat, fg) in enumerate(rows):
+        row = dbv_box(b, pane, op, 0, 22 + i * 22, 1000, 22)
+        dbv_t(b, row, op, 8 + depth * 18, 11, color=fg)
+        dbv_t(b, row, detail, 420, 11, color="text_secondary")
+        dbv_t(b, row, cost, 775, 11, color=fg)
+        dbv_t(b, row, n, 900, 11, color=fg)
+        b.rect(row, bar, 2, heat, x=816 - bar, y=18)
+    dbv_t(b, pane, "Every row of orders is read. An index on (status) may help.", 8, 110, color="text_secondary")
+    return outer
+
+
+def ai_settings_dialog(b: B, mode, x, y):
+    """Opened by the gear in the AI Chat view, by "Set up AI assistant…" and by the ▾ of the toolbar's AI button.
+    "Turn off AI" shows only once it is set up."""
+    outer, dlg = scrim_dialog(b, mode, x, y, f"AI settings — {mode}", 560, 400)
+    dialog_header(b, dlg, "AI settings", "Claude, by Anthropic")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=10)
+    field(b, body, "API key", "Saved in the OS keychain", placeholder=True)
+    b.text(body, "Without a key, RBeaver uses your “ant auth login” sign-in or the ANTHROPIC_API_KEY variable.",
+           size=11.5, color="text_muted")
+    field(b, body, "Model", "Claude Opus 5.6  ▾", w=220)
+    checkbox(b, body, "Send table and column names with new conversations")
+    for line in ("Your questions, and any query you attach with its error message, go to Anthropic and are",
+                 "billed to your account. Rows and passwords are never sent. SQL from the assistant is never",
+                 "run by itself."):
+        b.text(body, line, size=12, color="text_secondary")
+    dialog_footer(b, dlg, left=("Turn off AI",), right=(("Cancel", False), ("Save", True)))
+    return outer
+
+
+def mock_data_dialog(b: B, mode, x, y):
+    """DBeaver's "Generate mock data", from the context menu of a table (between "ER diagram" and the separator).
+    The menu item is disabled on read-only and production connections."""
+    outer, dlg = scrim_dialog(b, mode, x, y, f"Generate mock data — {mode}", 520, 280)
+    dialog_header(b, dlg, "Generate mock data", "orders · Sample Database")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=10)
+    field(b, body, "Number of rows", "100", w=80)
+    for line in ("Adds made-up rows that suit the column names and types. Foreign keys point to",
+                 "rows that exist. Either every row is added or none."):
+        b.text(body, line, size=12, color="text_secondary")
+    dialog_footer(b, dlg, left=(), right=(("Cancel", False), ("Generate", True)))
+    return outer
+
+
+def compare_dialog(b: B, mode, x, y, data=False):
+    """DBeaver's Compare, in one dialog. "Compare schemas…" is in the context menu of a schema (of the connection for
+    SQLite), "Compare data…" in that of a table, both after "ER diagram". Changes that can lose data or fail are red;
+    those that drop a table or column start unticked. "Open script" opens an SQL editor on the target, it runs nothing."""
+    title = "Compare data" if data else "Compare schemas"
+    outer, dlg = scrim_dialog(b, mode, x, y, f"{title} — {mode}", 660, 460)
+    dialog_header(b, dlg, title, "What has to change in the target to make it like the source")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=10)
+    for side, conn in (("Source", "dev-postgres"), ("Target", "prod-postgres")):
+        r = b.frame(body, side, sh="fill", sv="hug", layout="horizontal", gap=8, cross="center")
+        b.text(r, side, size=12, color="text_secondary")
+        field(b, r, "", f"{conn}  ▾", w=170)
+        field(b, r, "", "public  ▾", w=130)
+        if data:
+            field(b, r, "", "orders  ▾", w=150)
+    button(b, body, "Compare")
+    if data:
+        b.text(body, "3 to add, 1 to change, 2 only in the target, 40 equal.", size=12.5)
+        checkbox(b, body, "Delete the rows that are only in the target", False)
+    else:
+        b.text(body, "customers", size=12.5, weight=W_SEMI)
+        checkbox(b, body, "Add column phone text")
+        checkbox(b, body, "Drop column fax", False)
+        b.text(body, "Red: can lose data, or fail because of existing rows. Checks, triggers and views aren't compared.",
+               size=11.5, color="text_muted")
+    dialog_footer(b, dlg, left=(), right=(("Cancel", False), ("Open script", True)))
+    return outer
+
+
+def git_dialog(b: B, mode, x, y, history=False):
+    """"Commit…" and "Show in History" (EGit's names) in the context menu of the Scripts folder in the Files view; the
+    history also of one script, where "Open this version" opens it in a new editor. Without a repository there is only
+    "Create Git repository"."""
+    title = "History" if history else "Commit changes"
+    outer, dlg = scrim_dialog(b, mode, x, y, f"{title} — {mode}", 860, 400 if history else 520)
+    dialog_header(b, dlg, title, "Report.sql" if history else "Scripts")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=10)
+    r = b.frame(body, "split", sh="fill", h=320 if not history else 240, layout="horizontal", gap=8)
+    lst = b.frame(r, "list", w=270, sv="fill", layout="vertical", gap=6)
+    if history:
+        b.text(lst, "Add the report", size=12.5)
+        b.text(lst, "2026-12-24 20:12 · Asha", size=11, color="text_muted")
+    else:
+        checkbox(b, lst, "Report.sql   new")
+    diff = b.frame(r, "diff", sh="fill", sv="fill", fill="editor_bg", stroke="border", layout="vertical", pad=6)
+    b.text(diff, "+SELECT 1;", size=12, color="success")
+    if not history:
+        field(b, body, "Commit message", "Add the report")
+    dialog_footer(b, dlg, left=(), right=(("Close", False), ("Open this version", True)) if history else
+                  (("Cancel", False), ("Commit", True)))
+    return outer
+
+
 def oracle_settings(b: B, mode, x, y, kind="Basic"):
     """DBeaver's Oracle page: Connection Type (Basic / TNS / Custom) decides the fields above the sign-in block.
     No SSL tab: TLS is chosen in the TNS entry or the custom connect string (tcps). SSH is offered for Basic only."""
@@ -948,6 +1124,8 @@ def connection_settings(b: B, mode, x, y, tab="Main"):
         r = b.frame(body, "r4", sh="fill", sv="hug", layout="horizontal", gap=24)
         checkbox(b, r, "Save password in OS keychain", True)
         checkbox(b, r, "Show all databases", False)
+        r = b.frame(body, "r5", sh="fill", sv="hug", layout="horizontal", gap=12, cross="center")
+        field(b, r, "Connection type", "Production  ▾", w=180)  # Development / Test / Production; Production ticks read-only
         checkbox(b, r, "Read-only connection", True)
         url = b.frame(body, "url", sh="fill", h=30, fill="app_bg", radius="r", layout="horizontal",
                       pad=[0, 10, 0, 10], gap=8, cross="center")
@@ -956,8 +1134,9 @@ def connection_settings(b: B, mode, x, y, tab="Main"):
                color="text_secondary")
     elif tab == "SSH":
         # reference: light-17-connect-ssh-tab, light-18-connect-ssh-auth-methods. "+ SSH" at the right of the tab row
-        # adds this tab, the x on the tab removes it. Password shows one "Password" field instead of the key fields.
-        # Not built yet: Agent, "Jump servers", "Advanced settings", variables, the documentation link.
+        # adds this tab, the x on the tab removes it. Password shows one "Password" field instead of the key fields, Agent
+        # shows none. "Jump servers" opens to the same fields for each server, in the order they are gone through.
+        # Not built yet: "Advanced settings", variables, the documentation link.
         b.text(body, "Settings", size=12, weight=W_SEMI)
         r = b.frame(body, "r1", sh="fill", sv="hug", layout="horizontal", gap=12)
         field(b, r, "Host/IP:", "bastion.internal", mono=True)
@@ -968,6 +1147,7 @@ def connection_settings(b: B, mode, x, y, tab="Main"):
         r = b.frame(body, "r2", sh="fill", sv="hug", layout="horizontal", gap=12, cross="center")
         field(b, r, "Passphrase:", "••••••••")
         checkbox(b, r, "Save credentials", True)
+        b.text(body, "▸  Jump servers", size=12.5)
         button(b, body, "Test tunnel configuration")
     else:  # SSL
         checkbox(b, body, "Use SSL", True)
@@ -997,61 +1177,61 @@ COLUMNS = [
 ]
 
 
-def table_editor(b: B, mode, x, y):
-    root, body = shell(b, None, f"Table editor — orders — {mode}", mode, x, y, pending=0, manual=False)
+def table_editor(b: B, mode, x, y, section="Columns"):
+    """references: light-02-table-editor, light-03-table-ddl, light-04-table-indexes. "Data" holds the results grid of the
+    SQL editor, "Diagram" the ER diagram with this table selected. New rows have the colour of changed cells, deleted
+    ones that of deleted cells, until the script "Save" opens was run. The pencil-like "Create New …" and the bin are on
+    for Columns and Foreign Keys, off on read-only connections.
+    Not built: Table Description, Triggers, Virtual, Length, Auto Increment, Description (the drivers don't read them)."""
+    root, body = shell(b, None, f"Table editor — orders / {section} — {mode}", mode, x, y, pending=0, manual=False)
     navigator(b, body)
     center = b.frame(body, "Editor area", sh="fill", sv="fill", layout="vertical", fill="editor_bg")
     tabs_strip(b, center, [("Script-1.sql", False, "file", "prod-postgres"),
                            ("orders", True, "table", "shop.public", True)], name="Editor tabs")
-    head = b.frame(center, "object header", sh="fill", h=48, fill="panel", stroke="border", sides="b",
-                   layout="horizontal", pad=[0, 16, 0, 16], gap=10, cross="center")
-    b.icon(head, "table", color="icon_table")
-    b.text(head, "public.orders", size=15, weight=W_SEMI)
-    b.text(head, "612,048 rows · 148 MB · owner app", size=12, color="text_secondary", sh="fill")
-    button(b, head, "Save", primary=True, icon="save")
-    button(b, head, "Revert")
-    tabs_strip(b, center, [(t, t == "Columns") for t in ("Properties", "Data", "Columns", "Keys", "Indexes",
-                                                          "Foreign keys", "DDL", "ER Diagram")],
-               h=32, name="object tabs")
-    cols = [("#", "", 44, "right"), ("Column", "", 200, "left"), ("Data type", "", 180, "left"),
-            ("Not null", "", 90, "left"), ("Default", "", 260, "left"), ("Key", "", 200, "left")]
-    g = b.frame(center, "Columns", sh="fill", sv="fill", layout="vertical")
-    hd = b.frame(g, "header", h=30, sh="fill", fill="grid_header", stroke="border", sides="b",
-                 layout="horizontal", cross="center")
-    for n, _, w, _a in cols:
-        c = b.frame(hd, n, w=w, h=30, stroke="grid_line", sides="r", layout="horizontal", pad=[0, 8, 0, 8],
+    tabs_strip(b, center, [("Properties", True, "table"), ("Data", False, "grid"), ("Diagram", False, "schema")],
+               h=33, name="object pages", fill="app_bg")
+    props = b.frame(center, "properties", sh="fill", h=40, fill="app_bg", layout="horizontal", pad=[0, 6, 0, 6], gap=8,
                     cross="center")
-        b.text(c, n, size=12, weight=W_SEMI)
-    for i, (n, typ, nn, dflt, key, new) in enumerate(COLUMNS):
-        r = b.frame(g, n, h=26, sh="fill", fill="pending" if new else ("grid_alt" if i % 2 else None),
-                    stroke="grid_line", sides="b", layout="horizontal", cross="center")
-        vals = [str(i + 1), n, typ, "", dflt, key]
-        for j, ((cn, _, w, _a), v) in enumerate(zip(cols, vals)):
-            c = b.frame(r, cn, w=w, h=26, stroke="grid_line", sides="r", layout="horizontal", pad=[0, 8, 0, 8],
-                        gap=6, cross="center", main="max" if j == 0 else None)
-            if j == 3:
-                box = b.frame(c, "box", w=14, h=14, fill="accent" if nn else "input_bg",
-                              stroke=None if nn else "border", radius=3, layout="horizontal", main="center",
-                              cross="center")
-                if nn:
-                    b.icon(box, "check", color="on_accent")
-                continue
-            if j == 1 and key == "PK":
-                b.icon(c, "key", color="accent")
-            if j == 5 and key.startswith("FK"):
-                b.icon(c, "link", color="icon_index")
-            b.text(c, v, size=12.5, mono=j in (1, 2, 4), color="text_muted" if j == 0 else
-                   ("syn_keyword" if j == 2 else "text"), weight=W_SEMI if j == 1 and new else W_REG)
-    b.frame(g, "fill", sh="fill", sv="fill")
-    ddl = b.frame(center, "Pending DDL", sh="fill", h=150, fill="panel", stroke="border", sides="t", layout="vertical")
-    hd = b.frame(ddl, "hd", sh="fill", h=30, layout="horizontal", pad=[0, 12, 0, 12], gap=8, cross="center")
-    b.icon(hd, "history", color="warning")
-    b.text(hd, "Pending DDL · 2 statements", size=12, weight=W_SEMI)
-    code_block(b, ddl, ["ALTER TABLE public.orders ADD COLUMN coupon_id int8;",
-                        "ALTER TABLE public.orders ADD CONSTRAINT orders_coupon_fk",
-                        "    FOREIGN KEY (coupon_id) REFERENCES public.coupons (id);"], name="ddl", sv="fill")
-    status_bar(b, root, left=("prod-postgres", "shop.public.orders", "Auto-commit"),
-               items_right=("9 columns · 1 new", "RBeaver 0.1.0"))
+    for label, value, w in (("Table Name:", "orders", 220), ("Schema:", "public", 140), ("Table Type:", "TABLE", 100)):
+        b.text(props, label, size=12)
+        inp = b.frame(props, label, w=w, h=26, fill="input_bg", stroke="border", radius="r", layout="horizontal",
+                      pad=[0, 8, 0, 8], cross="center")
+        b.text(inp, value, size=12.5)
+    main = b.frame(center, "main", sh="fill", sv="fill", layout="horizontal")
+    left = b.frame(main, "sections", w=130, sv="fill", layout="vertical", pad=[16, 0, 0, 0])
+    for name, icon in (("Columns", "column"), ("Keys", "key"), ("Foreign Keys", "folder"), ("Indexes", "folder"),
+                       ("References", "folder"), ("DDL", "text")):
+        on = name == section
+        r = b.frame(left, name, sh="fill", h=26, fill=None if on else "app_bg", stroke="border", sides="b",
+                    layout="horizontal", pad=[0, 4, 0, 4], gap=6, cross="center")
+        b.icon(r, icon, color="accent" if on else "icon")
+        b.text(r, name, size=13, weight=W_SEMI if on else W_REG)
+    if section == "DDL":
+        code_block(b, main, ["CREATE TABLE public.orders (", "    id int8 NOT NULL,", "    customer_id int8 NOT NULL", ");"],
+                   name="ddl", sv="fill")
+    else:
+        heads = [("Column Name", 190), ("#", 44), ("Data Type", 160), ("Not Null", 80), ("Default", 200)]
+        lst = b.frame(main, section, sh="fill", sv="fill", layout="vertical")
+        hd = b.frame(lst, "header", h=32, sh="fill", stroke="border", sides="b", layout="horizontal", cross="center")
+        for n, w in heads:
+            c = b.frame(hd, n, w=w, h=32, stroke="border", sides="r", layout="horizontal", pad=[0, 5, 0, 5], cross="center")
+            b.text(c, n, size=13, color="text_secondary")
+        for i, (n, typ, nn, dflt, key, new) in enumerate(COLUMNS):
+            r = b.frame(lst, n, h=25, sh="fill", fill="pending" if new else None, layout="horizontal", cross="center")
+            for (cn, w), v in zip(heads, (n, str(i + 1), typ, "[v]" if nn else "[ ]", dflt)):
+                c = b.frame(r, cn, w=w, h=25, layout="horizontal", pad=[0, 5, 0, 5], gap=5, cross="center")
+                if cn == "Column Name":
+                    b.icon(c, "key" if key == "PK" else "column", color="accent")
+                b.text(c, v, size=13)
+    tools = b.frame(center, "object toolbar", sh="fill", h=33, fill="app_bg", stroke="border", sides="t",
+                    layout="horizontal", pad=[0, 6, 0, 6], gap=12, cross="center")
+    for icon, label in (("refresh", "Refresh"), ("save", "Save"), ("undo", "Revert"), ("plus", ""), ("trash", "")):
+        b.icon(tools, icon, color="accent")
+        if label:
+            b.text(tools, label, size=12, color="text_secondary")
+    b.text(tools, "9 items", size=13)
+    b.text(tools, "1 unsaved change", size=13, color="text_secondary")
+    status_bar(b, root, left=("prod-postgres", "shop.public.orders", "Auto-commit"), items_right=("RBeaver 0.1.0",))
     return root
 
 
@@ -1124,7 +1304,62 @@ ER_LINKS = [("addresses", "customers"), ("orders", "customers"), ("order_items",
             ("orders", "coupons"), ("products", "categories"), ("products", "suppliers")]
 
 
-def er_diagram(b: B, mode, x, y):
+def er_menus(b: B, mode, x, y):
+    """Context menus of the diagram: on the background, on a table, on a table's "Delete" submenus. Off on read-only
+    connections. Nothing reaches the database from here: changes are collected and "Generate SQL" opens their script in an
+    SQL editor. "Create New Foreign Key" is off for existing tables of SQLite and DuckDB, which can't add one."""
+    root = b.frame(None, f"ER diagram menus — {mode}", w=760, h=260, x=x, y=y, fill="editor_bg", mode=mode)
+    menus = (("Background", ("Create New Table",)),
+             ("Table", ("Open table", "-", "Create New Column", "Create New Foreign Key", "-", "Delete Column  ▸",
+                        "Delete Foreign Key  ▸", "Delete Table")),
+             ("Delete Column", ("coupon_id", "status", "total")))
+    for i, (name, items) in enumerate(menus):
+        m = b.frame(root, f"menu/{name}", w=210, x=20 + i * 240, y=20, fill="panel", stroke="border", radius="r",
+                    layout="vertical", sv="hug", pad=4)
+        for item in items:
+            if item == "-":
+                b.frame(m, "separator", sh="fill", h=1, fill="border")
+                continue
+            r = b.frame(m, item, sh="fill", h=24, layout="horizontal", pad=[0, 10, 0, 10], cross="center")
+            b.text(r, item, size=12.5)
+    return root
+
+
+def er_form_dialog(b: B, mode, x, y, kind="Table"):
+    """"Create New Table", "Create New Column" and "Create New Foreign Key" of the diagram."""
+    title = f"Create New {kind}"
+    outer, dlg = scrim_dialog(b, mode, x, y, f"{title} — {mode}", 640, 340)
+    dialog_header(b, dlg, title, "prod-postgres" if kind == "Table" else "orders · prod-postgres")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=10)
+
+    def column(name, type_name, key):
+        r = b.frame(body, f"column/{name}", sh="fill", sv="hug", layout="horizontal", gap=8, cross="center")
+        field(b, r, "", name, w=150)
+        field(b, r, "", f"{type_name}  ▾", w=160, mono=True)
+        checkbox(b, r, "Key", key)
+        checkbox(b, r, "Not Null", key)
+        if kind == "Table":
+            button(b, r, "Delete")
+
+    if kind == "Table":
+        field(b, body, "Table name", "refunds", w=260)
+        b.text(body, "Columns", size=11.5, color="text_secondary")
+        column("id", "bigint", True)
+        column("reason", "text", False)
+        button(b, body, "Add column")
+    elif kind == "Column":
+        column("note", "text", False)
+    else:
+        for label, value in (("Column", "coupon_id"), ("Reference table", "coupons"), ("Reference column", "id")):
+            field(b, body, label, f"{value}  ▾", w=230)
+    b.text(body, "The database changes only when you run the generated SQL.", size=11.5, color="text_muted")
+    dialog_footer(b, dlg, left=(), right=(("Cancel", False), ("OK", True)))
+    return outer
+
+
+def er_diagram(b: B, mode, x, y, changes=0):
+    """With pending changes the toolbar has their number, "Revert" and "Generate SQL"; changed tables have a header in
+    the colour of changed cells."""
     root, body = shell(b, None, f"ER diagram — shop.public — {mode}", mode, x, y, pending=0, manual=False)
     navigator(b, body)
     center = b.frame(body, "Editor area", sh="fill", sv="fill", layout="vertical", fill="editor_bg")
@@ -1138,6 +1373,10 @@ def er_diagram(b: B, mode, x, y):
     b.text(tb, "100%", size=12, color="text_secondary")
     b.frame(tb, "spacer", h=1, sh="fill")
     b.text(tb, "12 tables · 11 relations · auto layout", size=12, color="text_muted")
+    if changes:
+        b.text(tb, f"{changes} changes", size=12)
+        button(b, tb, "Revert")
+        button(b, tb, "Generate SQL", primary=True)
     canvas = b.frame(center, "canvas", sh="fill", sv="fill", fill="app_bg")
     TW = 240
     pos = {}
@@ -1162,7 +1401,8 @@ def er_diagram(b: B, mode, x, y):
                     radius="r", layout="vertical", sv="hug")
         if sel:
             b.cmd("node.set", {"ids": [{"$ref": t}], "props": {"strokeWeight": 2}})
-        hd = b.frame(t, "hd", sh="fill", h=34, fill="selection" if sel else "grid_header", stroke="border",
+        hd = b.frame(t, "hd", sh="fill", h=34, stroke="border",
+                     fill="pending" if changes and name == "payments" else "selection" if sel else "grid_header",
                      sides="b", layout="horizontal", pad=[0, 10, 0, 10], gap=8, cross="center")
         b.icon(hd, "table", color="icon_table")
         b.text(hd, name, size=12.5, weight=W_SEMI)
@@ -1207,81 +1447,64 @@ SHORTCUTS = [
 ]
 
 
+PREFS = {
+    "General": (("check", "Automatic updates check"), ("note", "Asks GitHub once a day whether there is a newer release."),
+                ("check", "Show splash screen")),
+    "AI": (("note", "The assistant writes, explains and fixes queries. It is off until you set it up."), ("button", "AI settings…")),
+    "Connections": (("Team connections:", "File shared with your team"),),
+    "Data Editor": (("ResultSet fetch size:", "200"), ("Hide sensitive columns:", "On production connections  ▾")),
+    "SQL Editor": (("Editor and grid font size:", "13.5 px"),),
+    "Appearance": (("Theme:", "Light  ▾"), ("UI font size:", "13.5 px")),
+    "Confirmations": (("check", "Confirm dangerous queries"),),
+    "Keys": (),
+}
+
+
 def preferences(b: B, mode, x, y, page="Appearance"):
-    outer, dlg = scrim_dialog(b, mode, x, y, f"Preferences — {page} — {mode}", 1040, 720)
-    dialog_header(b, dlg, "Preferences", f"User settings › {page}")
+    """references: light-10-preferences, light-11-preferences-appearance, light-12-preferences-keys. The tree has the pages
+    RBeaver has settings for, by DBeaver's names. Changes wait in the dialog until "Apply"; "Cancel" drops them. AI and Keys
+    have no "Restore Defaults" / "Apply": AI opens its own dialog, the key bindings can't be changed yet."""
+    outer, dlg = scrim_dialog(b, mode, x, y, f"Preferences — {page} — {mode}", 900, 600)
     body = b.frame(dlg, "body", sh="fill", sv="fill", layout="horizontal")
-    nav = b.frame(body, "pages", w=220, sv="fill", fill="app_bg", stroke="border", sides="r", layout="vertical",
-                  pad=[8, 6, 8, 6], gap=2)
-    for p, depth in [("Appearance", 0), ("Editors", 0), ("SQL Editor", 1), ("Data Grid", 1), ("Connections", 0),
-                     ("Drivers", 0), ("Keys", 0), ("Network / Proxy", 0), ("Updates", 0)]:
-        on = p == page
-        r = b.frame(nav, p, h=28, sh="fill", fill="selection" if on else None, radius="r", layout="horizontal",
-                    pad=[0, 10, 0, 10 + 14 * depth], cross="center")
-        b.text(r, p, size=12.5, weight=W_SEMI if on else W_REG, color="text" if on else "text_secondary")
-    main = b.frame(body, "content", sh="fill", sv="fill", layout="vertical", pad=20, gap=16)
-    if page == "Appearance":
-        b.text(main, "Theme", size=12, weight=W_SEMI, color="accent", upper=True, spacing=0.6)
-        row = b.frame(main, "themes", sh="fill", sv="hug", layout="horizontal", gap=14)
-        for m, desc in (("Light", "DBeaver Light · default"), ("Dark", "DBeaver Dark")):
-            on = m == mode
-            card = b.frame(row, f"theme/{m}", w=236, sv="hug", fill="elevated", stroke="focus" if on else "border",
-                           radius=6, layout="vertical", pad=10, gap=8)
-            if on:
-                b.cmd("node.set", {"ids": [{"$ref": card}], "props": {"strokeWeight": 2}})
-            prev = b.frame(card, "preview", sh="fill", h=120, fill="app_bg", stroke="border", radius="r",
-                           layout="vertical")
-            b.set_mode(prev, m)
-            b.frame(prev, "menu", sh="fill", h=12, fill="menu_bg", stroke="border", sides="b")
-            pb = b.frame(prev, "body", sh="fill", sv="fill", layout="horizontal")
-            pn = b.frame(pb, "nav", w=56, sv="fill", fill="panel", stroke="border", sides="r", layout="vertical",
-                         pad=6, gap=5)
-            for _ in range(5):
-                b.rect(pn, 40, 4, "text_muted", radius=2)
-            pe = b.frame(pb, "editor", sh="fill", sv="fill", fill="editor_bg", layout="vertical", pad=8, gap=6)
-            for col, wd in (("syn_keyword", 50), ("syn_ident", 90), ("syn_string", 70), ("syn_function", 60)):
-                b.rect(pe, wd, 5, col, radius=2)
-            b.rect(pe, 120, 14, "selection", radius=2)
-            lr = b.frame(card, "label", sh="fill", h=20, layout="horizontal", gap=8, cross="center")
-            b.text(lr, m, size=13, weight=W_SEMI, sh="fill")
-            b.text(lr, desc, size=11.5, color="text_muted")
-        b.text(main, "Fonts & density", size=12, weight=W_SEMI, color="accent", upper=True, spacing=0.6)
-        r = b.frame(main, "fonts", sh="fill", sv="hug", layout="horizontal", gap=12)
-        field(b, r, "UI font", "Inter · 13 px")
-        field(b, r, "Editor & grid font", "JetBrains Mono · 13 px", mono=True)
-        field(b, r, "Row height", "Compact · 24 px", w=200)
-        checkbox(b, main, "Follow system light / dark", False)
-        checkbox(b, main, "Show NULL as [NULL]", True)
-        checkbox(b, main, "Zebra-stripe result rows", True)
-    else:
-        top = b.frame(main, "keymap", sh="fill", sv="hug", layout="horizontal", gap=12, cross="max")
-        field(b, top, "Keymap", "DBeaver (default)  ▾", w=260)
-        field(b, top, "Filter commands", "Type a command or shortcut…", placeholder=True)
-        warn = b.frame(main, "conflict", sh="fill", h=34, fill="pending", radius="r", layout="horizontal",
-                       pad=[0, 12, 0, 12], gap=8, cross="center")
-        b.icon(warn, "key", color="warning")
-        b.text(warn, "Ctrl+Shift+F is bound twice (Format SQL, Search objects). DBeaver resolves it by focus: "
-                     "editor → Format, navigator → Search.", size=12, color="text")
-        tbl = b.frame(main, "shortcuts", sh="fill", sv="fill", stroke="border", radius="r", layout="vertical")
-        hd = b.frame(tbl, "hd", sh="fill", h=28, fill="grid_header", stroke="border", sides="b", layout="horizontal",
-                     cross="center")
-        for n, w in (("Category", 150), ("Command", 330), ("Shortcut", 220)):
-            c = b.frame(hd, n, w=w, h=28, layout="horizontal", pad=[0, 10, 0, 10], cross="center")
-            b.text(c, n, size=12, weight=W_SEMI)
-        for i, (cat, cmd, keys, conflict) in enumerate(SHORTCUTS[:15]):
-            r = b.frame(tbl, cmd, sh="fill", h=26, fill="grid_alt" if i % 2 else None, stroke="grid_line",
-                        sides="b", layout="horizontal", cross="center")
-            c = b.frame(r, "cat", w=150, h=26, layout="horizontal", pad=[0, 10, 0, 10], cross="center")
-            b.text(c, cat, size=12, color="text_secondary")
-            c = b.frame(r, "cmd", w=330, h=26, layout="horizontal", pad=[0, 10, 0, 10], cross="center")
-            b.text(c, cmd, size=12.5)
-            c = b.frame(r, "keys", w=220, h=26, layout="horizontal", pad=[0, 10, 0, 10], gap=4, cross="center")
-            for k in keys.split("+"):
-                kc = b.frame(c, k, h=18, fill="elevated", stroke="warning" if conflict else "border", radius=3,
-                             layout="horizontal", pad=[0, 5, 0, 5], cross="center", sh="hug")
-                b.text(kc, k, size=11, mono=True, weight=W_MED)
-    dialog_footer(b, dlg, left=("Restore defaults",), right=(("Apply", False), ("Apply and Close", True),
-                                                             ("Cancel", False)))
+    nav = b.frame(body, "pages", w=190, sv="fill", fill="panel", stroke="border", sides="r", layout="vertical",
+                  pad=[8, 0, 0, 0])
+    flt = b.frame(nav, "filter", w=174, h=28, fill="input_bg", stroke="border", radius="r", layout="horizontal",
+                  pad=[0, 8, 0, 8], cross="center")
+    b.text(flt, "type filter text", size=13, color="text_muted")
+    for p, depth in [("General", 0), ("AI", 0), ("Connections", 0), ("▾ Editors", 0), ("Data Editor", 1), ("SQL Editor", 1),
+                     ("▾ User Interface", 0), ("Appearance", 1), ("Confirmations", 1), ("Keys", 1)]:
+        r = b.frame(nav, p, h=25, sh="fill", fill="selection" if p == page else None, layout="horizontal",
+                    pad=[0, 8, 0, 22 + 16 * depth], cross="center")
+        b.text(r, p, size=13)
+    main = b.frame(body, "content", sh="fill", sv="fill", layout="vertical", pad=14, gap=8)
+    b.text(main, page, size=14, weight=W_SEMI)
+    b.frame(main, "separator", sh="fill", h=1, fill="border")
+    for label, value in PREFS[page]:
+        if label == "check":
+            checkbox(b, main, value, True)
+        elif label == "note":
+            b.text(main, value, size=12, color="text_secondary")
+        elif label == "button":
+            button(b, main, value)
+        else:
+            r = b.frame(main, label, sh="fill", h=28, layout="horizontal", cross="center")
+            c = b.frame(r, "label", w=190, h=28, layout="horizontal", cross="center")
+            b.text(c, label, size=13)
+            field(b, r, "", value, w=220)
+    if page == "Keys":
+        b.text(main, "Scheme: DBeaver", size=13)
+        field(b, main, "", "type filter text", placeholder=True)
+        for cat, cmd, keys, _ in [("Category", "Command", "Binding", False)] + list(SHORTCUTS[:15]):
+            r = b.frame(main, cmd, sh="fill", h=25, layout="horizontal", cross="center")
+            for v, w in ((cmd, 300), (keys, 200), (cat, 150)):
+                c = b.frame(r, v, w=w, h=25, layout="horizontal", cross="center")
+                b.text(c, v, size=13, color="text_secondary" if cmd == "Command" else "text")
+    b.frame(main, "spacer", sh="fill", sv="fill")
+    if page not in ("AI", "Keys"):
+        r = b.frame(main, "page buttons", sh="fill", h=28, layout="horizontal", gap=8, main="max")
+        button(b, r, "Restore Defaults")
+        button(b, r, "Apply")
+    dialog_footer(b, dlg, left=(), right=(("Cancel", False), ("Apply and Close", True)))
     return outer
 
 
@@ -1524,6 +1747,10 @@ def dbv_toolbar(b, root):
         dbv_icon(b, tb, icon, x, 10, color, size=16 if icon != "chev_d" else 12)
         if label:
             dbv_t(b, tb, label, x + 28, 18, color="text_muted" if label in ("Commit", "Rollback") else "text")
+    upd = dbv_box(b, tb, "Update (only while a new release waits)", 1812, 3, 108, 30, fill="grid_row_selected")
+    dbv_icon(b, upd, "download", 1, 7, "accent")
+    dbv_t(b, upd, "Update", 29, 15)
+    dbv_icon(b, upd, "chev_d", 92, 9, "text", size=12)
     auto = dbv_box(b, tb, "Commit mode", 680, 4, 88, 28, fill="input_bg", stroke="input_border")
     dbv_t(b, auto, "Auto", 28, 14)
 
@@ -1737,20 +1964,33 @@ def dbv_ai_chat(b, root):
         dbv_icon(b, bx, icon, 5, 5, color, size=14)
     c2 = dbv_box(b, st, "Conversation", 6, 81, 382, 22)
     dbv_icon(b, c2, "chat_new", 6, 3, "accent")
-    dbv_t(b, c2, "New conversation", 30, 11, size=12)
+    dbv_t(b, c2, "What is wrong?", 30, 11, size=12)
     dbv_icon(b, c2, "chev_d", 364, 5, "text_secondary", size=12)
     plus = dbv_box(b, st, "New", 396, 79, 26, 26, fill="button_bg", stroke="input_border")
     dbv_icon(b, plus, "plus", 6, 6, "success", size=14)
     b.rect(st, 418, 1, "border", x=6, y=115)
     b.rect(st, 418, 1, "border", x=6, y=910)
+    # The conversation. Questions sit in a filled box, answers are plain text, their SQL is framed with two buttons.
+    # Empty: "No AI profile configured" + "Set up AI assistant…", or once set up three starters for the current query
+    # (Explain this query / Fix this query / Make this query faster). While an answer arrives: spinner + "Thinking…" /
+    # "Writing…" below it, and the Send button is a red Stop. The prompt box grows with its text, up to six lines.
+    q = dbv_box(b, st, "Question", 6, 124, 418, 32, fill="elevated")
+    dbv_t(b, q, "What is wrong?", 8, 16, size=12)
+    dbv_t(b, st, "The column is called name, not nmae:", 6, 176, size=12)
+    a = dbv_box(b, st, "SQL", 6, 190, 418, 66, fill="input_bg", stroke="border")
+    dbv_t(b, a, "SELECT name FROM customers;", 8, 16, size=12)
+    for i, (label, bw) in enumerate((("Insert into editor", 108), ("Copy", 42))):
+        bt = dbv_box(b, a, label, 8 + i * 114, 38, bw, 20, fill="button_bg", stroke="input_border")
+        dbv_t(b, bt, label, 6, 10, size=12)
     ab = dbv_box(b, st, "Attach", 6, 918, 26, 30, fill="button_bg", stroke="input_border")
     dbv_icon(b, ab, "attach", 6, 7, "accent", size=14)
     inp = dbv_box(b, st, "Prompt", 38, 916, 354, 34, fill="input_bg", stroke="input_border")
     dbv_t(b, inp, "Press Ctrl+Enter to submit your query, press Enter to insert a new line", 8, 17, size=12, color="text_muted")
     sb = dbv_box(b, st, "Send", 398, 918, 26, 30, fill="button_bg", stroke="input_border")
     dbv_icon(b, sb, "send", 6, 7, "accent", size=14)
-    dbv_t(b, st, "Select AI profile", 6, 969, size=12)
-    dbv_t(b, st, "Select model", 130, 969, size=12, color="text_muted")
+    # "Select AI profile" / "Select model" (greyed) until the assistant is set up
+    dbv_t(b, st, "Claude", 6, 969, size=12)
+    dbv_t(b, st, "Claude Opus 5.6", 70, 969, size=12)
 
 
 def dbv_workspace(b, mode, x, y):
@@ -1858,19 +2098,38 @@ def build(tokens) -> list[dict]:
     host_key_dialog(b, "Light", 2 * STEP, 1080 + GAP)
     for i, kind in enumerate(("Basic", "TNS", "Custom")):
         oracle_settings(b, "Light", i * STEP, 2 * (1080 + GAP), kind)
+    for i, m in enumerate(MODES):
+        dangerous_query_dialog(b, m, i * STEP, 3 * (1080 + GAP))
+        update_dialog(b, m, i * STEP, 4 * (1080 + GAP))
+        ai_settings_dialog(b, m, i * STEP, 5 * (1080 + GAP))
+        find_actions(b, m, i * STEP, 6 * (1080 + GAP))
+        execution_plan(b, m, i * STEP, 7 * (1080 + GAP))
+        mock_data_dialog(b, m, i * STEP, 8 * (1080 + GAP))
+        compare_dialog(b, m, i * STEP, 9 * (1080 + GAP))
+        compare_dialog(b, m, i * STEP, 10 * (1080 + GAP), data=True)
+        git_dialog(b, m, i * STEP, 11 * (1080 + GAP))
+        git_dialog(b, m, i * STEP, 12 * (1080 + GAP), history=True)
+        ssh_question_dialog(b, m, i * STEP, 13 * (1080 + GAP))
     page("Table editor")
     table_editor(b, "Light", 0, 0)
     table_editor(b, "Dark", STEP, 0)
+    table_editor(b, "Light", 0, 1080 + GAP, "DDL")
+    table_editor(b, "Dark", STEP, 1080 + GAP, "DDL")
     page("Data grid")
     grid_states(b, "Light", 0, 0)
     grid_states(b, "Dark", STEP, 0)
     page("ER diagram")
     er_diagram(b, "Light", 0, 0)
     er_diagram(b, "Dark", STEP, 0)
+    for i, m in enumerate(MODES):
+        er_diagram(b, m, i * STEP, 1080 + GAP, changes=3)
+        for j, kind in enumerate(("Table", "Column", "Foreign Key")):
+            er_form_dialog(b, m, i * STEP, (2 + j) * (1080 + GAP), kind)
+        er_menus(b, m, i * STEP, 5 * (1080 + GAP))
     page("Preferences")
-    preferences(b, "Light", 0, 0, "Appearance")
-    preferences(b, "Light", STEP, 0, "Keys")
-    preferences(b, "Dark", 2 * STEP, 0, "Keys")
+    for i, m in enumerate(MODES):
+        for j, p in enumerate(PREFS):
+            preferences(b, m, i * STEP, j * (1080 + GAP), p)
     page("Welcome")
     welcome(b, "Light", 0, 0)
     welcome(b, "Dark", STEP, 0)

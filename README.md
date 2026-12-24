@@ -35,10 +35,14 @@ keeps everything you already know, so there's nothing to relearn, and replaces w
 ## Features
 
 **Connections and navigation**
-- SQLite, PostgreSQL, MySQL, MariaDB and Oracle drivers, each running on its own background thread so the UI never blocks.
+- SQLite, PostgreSQL, MySQL, MariaDB, Oracle, SQL Server, ClickHouse and DuckDB drivers, each running on its own background thread so the UI never blocks.
 - Connections tree: databases → schemas → tables, views, indexes, functions, sequences and triggers, with a filter box
   and a "connected only" toggle.
+- Query CSV, Parquet and JSON files with SQL: make a DuckDB connection to the file, or to a folder of them.
+- Join tables of several connections: in a script on a DuckDB connection, write `FROM "Connection name"."schema"."table"`.
 - TLS (PostgreSQL, MySQL, MariaDB) and SSH tunnels, set up on DBeaver's own connection tabs.
+- Team connections: name a shared file in **Preferences** (for example in a Git repository) and its connections appear next to
+  your own. The file never holds passwords or user names.
 - Passwords live in the OS keychain (Secret Service, macOS Keychain, Windows Credential Manager), never in config files.
 - Import your existing connections from DBeaver (File ▸ Import).
 
@@ -49,6 +53,7 @@ keeps everything you already know, so there's nothing to relearn, and replaces w
 - Execute the statement under the caret (`Ctrl+Enter`) or the whole script (`Alt+X`), explain plan, cancel.
 - Scripts are real `.sql` files (`Script.sql`, `Script-1.sql`, …), listed under **Files ▸ Scripts**.
 - Execution log and persistent, searchable query history.
+- Commit your scripts to Git, see what changed and open older versions (menu of the **Scripts** folder).
 
 **Results**
 - Virtualised grid with DBeaver's look: row numbers, type badges, thousands separators, sorting, resizable columns.
@@ -56,6 +61,11 @@ keeps everything you already know, so there's nothing to relearn, and replaces w
 - Results load page by page as you scroll, or all at once with **Fetch all data**.
 - Edit data in place: change cells, add or delete rows, preview the generated SQL, then **Save** in one transaction.
   Either every change is applied or none is.
+- **Table editor** with DBeaver's pages: Properties (columns, keys, foreign keys, indexes, references, DDL), Data and Diagram. New and
+  deleted columns and foreign keys are collected; **Save** opens their script.
+- **ER diagram**: right-click to add or delete tables, columns and foreign keys; **Generate SQL** writes the script.
+- **Compare schemas…** and **Compare data…** write the script that makes one side like the other, for you to review and run.
+- Fill tables with made-up rows that respect foreign keys (**Generate mock data…** in the menu of a table).
 - Export to CSV, TSV, JSON, Markdown, SQL `INSERT` or XLSX, to the clipboard or a file.
 
 **Database work**
@@ -83,8 +93,9 @@ They aren't signed by a registered publisher yet, so Windows and macOS ask for p
 
 ## Build and run
 
-To build it yourself you need Rust 1.89 or newer and a C compiler (for the bundled
-SQLite and the Oracle driver's crypto library).
+To build it yourself you need Rust 1.95 or newer and a C and C++ compiler (for the bundled
+SQLite and DuckDB, and the Oracle driver's crypto library). The first build takes a while, about 15 minutes on a desktop
+computer, most of it for DuckDB.
 
 ```sh
 git clone https://github.com/tanmaysinghx/rbeaver
@@ -114,6 +125,22 @@ sudo apt install libxkbcommon-dev libwayland-dev libx11-dev libxcursor-dev libxr
 | `--no-splash` | Skip the splash screen |
 | `-V`, `--version` | Print the version |
 | `-h`, `--help` | Print help |
+
+### Queries from the command line
+
+`rbeaver-cli` comes with every download except the `.AppImage`. It uses the connections saved in RBeaver, with the passwords from
+the keychain (or from the `RBEAVER_PASSWORD` variable):
+
+```sh
+rbeaver-cli list
+rbeaver-cli tables "Shop"
+rbeaver-cli query "Shop" "SELECT * FROM orders" --limit 20
+rbeaver-cli query "Shop" --file report.sql --output report.csv
+```
+
+It writes tables for reading, CSV, TSV, JSON, Markdown or `INSERT` statements. As in the app, `DELETE` and `UPDATE` without
+`WHERE`, `TRUNCATE` and `DROP` need a yes (`--force`), and sensitive columns of production connections are hidden
+(`--show-sensitive` shows them). `rbeaver-cli --help` lists every option.
 
 ### Where RBeaver keeps its files
 
@@ -158,14 +185,22 @@ RBeaver is **pre-release (v0.1 in development)**. Not production-ready yet:
   Oracle 18c or later and the `ALTER SYSTEM` privilege; without them only the fetching of rows can be stopped.
 - **SQLite** is tested end to end. **MySQL** (8.0, 8.4), **MariaDB** (11.4) and **PostgreSQL** (17) pass a short set
   of tests on real servers.
+- **SQL Server** has not been run against a real server yet, only against a stand-in used by the tests. On Windows, leave the
+  user empty to sign in with your own account, or enter `DOMAIN\user`. A named instance goes into the host: `server\SQLEXPRESS`.
+  The navigator shows one database, the one you connect to. A script is split at `GO` lines; `GO 5` isn't supported. "Verify CA"
+  also checks the server's name.
+- **ClickHouse** is used through its HTTP interface. Reading, browsing and cancelling are tested on a public server; writing,
+  SSH tunnels and own certificates aren't tested yet.
+- **DuckDB** is built in (2.0). A table joined from another connection is copied into memory first, whole, up to a million
+  rows, again each time the statement is run. This works in the app, not in `rbeaver-cli`.
 - **TLS** (PostgreSQL, MySQL, MariaDB: prefer / require / verify-ca / verify-full, client certificates) is implemented.
   On live MySQL, MariaDB and PostgreSQL servers the encrypted and unencrypted modes work and verify-full rejects an untrusted
   certificate.
-- **SSH tunnels** (password or private key, host key checked against `~/.ssh/known_hosts`) are tested against an SSH
-  server inside the test suite, not yet against a real one. SSH agents and jump servers aren't supported yet.
-- The **main window** matches DBeaver. The table editor, ER diagram, connection wizard and Preferences are being
+- **SSH tunnels** (password, private key or SSH agent, jump servers, one-time codes; host key checked against `~/.ssh/known_hosts`) are tested against an SSH
+  server inside the test suite, not yet against a real one.
+- The **main window** matches DBeaver. The ER diagram and the connection wizard are being
   rebuilt to match next.
-- Menu items for features that don't exist yet are shown disabled. The AI Chat panel is a placeholder.
+- Menu items for features that don't exist yet are shown disabled.
 
 [`PROGRESS.md`](PROGRESS.md) is the live checklist.
 
@@ -175,9 +210,9 @@ RBeaver is **pre-release (v0.1 in development)**. Not production-ready yet:
 crates/
   rbeaver-core      connection model, config, Driver trait, SQL tokenizer/formatter, autocomplete,
                     grid edits → DML, export, history, script files, DBeaver import
-  rbeaver-drivers   SQLite, PostgreSQL, MySQL/MariaDB and Oracle drivers, plus the sample database
+  rbeaver-drivers   SQLite, PostgreSQL, MySQL/MariaDB, Oracle, SQL Server, ClickHouse and DuckDB drivers, plus the sample database
   rbeaver-ui        theme tokens, fonts, icons, SQL highlighting, the result grid
-  rbeaver-app       the `rbeaver` binary: workbench, menus, navigator, editor, dialogs
+  rbeaver-app       the `rbeaver` binary: workbench, menus, navigator, editor, dialogs; and `rbeaver-cli`
 design/figcraft     generator for the FigCraft design file (the UI spec)
 design/reference    screenshots of DBeaver 26.3 that the design and the app are checked against
 docs/VISION.md      product vision and the colour-token table

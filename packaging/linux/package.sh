@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Makes the .tar.gz, .deb and .AppImage from a release binary.
-# Usage: package.sh <rbeaver binary> <version> <output dir>
+# Usage: package.sh <rbeaver binary> <version> <output dir>; rbeaver-cli is taken from the same folder
 set -euo pipefail
 bin=$(realpath "$1") version=$2
+cli=$(dirname "$bin")/rbeaver-cli
 mkdir -p "$3"; out=$(realpath "$3")
 root=$(cd "$(dirname "$0")/../.." && pwd)
 here=$root/packaging/linux
@@ -11,6 +12,7 @@ work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
 # files under /usr, the same in the .deb and the AppImage
 usr=$work/usr
 install -Dm755 "$bin" "$usr/bin/rbeaver"
+install -Dm755 "$cli" "$usr/bin/rbeaver-cli"
 install -Dm644 "$here/dev.artcraft.rbeaver.desktop" -t "$usr/share/applications"
 for n in 16 32 48 64 128 256 512; do
   install -Dm644 "$root/assets/icon/png/rbeaver-$n.png" "$usr/share/icons/hicolor/${n}x${n}/apps/rbeaver.png"
@@ -19,7 +21,7 @@ install -Dm644 "$root"/LICENSE-* "$root/assets/fonts/Noto-LICENSE.txt" -t "$usr/
 
 # .tar.gz
 tar=$work/rbeaver-$version; mkdir "$tar"
-cp "$bin" "$tar/rbeaver"
+cp "$bin" "$tar/rbeaver"; cp "$cli" "$tar/rbeaver-cli"
 cp "$root"/LICENSE-* "$root/README.md" "$root/assets/fonts/Noto-LICENSE.txt" "$tar"
 tar -C "$work" --owner=0 --group=0 -czf "$out/RBeaver-linux-x64.tar.gz" "rbeaver-$version"
 
@@ -37,8 +39,8 @@ Section: database
 Priority: optional
 Homepage: https://github.com/tanmaysinghx/rbeaver
 Description: Native database client with DBeaver's layout and shortcuts
- RBeaver browses, queries and edits SQLite, PostgreSQL, MySQL, MariaDB
- and Oracle databases.
+ RBeaver browses, queries and edits SQLite, PostgreSQL, MySQL, MariaDB,
+ Oracle and ClickHouse databases. rbeaver-cli does so from a terminal.
 EOF
 dpkg-deb --build --root-owner-group "$deb" "$out/RBeaver-linux-x64.deb"
 
@@ -60,3 +62,4 @@ want="rbeaver $version"
 [ "$("$out/RBeaver-linux-x64.AppImage" --appimage-extract-and-run --version)" = "$want" ]
 dpkg-deb -x "$out/RBeaver-linux-x64.deb" "$work/check"
 [ "$("$work/check/usr/bin/rbeaver" --version)" = "$want" ]
+[ "$("$work/check/usr/bin/rbeaver-cli" --version)" = "rbeaver-cli $version" ]
