@@ -33,7 +33,7 @@ Version: $version
 Architecture: amd64
 Maintainer: The RBeaver contributors <tanmaysinghx@users.noreply.github.com>
 Installed-Size: $(du -sk "$usr" | cut -f1)
-Depends: libc6 (>= 2.35), libgcc-s1, libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libegl1
+Depends: libc6 (>= 2.35), libgcc-s1, libstdc++6 (>= 12), libwayland-client0, libwayland-egl1, libx11-6, libx11-xcb1, libxcursor1, libxi6, libxkbcommon0, libxkbcommon-x11-0, libegl1
 Recommends: mesa-vulkan-drivers, xdg-desktop-portal, gnome-keyring | kwalletmanager
 Section: database
 Priority: optional
