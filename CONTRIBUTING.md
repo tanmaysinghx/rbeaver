@@ -29,20 +29,21 @@ RBEAVER_PG_TEST=postgres://user:pass@localhost/postgres RBEAVER_MYSQL_TEST=mysql
 ```
 
 CI runs the same on Linux and Windows, unless only the website or the guide changed. macOS is tested for releases and when the
-workflow is started by hand. Every push to `main` that changes the app also builds the Windows and Linux downloads; they are under
-"Artifacts" on the page of the run.
+workflow is started by hand.
 
 ## Making a release
 
-1. Set `version` in `Cargo.toml`, run `cargo check` so `Cargo.lock` follows, and merge it into `main` with CI green.
-2. That's all: a version without a tag is released by the pipeline, which also makes the tag. Pushing the tag yourself
-   (`git tag v0.2.0`, then `git push origin v0.2.0`) works too.
+Merge into `main`. When the app changed since the last release, the pipeline (`.github/workflows/pipeline.yml`) tests it, builds
+the Windows and Linux downloads, publishes them as a GitHub release and publishes the website again, which then shows the new
+version. Changes to the website, the guide or the `.md` files in the main folder alone don't make a release.
 
-The pipeline (`.github/workflows/pipeline.yml`) tests the app, builds the downloads and publishes them as a GitHub release once
-Windows and Linux have succeeded. macOS runs on its own: its download is added to the release when it is done, and until then the
-website says "Coming soon". If it fails, use "Re-run failed jobs"; the release isn't affected. It then publishes the website again, whose download buttons point to the latest release. A tag with a hyphen
-(`v0.2.0-beta.1`) becomes a pre-release, which those buttons skip. To try packaging without releasing, run the
-workflow by hand from the Actions tab.
+The version is the last release's plus one: v0.2.0, v0.2.1, and so on. It is written into the build only, so `Cargo.toml` doesn't
+change. For a bigger step set `version` in `Cargo.toml` (for example 0.3.0) and run `cargo check` so `Cargo.lock` follows. A
+version with a hyphen (`0.3.0-beta.1`) becomes a pre-release, which the download buttons skip; take it out again for the next merge.
+
+A newer push to `main` replaces the run in progress, and its release has the changes of both. macOS is built in a run of its own
+after the release: its download is added when it is done, and until then the website says "Coming soon". If that run fails, use
+"Re-run failed jobs"; the release isn't affected. To try packaging without releasing, run the workflow by hand from the Actions tab.
 
 ## The website
 

@@ -1,12 +1,11 @@
 # The only pipeline.
 #   pull request -> check and test the app on Windows and Linux, build the website; also build the downloads when the packaging,
-#                   the pipeline or the dependencies changed
-#   push to main -> the same, always build the Windows and Linux downloads (kept as artifacts of the run), publish the website.
-#                   When `version` in Cargo.toml has no tag yet, the downloads are published as release v<version>, which also
-#                   makes the tag, and the website is published again to show them.
-#   push a tag   -> releases that version too; the tag must match `version` in Cargo.toml
-# For a release macOS does the same on its own and adds its download when it is done: Mac runners can take hours to get, and
-# nothing else waits for them.
+#                   the pipeline or the dependencies changed. Nothing is published
+#   push to main -> the same, publish the website and, when the app changed since the last release, release it with the next
+#                   version: v0.2.0, v0.2.1, ... The website is then published again to show it
+# A newer push to main replaces the run in progress; what that run would have released is in the newer one.
+# macOS is built in a run of its own after the release and adds its download when it is done: Mac runners can take hours to get,
+# and nothing waits for them.
 # The app is left out when only the website or the guide changed.
 # "Run workflow" by hand builds all downloads, without a release.
 name: Pipeline
@@ -14,7 +13,6 @@ name: Pipeline
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
     inputs:
@@ -22,13 +20,17 @@ on:
         description: Only build and publish the website
         type: boolean
         default: false
+      macos_for:
+        description: Only build macOS, for this release (such as v0.2.0)
+        type: string
+        default: ''
 
 permissions:
   contents: read
 
-# a newer push to the same pull request replaces the run in progress; other runs don't wait for each other
+# a newer push to the same pull request or to main replaces the run in progress; runs started by hand don't wait for each other
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -44,47 +46,48 @@ jobs:
       package: ${{ steps.changes.outputs.package }}
       macos: ${{ steps.changes.outputs.macos }}
       release: ${{ steps.changes.outputs.release }} # the tag to publish, or empty
-      version: ${{ steps.version.outputs.version }}
+      version: ${{ steps.changes.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      - id: version
-        name: Read the version and compare it with the tag
-        run: |
-          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "rbeaver-app").version')
-          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"; exit 1
-          fi
-          echo "version=$version" >> "$GITHUB_OUTPUT"
       - id: changes
         name: Decide what to test, package and release
         env:
-          VERSION: ${{ steps.version.outputs.version }}
-          BEFORE: ${{ github.event.before }}
           WEBSITE_ONLY: ${{ inputs.website_only }}
+          MACOS_FOR: ${{ inputs.macos_for }}
         run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[] | select(.name == "rbeaver-app").version')
           app=true package=false macos=false release=
+          # docs/VISION.md is not in this list: the app's colours are made from it
+          other='^(site/|docs/guide/|docs/screenshots/|[^/]*\.md$|$)' # the last one: no file at all
           case $GITHUB_EVENT_NAME in
-            workflow_dispatch) if [ "$WEBSITE_ONLY" = true ]; then app=false; else package=true macos=true; fi ;;
-            *)
-              if [ "$GITHUB_REF_TYPE" = tag ]; then
-                release=$GITHUB_REF_NAME
-              elif [ "$GITHUB_EVENT_NAME" = push ] && ! git rev-parse -q --verify "refs/tags/v$VERSION" > /dev/null; then
-                release=v$VERSION
+            workflow_dispatch)
+              if [ -n "$MACOS_FOR" ]; then
+                git rev-parse -q --verify "refs/tags/$MACOS_FOR" > /dev/null || { echo "::error::There is no tag $MACOS_FOR"; exit 1; }
+                app=false macos=true release=$MACOS_FOR version=${MACOS_FOR#v}
+              elif [ "$WEBSITE_ONLY" = true ]; then app=false
+              else package=true macos=true; fi ;;
+            pull_request)
+              # checked out as its merge with main
+              files=$(git diff --name-only HEAD^1 HEAD)
+              if ! grep -qvE "$other" <<< "$files"; then app=false
+              elif grep -qE '^(packaging/|\.github/|Cargo\.lock$|(.*/)?Cargo\.toml$)' <<< "$files"; then package=true; fi ;;
+            push)
+              # compared with the last release, not the last push: that one's run may have failed or been replaced
+              last=$(git tag --sort=-v:refname | grep -m1 -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
+              if [ -n "$last" ] && files=$(git diff --name-only "$last" HEAD) && ! grep -qvE "$other" <<< "$files"; then
+                app=false
               else
-                # a pull request is checked out as its merge with main
-                base=HEAD^1; [ "$GITHUB_EVENT_NAME" = push ] && base=$BEFORE
-                # docs/VISION.md is not in this list: the app's colours are made from it
-                if files=$(git diff --name-only "$base" HEAD) && ! grep -qvE '^(site/|docs/guide/|docs/screenshots/|[^/]*\.md$)' <<< "$files"; then
-                  app=false
-                elif [ "$GITHUB_EVENT_NAME" = push ] || grep -qE '^(packaging/|\.github/|Cargo\.lock$|(.*/)?Cargo\.toml$)' <<< "$files"; then
-                  package=true
+                package=true
+                # the version in Cargo.toml when it is higher than the last release, else the last release's plus one
+                if [ -n "$last" ] && [ "$(printf '%s\n' "${last#v}" "$version" | sort -V | tail -1)" = "${last#v}" ]; then
+                  version=${last#v}; version=${version%.*}.$((${version##*.} + 1))
                 fi
+                release=v$version
               fi ;;
           esac
-          if [ -n "$release" ]; then package=true macos=true; fi
-          printf '%s\n' "app=$app" "package=$package" "macos=$macos" "release=$release" | tee -a "$GITHUB_OUTPUT"
+          printf '%s\n' "app=$app" "package=$package" "macos=$macos" "release=$release" "version=$version" | tee -a "$GITHUB_OUTPUT"
 
   # beside the tests, not before them, so that nobody waits for one after the other
   lint:
@@ -137,7 +140,6 @@ jobs:
       - run: cargo test --all --locked
 
   # at the same time as the tests; nothing is published before both are done.
-  # Running on main also keeps the build cache that releases start from: a tag can't use the cache of another tag.
   package:
     name: package (${{ matrix.name }})
     needs: plan
@@ -159,6 +161,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           cache-on-failure: true
+      # after the cache, whose key is made from these files
+      - run: bash packaging/set-version.sh "$VERSION"
+        shell: bash
       - name: Package for Windows
         if: matrix.name == 'windows'
         shell: pwsh
@@ -191,6 +196,8 @@ jobs:
       VERSION: ${{ needs.plan.outputs.version }}
     steps:
       - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.macos_for || github.sha }}
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
@@ -200,6 +207,7 @@ jobs:
           cache-on-failure: true
       - run: cargo clippy --all --all-targets --locked -- -D warnings
       - run: cargo test --all --locked
+      - run: bash packaging/set-version.sh "$VERSION"
       - name: Package for macOS (Apple silicon + Intel)
         env:
           MACOSX_DEPLOYMENT_TARGET: '11.0'
@@ -213,7 +221,7 @@ jobs:
           if-no-files-found: error
 
   website:
-    if: github.ref_type != 'tag'
+    if: inputs.macos_for == '' || inputs.macos_for == null
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -260,14 +268,13 @@ jobs:
 
   # only after Windows and Linux have passed their checks and tests and built their downloads
   publish-release:
-    if: needs.plan.outputs.release != ''
+    if: github.event_name == 'push' && needs.plan.outputs.release != ''
     needs: [plan, lint, test, package]
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    concurrency: release
     permissions:
       contents: write
-      actions: write # to start the website's run
+      actions: write # to start the runs for the website and macOS
     steps:
       - uses: actions/checkout@v7
       - uses: actions/download-artifact@v8
@@ -280,21 +287,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ needs.plan.outputs.release }}
         run: |
-          if gh release view "$TAG" > /dev/null 2>&1; then
-            echo "::notice::$TAG was already released by another run"; exit 0
-          fi
           (cd dist && sha256sum -- * > ../SHA256SUMS.txt)
           # a tag such as v0.2.0-beta.1 becomes a pre-release, which the website's "latest" links skip
           pre=(); [[ $TAG == *-* ]] && pre=(--prerelease)
-          # makes the tag on this commit unless it exists
+          # also makes the tag, on this commit
           gh release create "$TAG" dist/* SHA256SUMS.txt --target "$GITHUB_SHA" "${pre[@]}" \
             --title "RBeaver ${TAG#v}" --notes-file packaging/release-notes.md --generate-notes
           gh workflow run pipeline.yml --ref main -f website_only=true
+          gh workflow run pipeline.yml --ref main -f macos_for="$TAG"
 
   # whenever the Mac is done, possibly long after the release
   publish-macos:
-    if: needs.plan.outputs.release != ''
-    needs: [plan, macos, publish-release]
+    if: inputs.macos_for != ''
+    needs: [plan, macos]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

@@ -415,3 +415,9 @@ Still to fix (in order):
 - 2026-12-27 — Pipeline: nothing was ever released because version 0.2.0 had no tag and downloads were built for tags only. A push to
   `main` now builds the Windows and Linux downloads, and releases a version that has no tag yet. Clippy runs beside the tests instead of
   before them. The .deb asks for libstdc++, which DuckDB needs. None of this has run on GitHub yet.
+- 2026-12-27 — Windows installer: starts with a welcome page and shows the licences (MIT, Apache 2.0, and the OFL of the fonts), which
+  have to be accepted. `package.ps1` puts the text together from the licence files. Updates from inside RBeaver stay silent.
+- 2026-12-27 — Pipeline: every push to `main` that changes the app since the last release is released with the next version (0.2.0,
+  0.2.1, …), which `packaging/set-version.sh` writes into the build, and the website shows it. A newer push replaces the run in progress.
+  macOS is built in its own run after the release. Tags pushed by hand no longer start anything.
+- 2026-12-27 — Publisher is Tanmay Singh (tanmaysinghx.com): Windows installer, details of the .exe files, .deb maintainer.

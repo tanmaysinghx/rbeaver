@@ -12,8 +12,32 @@ if ($got.Trim() -ne "rbeaver $Version") { throw "expected rbeaver $Version, the 
 $got = & $Cli --version | Out-String
 if ($got.Trim() -ne "rbeaver-cli $Version") { throw "expected rbeaver-cli $Version, the program says '$($got.Trim())'" }
 
-Compress-Archive -Force -DestinationPath "$Out\RBeaver-windows-x64.zip" -Path `
-    $Exe, $Cli, "$root\LICENSE-MIT", "$root\LICENSE-APACHE", "$root\README.md", "$root\assets\fonts\Noto-LICENSE.txt"
+# a program that was just built can be locked for a moment, for example by a virus scanner
+for ($try = 1; ; $try++) {
+    try {
+        Compress-Archive -Force -DestinationPath "$Out\RBeaver-windows-x64.zip" -Path `
+            $Exe, $Cli, "$root\LICENSE-MIT", "$root\LICENSE-APACHE", "$root\README.md", "$root\assets\fonts\Noto-LICENSE.txt"
+        break
+    } catch {
+        if ($try -ge 6) { throw }
+        Write-Host "Packing failed, trying again: $_"
+        Start-Sleep -Seconds 5
+    }
+}
 
-& $Iscc /Qp "/DVersion=$Version" "/DExe=$Exe" "/DCli=$Cli" "/O$Out" "$PSScriptRoot\rbeaver.iss"
-if ($LASTEXITCODE) { throw "Inno Setup failed ($LASTEXITCODE)" }
+# the installer's licence page: every licence in full, from the files in the repository
+$license = Join-Path ([IO.Path]::GetTempPath()) "rbeaver-license-$PID.txt"
+$line = '=' * 50
+@(
+    'RBeaver is free and open-source software. You may use it under the MIT License or the Apache License 2.0, at your option.'
+    'The fonts that come with it, Noto Sans and Noto Sans Mono, are under the SIL Open Font License 1.1.'
+    'All three licences follow.'
+    foreach ($file in 'LICENSE-MIT', 'LICENSE-APACHE', 'assets\fonts\Noto-LICENSE.txt') {
+        '', $line, ''
+        (Get-Content -Raw -Encoding UTF8 "$root\$file").Trim("`r`n".ToCharArray())
+    }
+) | Set-Content -Encoding UTF8 $license
+try {
+    & $Iscc /Qp "/DVersion=$Version" "/DExe=$Exe" "/DCli=$Cli" "/DLicense=$license" "/O$Out" "$PSScriptRoot\rbeaver.iss"
+    if ($LASTEXITCODE) { throw "Inno Setup failed ($LASTEXITCODE)" }
+} finally { Remove-Item $license }

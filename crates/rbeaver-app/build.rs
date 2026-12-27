@@ -6,7 +6,7 @@ fn main() {
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let mut res = winresource::WindowsResource::new();
         res.set_icon("../../assets/icon/rbeaver.ico");
-        res.set("ProductName", "RBeaver").set("FileDescription", "RBeaver");
+        res.set("ProductName", "RBeaver").set("FileDescription", "RBeaver").set("CompanyName", "Tanmay Singh");
         res.compile().expect("embed the Windows icon");
     }
 }

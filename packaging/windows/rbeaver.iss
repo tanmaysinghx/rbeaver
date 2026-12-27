@@ -1,5 +1,5 @@
 ; Inno Setup script. Compile with:
-;   iscc /DVersion=0.1.0 /DExe=<path to rbeaver.exe> /DCli=<path to rbeaver-cli.exe> /O<output dir> packaging\windows\rbeaver.iss
+;   iscc /DVersion=0.1.0 /DExe=<path to rbeaver.exe> /DCli=<path to rbeaver-cli.exe> /DLicense=<text file> /O<output dir> packaging\windows\rbeaver.iss
 #define Root SourcePath + "..\.."
 
 [Setup]
@@ -8,12 +8,17 @@ AppId={{6E0B1D5C-6C0B-4B5E-9C1F-5B7D3A0E52A4}
 AppName=RBeaver
 AppVersion={#Version}
 AppVerName=RBeaver {#Version}
-AppPublisher=The RBeaver contributors
-AppPublisherURL=https://github.com/tanmaysinghx/rbeaver
+AppPublisher=Tanmay Singh
+AppPublisherURL=https://tanmaysinghx.com
+AppSupportURL=https://github.com/tanmaysinghx/rbeaver/issues
+AppUpdatesURL=https://github.com/tanmaysinghx/rbeaver/releases
 ; installs for the current user, so it needs no administrator
 PrivilegesRequired=lowest
 DefaultDirName={autopf}\RBeaver
 DisableProgramGroupPage=yes
+DisableWelcomePage=no
+; has to be accepted before anything is installed; package.ps1 puts it together. Silent updates don't show it
+LicenseFile={#License}
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 MinVersion=10.0
