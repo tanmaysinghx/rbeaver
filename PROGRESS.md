@@ -421,3 +421,5 @@ Still to fix (in order):
   0.2.1, …), which `packaging/set-version.sh` writes into the build, and the website shows it. A newer push replaces the run in progress.
   macOS is built in its own run after the release. Tags pushed by hand no longer start anything.
 - 2026-12-27 — Publisher is Tanmay Singh (tanmaysinghx.com): Windows installer, details of the .exe files, .deb maintainer.
+- 2026-12-27 — Windows installer: opened again when this version or a newer one is installed, it offers to start RBeaver instead of
+  going through the whole wizard. Silent updates are unchanged.

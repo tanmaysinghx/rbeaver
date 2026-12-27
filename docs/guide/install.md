@@ -11,6 +11,7 @@ You need Windows 10 or 11, 64-bit.
 1. Run `RBeaver-windows-x64-setup.exe`. It installs for your user only, so it needs no administrator.
 2. If Windows shows "Windows protected your PC", choose **More info**, then **Run anyway**. The warning appears because the installer isn't signed by a registered publisher yet.
 3. Read the licences, choose **I accept the agreement**, and follow the remaining steps.
+4. Start RBeaver from the Start menu. You can delete the setup file; if you open it again, it offers to start RBeaver.
 
 To run RBeaver without installing it, unpack `RBeaver-windows-x64.zip` and start `rbeaver.exe`.
 
