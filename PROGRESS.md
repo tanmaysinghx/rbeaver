@@ -412,3 +412,6 @@ Still to fix (in order):
   background lay over them. The ✕ of a result was only a picture, as was the Value panel's minimise button; Projects has a ✕ while it is
   the selected view. A result, script, table or diagram with changes that aren't in the database asks before it closes (new "Unsaved
   changes" screen in the design generator, which hasn't been run). New tests click every ✕ with the mouse.
+- 2026-12-27 — Pipeline: nothing was ever released because version 0.2.0 had no tag and downloads were built for tags only. A push to
+  `main` now builds the Windows and Linux downloads, and releases a version that has no tag yet. Clippy runs beside the tests instead of
+  before them. The .deb asks for libstdc++, which DuckDB needs. None of this has run on GitHub yet.

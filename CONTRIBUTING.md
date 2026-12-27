@@ -29,12 +29,14 @@ RBEAVER_PG_TEST=postgres://user:pass@localhost/postgres RBEAVER_MYSQL_TEST=mysql
 ```
 
 CI runs the same on Linux and Windows, unless only the website or the guide changed. macOS is tested for releases and when the
-workflow is started by hand.
+workflow is started by hand. Every push to `main` that changes the app also builds the Windows and Linux downloads; they are under
+"Artifacts" on the page of the run.
 
 ## Making a release
 
 1. Set `version` in `Cargo.toml`, run `cargo check` so `Cargo.lock` follows, and merge it into `main` with CI green.
-2. Tag that commit and push the tag: `git tag v0.2.0`, then `git push origin v0.2.0`.
+2. That's all: a version without a tag is released by the pipeline, which also makes the tag. Pushing the tag yourself
+   (`git tag v0.2.0`, then `git push origin v0.2.0`) works too.
 
 The pipeline (`.github/workflows/pipeline.yml`) tests the app, builds the downloads and publishes them as a GitHub release once
 Windows and Linux have succeeded. macOS runs on its own: its download is added to the release when it is done, and until then the
