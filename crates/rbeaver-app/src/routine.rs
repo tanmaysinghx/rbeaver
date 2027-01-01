@@ -5,7 +5,7 @@ use egui::{Align, Layout, Margin, Rect, RichText, TextBuffer, Vec2, pos2};
 use egui_extras::{Column, TableBuilder};
 use rbeaver_core::{RoutineInfo, format, sql};
 use rbeaver_ui::icons::{self, Icon};
-use rbeaver_ui::{Tokens, fonts, highlight, theme};
+use rbeaver_ui::{Tokens, fonts, highlight, theme, widgets};
 
 use crate::state::{Action, AppState, RoutineView};
 
@@ -72,16 +72,8 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let save_label = if tab.saving { "Saving…" } else { "Save" };
                 let save_enabled = connected && dirty && !tab.saving;
-                let save_fill = if save_enabled { t.accent } else { t.elevated };
-                let save_fg = if save_enabled { t.on_accent } else { t.text_muted };
-                let save_stroke = if save_enabled { egui::Stroke::NONE } else { egui::Stroke::new(1.0, t.border) };
                 if ui
-                    .add_enabled(
-                        save_enabled,
-                        egui::Button::new(RichText::new(save_label).color(save_fg).font(fonts::semibold(12.0)))
-                            .fill(save_fill)
-                            .stroke(save_stroke),
-                    )
+                    .add_enabled(save_enabled, widgets::primary(save_label))
                     .on_hover_text("Compile and apply definition to database (Ctrl+S)")
                     .clicked()
                 {
@@ -90,14 +82,14 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
                 if tab.saving {
                     ui.add(egui::Spinner::new().size(14.0).color(t.accent));
                 }
-                if ui.add_enabled(dirty && !tab.saving, egui::Button::new("Revert")).on_hover_text("Discard local edits").clicked() {
+                if ui.add_enabled(dirty && !tab.saving, widgets::plain("Revert")).on_hover_text("Discard local edits").clicked() {
                     tab.sql = tab.original_sql.clone();
                     tab.error = None;
                 }
                 if icons::tool_button(ui, Icon::Refresh, t.icon, None, "Reload from database (F5)", connected && !tab.saving).clicked() {
                     do_reload = true;
                 }
-                if ui.button("Copy DDL").clicked() {
+                if ui.add(widgets::plain("Copy DDL")).clicked() {
                     ctx.copy_text(tab.sql.clone());
                 }
                 if ui.button("Open in SQL").on_hover_text("Copy definition into a new SQL editor tab").clicked() {
@@ -237,7 +229,8 @@ fn definition_editor(ui: &mut egui::Ui, tab: &mut crate::state::RoutineTab, th: 
             .code_editor()
             .frame(egui::Frame::NONE.inner_margin(Margin { left: GUTTER, right: 8, top: 8, bottom: 8 }))
             .desired_width(f32::INFINITY)
-            .desired_rows(28)
+            .desired_rows(1)
+            .min_size(Vec2::new(0.0, ui.available_height()))
             .lock_focus(true)
             .layouter(&mut layouter)
             .show(ui);

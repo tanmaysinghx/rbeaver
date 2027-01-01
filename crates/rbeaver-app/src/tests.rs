@@ -837,7 +837,7 @@ fn dbeaver_import_and_connection_passwords() {
     h.run_steps(3);
     shot(&mut h, "21-connection-dialog");
     // step 1: settings view
-    h.get_by_label("Next  ›").click();
+    h.get_by_label("Next >").click();
     h.run_steps(3);
     shot(&mut h, "22-connection-settings");
 }
@@ -1366,4 +1366,215 @@ fn the_cross_closes_every_dialog() {
         assert!(st(&mut h).dialog.is_none(), "{name}");
     }
     assert!(st(&mut h).connection(&conn).is_some() && st(&mut h).editors.contains_key(&id), "closing a question does nothing else");
+}
+
+/// The arrow keys walk through the navigator, and a filter that finds nothing says so.
+#[test]
+fn the_navigator_works_with_the_keyboard() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    st(&mut h).expanded.insert(conn.clone());
+    st(&mut h).expanded.remove(&format!("{conn}/Tables"));
+    st(&mut h).nav_selected = Some(conn.clone());
+    h.state_mut().wb.focused = crate::workbench::Stack::Left;
+    h.ctx.memory_mut(|m| m.request_focus(egui::Id::new("nav-tree")));
+    h.run_steps(2);
+    let at = |h: &mut App<'_>| st(h).nav_selected.clone().unwrap();
+    h.key_press(Key::ArrowDown);
+    h.run_steps(2);
+    assert_eq!(at(&mut h), format!("{conn}/Tables"));
+    h.key_press(Key::ArrowRight);
+    h.run_steps(2);
+    assert!(st(&mut h).expanded.contains(&format!("{conn}/Tables")));
+    h.key_press(Key::ArrowRight);
+    h.run_steps(2);
+    let first = at(&mut h);
+    assert!(first.starts_with(&format!("{conn}/Tables/")), "{first}");
+    shot(&mut h, "63-navigator-keyboard");
+    let before = h.state().wb.editors.len();
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().wb.editors.len(), before + 1, "Enter opens the table");
+
+    st(&mut h).nav_filter = "nothing-is-called-this".into();
+    h.run_steps(2);
+    h.get_by_label_contains("Nothing matches");
+    shot(&mut h, "64-navigator-no-match");
+    press(&mut h, "Clear filter");
+    h.run_steps(2);
+    assert!(h.query_by_label_contains("Nothing matches").is_none());
+}
+
+/// Clicking a cell gives the grid the keyboard: arrows move, Enter edits, Esc gives up.
+#[test]
+fn the_grid_works_with_the_keyboard() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    let id = run(&mut h, &conn, "SELECT * FROM orders");
+    h.run_steps(3);
+    st(&mut h).editors.get_mut(&id).unwrap().grid.selected = Some((0, 1));
+    h.ctx.memory_mut(|m| m.request_focus(egui::Id::new(("grid", id, 0usize))));
+    h.run_steps(2);
+    for key in [Key::ArrowDown, Key::ArrowRight, Key::ArrowRight] {
+        h.key_press(key);
+        h.run_steps(2);
+    }
+    assert_eq!(st(&mut h).editors[&id].grid.selected, Some((1, 3)));
+    h.key_press(Key::End);
+    h.run_steps(3);
+    h.run_steps(20);
+    assert!(st(&mut h).editors[&id].grid.sideways > 0.0, "the last column is scrolled into view");
+    let columns = st(&mut h).editors[&id].results[0].columns.len();
+    assert_eq!(st(&mut h).editors[&id].grid.selected, Some((1, columns)));
+    shot(&mut h, "65-grid-scrolled-sideways");
+    h.key_press(Key::Enter);
+    h.run_steps(2);
+    assert!(st(&mut h).editors[&id].grid.editing.is_some());
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(st(&mut h).editors[&id].grid.editing.is_none());
+    assert!(st(&mut h).editors[&id].meta[0].changes.is_empty());
+}
+
+/// A message about something that worked goes away by itself; an error waits to be read.
+#[test]
+fn only_errors_stay_on_screen() {
+    let mut h = app();
+    st(&mut h).toast = Some(("Saved".into(), true));
+    h.run_steps(30);
+    assert!(st(&mut h).toast.is_some());
+    h.run_steps(300);
+    assert!(st(&mut h).toast.is_none());
+    st(&mut h).toast = Some(("Couldn't save: the disk is full".into(), false));
+    h.run_steps(300);
+    assert!(st(&mut h).toast.is_some());
+    press(&mut h, "Dismiss");
+    assert!(st(&mut h).toast.is_none());
+}
+
+/// The wizard's categories and filter always leave something selected that Next can open.
+#[test]
+fn the_connection_wizard_filters_databases() {
+    let mut h = app();
+    st(&mut h).dialog = Some(Dialog::new_connection());
+    h.run_steps(3);
+    press(&mut h, "Embedded");
+    assert!(h.query_by_label("PostgreSQL").is_none());
+    shot(&mut h, "66-wizard-embedded");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    h.get_by_label("Path:");
+    shot(&mut h, "67-wizard-file");
+    press(&mut h, "< Back");
+    h.run_steps(2);
+    press(&mut h, "Cancel");
+    assert!(st(&mut h).dialog.is_none());
+}
+
+/// The dialogs and editors once more in the dark theme, to look at.
+#[test]
+fn dark_screens() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    st(&mut h).set_theme(Theme::Dark);
+    st(&mut h).actions.push(Action::OpenTable { conn: conn.clone(), schema: None, table: "orders".into() });
+    wait(&mut h, "table info", |s| s.tables.values().any(|t| t.info.is_some()));
+    h.run_steps(2);
+    shot(&mut h, "70-dark-table");
+    h.get_by_label("Diagram").click();
+    wait(&mut h, "relations", |s| s.diagrams.values().all(|d| d.fks.is_some()));
+    h.run_steps(3);
+    shot(&mut h, "71-dark-diagram");
+    st(&mut h).dialog = Some(Dialog::new_connection());
+    h.run_steps(3);
+    shot(&mut h, "72-dark-wizard");
+    press(&mut h, "Next >");
+    h.run_steps(3);
+    shot(&mut h, "73-dark-settings");
+    for (name, dialog) in [
+        ("74-dark-about", Dialog::About(crate::dialogs::AboutTab::About)),
+        ("75-dark-delete", Dialog::ConfirmDelete(conn.clone())),
+        ("76-dark-shortcuts", Dialog::Shortcuts),
+    ] {
+        st(&mut h).dialog = Some(dialog);
+        h.run_steps(3);
+        shot(&mut h, name);
+    }
+    let prefs = Dialog::preferences(st(&mut h));
+    st(&mut h).dialog = Some(prefs);
+    h.run_steps(3);
+    shot(&mut h, "77-dark-preferences");
+    st(&mut h).dialog = None;
+    h.run_steps(2);
+}
+
+fn right_click(h: &mut App<'_>, at: egui::Pos2) {
+    h.input_mut().events.push(egui::Event::PointerMoved(at));
+    for pressed in [true, false] {
+        let event = egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE };
+        h.input_mut().events.push(event);
+        h.step();
+    }
+    h.run_steps(4);
+}
+
+/// The menus that have no other picture: tree, grid, menu bar and a drop-down.
+#[test]
+fn menus_open() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    run(&mut h, &conn, "SELECT * FROM orders");
+    h.run_steps(3);
+    let left = egui::containers::panel::PanelState::load(&h.ctx.clone(), egui::Id::new("wb-left")).unwrap().outer_rect.left();
+    right_click(&mut h, egui::pos2(left + 90.0, 222.0));
+    h.get_by_label_contains("ER diagram");
+    shot(&mut h, "80-menu-tree");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    right_click(&mut h, egui::pos2(600.0, 620.0));
+    shot(&mut h, "81-menu-grid");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    let at = h.get_by_label("Database").rect().center();
+    click_at(&mut h, at, 1);
+    h.run_steps(4);
+    shot(&mut h, "82-menu-bar");
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    let mut form = PrefsForm::new(st(&mut h));
+    form.page = Page::Appearance;
+    st(&mut h).dialog = Some(Dialog::Preferences(Box::new(form)));
+    h.run_steps(3);
+    let at = h.get_by_role(egui::accesskit::Role::ComboBox).rect().center();
+    click_at(&mut h, at, 1);
+    h.run_steps(4);
+    shot(&mut h, "83-drop-down");
+}
+
+/// Our own themes: each can be chosen, is remembered, and has a picture of the workspace, a diagram and a dialog.
+#[test]
+fn our_own_themes() {
+    let mut h = app();
+    let (_, conn) = open_demo(&mut h);
+    run(&mut h, &conn, "-- orders that are late\nSELECT id, status, total FROM orders WHERE total > 100 AND status = 'shipped'");
+    let own = Theme::ALL.into_iter().skip_while(|t| *t != Theme::FIRST_OWN);
+    for (i, theme) in own.enumerate() {
+        st(&mut h).set_theme(theme);
+        h.run_steps(3);
+        assert_eq!(rbeaver_ui::theme::current(&h.ctx), theme);
+        shot(&mut h, &format!("{}-theme-{}", 90 + i, theme.key()));
+        let mut form = PrefsForm::new(st(&mut h));
+        assert_eq!(form.draft.theme, theme.key());
+        form.page = Page::Appearance;
+        st(&mut h).dialog = Some(Dialog::Preferences(Box::new(form)));
+        h.run_steps(3);
+        shot(&mut h, &format!("{}-theme-{}-preferences", 90 + i, theme.key()));
+        st(&mut h).dialog = None;
+    }
+    st(&mut h).actions.push(Action::OpenTable { conn, schema: None, table: "orders".into() });
+    wait(&mut h, "table info", |s| s.tables.values().any(|t| t.info.is_some()));
+    h.get_by_label("Diagram").click();
+    wait(&mut h, "relations", |s| s.diagrams.values().all(|d| d.fks.is_some()));
+    h.run_steps(3);
+    shot(&mut h, "94-theme-forest-diagram");
 }

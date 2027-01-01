@@ -6,5 +6,6 @@ pub mod grid;
 pub mod highlight;
 pub mod icons;
 pub mod theme;
+pub mod widgets;
 
 pub use theme::{Theme, Tokens};

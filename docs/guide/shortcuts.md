@@ -30,7 +30,10 @@ On a Mac, use `Cmd` in place of `Ctrl`, and `Option` in place of `Alt`. The app 
 
 | Action | Shortcut |
 |---|---|
-| Edit a cell | Double-click |
+| Edit a cell | Double-click, `F2` or `Enter` |
+| Move between cells | Arrow keys, `Page Up`, `Page Down`, `Home`, `End` |
+| Jump to the first or last row | `Ctrl+Home` or `Ctrl+End` |
+| Copy the cell | `Ctrl+C` |
 | Commit (manual mode) | `Ctrl+4` or `Ctrl+Alt+C` |
 | Roll back (manual mode) | `Ctrl+8` or `Ctrl+Alt+R` |
 | Refresh | `F5` |

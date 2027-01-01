@@ -63,6 +63,9 @@ pub fn visible_groups<const N: usize>(widths: [f32; N], drop_order: &[usize], av
     on
 }
 
+/// Width of the Auto / Manual box.
+pub const MODE_W: f32 = 88.0;
+
 /// What the main toolbar shows at a given width.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct MainToolbar {
@@ -88,7 +91,7 @@ pub fn main_toolbar(w: f32, sql: f32, tx: f32, name: f32) -> MainToolbar {
     const NAME_MIN: f32 = 60.0;
     const SEARCH: f32 = 64.0; // the quick search at the right edge
     let connections = GRIP + DROP + SEP + 3.0 * BTN + SEP;
-    let transactions = GRIP + 3.0 * DROP + GRIP + 150.0;
+    let transactions = GRIP + 3.0 * DROP + GRIP + MODE_W;
     let base = connections + DROP + CAPTION + sql + transactions + GRIP + 54.0 + GRIP + SEARCH;
     let name_min = name.min(NAME_MIN);
     let widths = [base + name_min, DROP + SEP, 2.0 * DROP + GRIP, DROP + BTN, 2.0 * CAPTION + tx, DROP, name - name_min];

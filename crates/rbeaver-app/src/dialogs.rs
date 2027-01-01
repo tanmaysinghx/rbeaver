@@ -3,7 +3,7 @@
 use egui::{Align, Layout, RichText, Sense, Vec2};
 use rbeaver_core::{ConnectionConfig, ConnectionType, DriverError, Engine, HostKeyPrompt, SshQuestion};
 use rbeaver_ui::icons::{self, Icon};
-use rbeaver_ui::{Tokens, fonts, theme};
+use rbeaver_ui::{Theme, Tokens, fonts, theme, widgets};
 
 use crate::state::{AppState, Closing, DangerQuestion, RowEstimate};
 use crate::update::{Method, Status};
@@ -19,7 +19,7 @@ pub const SHORTCUTS: &[(&str, &str, &str)] = &[
     ("SQL Editor", "Content assist (autocomplete)", "Ctrl+Space"),
     ("SQL Editor", "Format SQL", "Ctrl+Shift+F"),
     ("SQL Editor", "Save SP / routine", "Ctrl+S"),
-    ("Data", "Edit cell", "Double-click"),
+    ("Data", "Edit cell", "F2"),
     ("Data", "Commit transaction", "Ctrl+Alt+C"),
     ("Data", "Rollback transaction", "Ctrl+Alt+R"),
     ("Navigator", "New connection", "Ctrl+Shift+N"),
@@ -63,6 +63,10 @@ pub struct ConnForm {
     editing: bool,
     port: String,
     engine_filter: String,
+    /// The filter takes the keyboard when its page appears.
+    focus_filter: bool,
+    /// Which of `CATEGORIES` the databases are from.
+    category: &'static str,
     test: Option<Result<String, String>>,
     testing: Option<std::sync::mpsc::Receiver<Result<String, DriverError>>>,
     /// What the running (or last) test covers.
@@ -161,6 +165,8 @@ impl Dialog {
             host_key: None,
             question: None,
             engine_filter: String::new(),
+            focus_filter: true,
+            category: CATEGORIES[0],
             test: None,
             testing: None,
             browsing: None,
@@ -204,6 +210,11 @@ pub fn show(ctx: &egui::Context, s: &mut AppState) {
     }
 }
 
+/// The databases RBeaver can connect to.
+fn engines() -> Vec<&'static str> {
+    Engine::ALL.into_iter().filter(|e| rbeaver_drivers::is_supported(*e)).map(Engine::label).collect()
+}
+
 /// Lines for "Copy details" in About ▸ System (also handy in bug reports).
 pub fn system_info(s: &AppState) -> Vec<(&'static str, String)> {
     let dir = |p: Option<&std::path::PathBuf>| p.map(|p| p.display().to_string()).unwrap_or_else(|| "unavailable".into());
@@ -212,15 +223,7 @@ pub fn system_info(s: &AppState) -> Vec<(&'static str, String)> {
         ("Platform", format!("{} {}", std::env::consts::OS, std::env::consts::ARCH)),
         ("Renderer", "wgpu (GPU accelerated)".into()),
         ("Theme", s.theme.label().to_string()),
-        (
-            "Drivers",
-            rbeaver_core::Engine::ALL
-                .into_iter()
-                .filter(|e| rbeaver_drivers::is_supported(*e))
-                .map(|e| e.label())
-                .collect::<Vec<_>>()
-                .join(", "),
-        ),
+        ("Drivers", engines().join(", ")),
         ("Connections", s.connections.len().to_string()),
         ("Query history", format!("{} statements", s.history.entries.len())),
         ("Passwords", s.secrets.label().to_string()),
@@ -229,12 +232,15 @@ pub fn system_info(s: &AppState) -> Vec<(&'static str, String)> {
     ]
 }
 
+/// Space between a dialog's edge and its content.
+const MARGIN: f32 = 20.0;
+
 pub fn modal_frame(ctx: &egui::Context, t: &Tokens) -> egui::Frame {
     egui::Frame::window(ctx.global_style().as_ref())
-        .fill(t.panel)
-        .stroke(egui::Stroke::new(1.0, t.border))
+        .fill(t.elevated)
+        .stroke(egui::Stroke::new(1.0, t.section_border))
         .corner_radius(egui::CornerRadius::same(t.radius.saturating_mul(2)))
-        .inner_margin(egui::Margin::same(20))
+        .inner_margin(egui::Margin::same(MARGIN as i8))
 }
 
 pub fn hairline(ui: &mut egui::Ui, color: egui::Color32) {
@@ -342,10 +348,10 @@ fn about(ctx: &egui::Context, s: &mut AppState, tab: &mut AboutTab, t: &Tokens) 
                     );
                     ui.add_space(16.0);
                     kv_row(ui, t, 110.0, "Engines", |ui| {
-                        ui.label(RichText::new("SQLite, PostgreSQL, MySQL, MariaDB, Oracle").size(12.5).color(t.text));
+                        ui.label(RichText::new(engines().join(", ")).size(12.5).color(t.text));
                     });
                     kv_row(ui, t, 110.0, "Themes", |ui| {
-                        ui.label(RichText::new("Pro (dark), Studio (light), Classic").size(12.5).color(t.text));
+                        ui.label(RichText::new(Theme::ALL.map(Theme::label).join(", ")).size(12.5).color(t.text));
                     });
                     kv_row(ui, t, 110.0, "Licence", |ui| {
                         ui.label(RichText::new("MIT OR Apache-2.0").size(12.5).color(t.text));
@@ -405,19 +411,17 @@ fn about(ctx: &egui::Context, s: &mut AppState, tab: &mut AboutTab, t: &Tokens) 
             }
         });
 
-        ui.add_space(12.0);
-        hairline(ui, t.border);
-        ui.add_space(12.0);
+        footer(ui, t);
         ui.horizontal(|ui| {
             ui.label(RichText::new("© 2026 ArtCraft contributors").size(11.5).color(t.text_muted));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if ui.add(egui::Button::new("Close").min_size(Vec2::new(76.0, 28.0))).clicked() {
+                if ui.add(widgets::plain("Close")).clicked() {
                     keep = false;
                 }
                 if *tab == AboutTab::System
                     && ui
-                        .add(egui::Button::new("Copy details").min_size(Vec2::new(100.0, 28.0)))
+                        .add(widgets::plain("Copy details"))
                         .on_hover_text("Copy system details for bug reports")
                         .clicked()
                 {
@@ -462,13 +466,11 @@ fn shortcuts_dialog(ctx: &egui::Context, t: &Tokens) -> bool {
                 }
             }
         });
-        ui.add_space(12.0);
-        hairline(ui, t.border);
-        ui.add_space(12.0);
+        footer(ui, t);
         ui.horizontal(|ui| {
             ui.label(RichText::new("Press Esc to close").size(11.5).color(t.text_muted));
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if ui.add(egui::Button::new("Close").min_size(Vec2::new(76.0, 28.0))).clicked() {
+                if ui.add(widgets::plain("Close")).clicked() {
                     keep = false;
                 }
             });
@@ -477,24 +479,50 @@ fn shortcuts_dialog(ctx: &egui::Context, t: &Tokens) -> bool {
     keep && !resp.should_close()
 }
 
+/// A dialog's title area, in a band from edge to edge like DBeaver's wizards.
 pub fn header(ui: &mut egui::Ui, t: &Tokens, title: &str, subtitle: &str) -> bool {
-    let mut close = false;
-    ui.horizontal(|ui| {
+    header_with(ui, t, title, subtitle, |_| {})
+}
+
+/// `extra` is drawn at the right, before the close button. True = close.
+fn header_with(ui: &mut egui::Ui, t: &Tokens, title: &str, subtitle: &str, extra: impl FnOnce(&mut egui::Ui)) -> bool {
+    band(ui, t, |ui| {
         ui.vertical(|ui| {
-            ui.label(RichText::new(title).font(fonts::semibold(17.0)).color(t.text));
+            ui.label(RichText::new(title).font(fonts::semibold(15.0)).color(t.text));
             if !subtitle.is_empty() {
-                ui.label(RichText::new(subtitle).size(12.0).color(t.text_secondary));
+                ui.label(RichText::new(subtitle).size(13.0).color(t.text_secondary));
             }
         });
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            if icons::tool_button(ui, Icon::Close, t.text_muted, None, "Close (Esc)", true).clicked() {
-                close = true;
-            }
-        });
-    });
-    ui.add_space(10.0);
-    hairline(ui, t.border);
-    close
+            let close = icons::tool_button(ui, Icon::Close, t.text_muted, None, "Close (Esc)", true).clicked();
+            extra(ui);
+            close
+        })
+        .inner
+    })
+}
+
+/// The band behind a dialog's title. Must come first in the dialog.
+fn band<R>(ui: &mut egui::Ui, t: &Tokens, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    let behind = ui.painter().add(egui::Shape::Noop);
+    let top = ui.cursor().top() - MARGIN;
+    let out = ui.horizontal(add).inner;
+    let bottom = ui.min_rect().bottom() + 12.0;
+    let r = egui::Rect::from_x_y_ranges(ui.max_rect().x_range().expand(MARGIN), top..=bottom);
+    let round = t.radius.saturating_mul(2);
+    let corners = egui::CornerRadius { nw: round, ne: round, sw: 0, se: 0 };
+    ui.painter().set(behind, egui::Shape::rect_filled(r, corners, t.dialog_header));
+    ui.painter().hline(r.x_range(), bottom, egui::Stroke::new(1.0, t.border));
+    ui.add_space(12.0);
+    out
+}
+
+/// The line from edge to edge above a dialog's buttons.
+pub fn footer(ui: &mut egui::Ui, t: &Tokens) {
+    ui.add_space(16.0);
+    let r = ui.available_rect_before_wrap();
+    ui.painter().hline(r.x_range().expand(MARGIN), r.top(), egui::Stroke::new(1.0, t.section_border));
+    ui.add_space(12.0);
 }
 
 fn confirm_delete(ctx: &egui::Context, s: &mut AppState, id: String, t: &Tokens) -> bool {
@@ -507,24 +535,14 @@ fn confirm_delete(ctx: &egui::Context, s: &mut AppState, id: String, t: &Tokens)
         }
         ui.add_space(12.0);
         ui.label(format!("Delete “{name}”? Its scripts stay open but lose their connection."));
-        ui.add_space(16.0);
-        hairline(ui, t.border);
-        ui.add_space(12.0);
+        footer(ui, t);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            if ui
-                .add(
-                    egui::Button::new(RichText::new("Delete").color(t.on_accent).font(fonts::semibold(12.5)))
-                        .fill(t.danger)
-                        .stroke(egui::Stroke::NONE)
-                        .min_size(Vec2::new(80.0, 28.0)),
-                )
-                .clicked()
-            {
+            if ui.add(widgets::danger("Delete")).clicked() {
                 s.delete_connection(&id);
                 keep = false;
             }
-            if ui.add(egui::Button::new("Cancel").min_size(Vec2::new(76.0, 28.0))).clicked() {
+            if ui.add(widgets::plain("Cancel")).clicked() {
                 keep = false;
             }
         });
@@ -546,20 +564,15 @@ fn confirm_close(ctx: &egui::Context, s: &mut AppState, what: Closing, t: &Token
         }
         ui.add_space(12.0);
         ui.label(format!("“{name}” has changes that aren't in the database yet. If you close it, they are lost."));
-        ui.add_space(16.0);
-        hairline(ui, t.border);
-        ui.add_space(12.0);
+        footer(ui, t);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let close = egui::Button::new(RichText::new("Close without saving").color(t.on_accent).font(fonts::semibold(12.5)))
-                .fill(t.danger)
-                .stroke(egui::Stroke::NONE)
-                .min_size(Vec2::new(80.0, 28.0));
+            let close = widgets::danger("Close without saving");
             if ui.add(close).clicked() {
                 s.actions.push(crate::state::Action::Close(what));
                 keep = false;
             }
-            if ui.add(egui::Button::new("Cancel").min_size(Vec2::new(76.0, 28.0))).clicked() {
+            if ui.add(widgets::plain("Cancel")).clicked() {
                 keep = false;
             }
         });
@@ -607,19 +620,14 @@ fn confirm_dangerous(ctx: &egui::Context, s: &mut AppState, q: &DangerQuestion, 
         }
         ui.add_space(4.0);
         ui.label("Are you sure you want to continue?");
-        ui.add_space(16.0);
-        hairline(ui, t.border);
-        ui.add_space(12.0);
+        footer(ui, t);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let yes = egui::Button::new(RichText::new("Yes").color(t.on_accent).font(fonts::semibold(12.5)))
-                .fill(t.danger)
-                .stroke(egui::Stroke::NONE)
-                .min_size(Vec2::new(76.0, 28.0));
+            let yes = widgets::danger("Yes");
             if ui.add(yes).clicked() {
                 answer = Some(true);
             }
-            if ui.add(egui::Button::new("No").min_size(Vec2::new(76.0, 28.0))).clicked() {
+            if ui.add(widgets::plain("No")).clicked() {
                 answer = Some(false);
             }
         });
@@ -663,21 +671,16 @@ fn update_dialog(ctx: &egui::Context, s: &mut AppState, t: &Tokens) -> bool {
         if open > 0 && method != Method::Page {
             ui.label(RichText::new(format!("{open} uncommitted statements will be rolled back when RBeaver restarts.")).color(t.warning));
         }
-        ui.add_space(12.0);
-        hairline(ui, t.border);
-        ui.add_space(12.0);
+        footer(ui, t);
         ui.horizontal(|ui| {
-            if ui.add_enabled(!downloading, egui::Button::new("Skip this version").min_size(Vec2::new(124.0, 28.0))).clicked() {
+            if ui.add_enabled(!downloading, widgets::plain("Skip this version")).clicked() {
                 skip = true;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let go = egui::Button::new(RichText::new(method.button()).color(t.on_accent).font(fonts::semibold(12.5)))
-                    .fill(t.accent)
-                    .stroke(egui::Stroke::NONE)
-                    .min_size(Vec2::new(140.0, 28.0));
+                let go = widgets::primary(method.button());
                 install = ui.add_enabled(!downloading, go).clicked();
-                if ui.add(egui::Button::new("Later").min_size(Vec2::new(76.0, 28.0))).clicked() {
+                if ui.add(widgets::plain("Later")).clicked() {
                     keep = false;
                 }
             });
@@ -711,7 +714,7 @@ fn ai_settings(ctx: &egui::Context, s: &mut AppState, f: &mut AiForm, t: &Tokens
         ui.add_space(12.0);
         ui.label(RichText::new("API key").size(11.5).color(t.text_secondary));
         let hint = if f.has_key { s.secrets.label() } else { "Optional" };
-        ui.add(egui::TextEdit::singleline(&mut f.key).password(true).hint_text(hint).font(fonts::mono(12.5)).desired_width(f32::INFINITY));
+        widgets::text_edit(ui, egui::TextEdit::singleline(&mut f.key).password(true).hint_text(hint).desired_width(f32::INFINITY));
         ui.label(
             RichText::new("Without a key, RBeaver uses your “ant auth login” sign-in or the ANTHROPIC_API_KEY variable.")
                 .size(11.5)
@@ -721,13 +724,13 @@ fn ai_settings(ctx: &egui::Context, s: &mut AppState, f: &mut AiForm, t: &Tokens
         ui.label(RichText::new("Model").size(11.5).color(t.text_secondary));
         let models = &crate::ai::MODELS;
         let name = models.iter().find(|(id, _)| *id == f.model).map_or(f.model.clone(), |(_, n)| n.to_string());
-        egui::ComboBox::from_id_salt("ai-model").width(220.0).selected_text(name).show_ui(ui, |ui| {
+        widgets::combo("ai-model").width(220.0).selected_text(name).show_ui(ui, |ui| {
             for (id, name) in models {
                 ui.selectable_value(&mut f.model, id.to_string(), *name);
             }
         });
         ui.add_space(8.0);
-        ui.checkbox(&mut f.send_schema, "Send table and column names with new conversations");
+        widgets::checkbox(ui, &mut f.send_schema, "Send table and column names with new conversations");
         ui.add_space(8.0);
         ui.label(
             RichText::new(
@@ -737,21 +740,16 @@ fn ai_settings(ctx: &egui::Context, s: &mut AppState, f: &mut AiForm, t: &Tokens
             .size(12.0)
             .color(t.text_secondary),
         );
-        ui.add_space(12.0);
-        hairline(ui, t.border);
-        ui.add_space(12.0);
+        footer(ui, t);
         ui.horizontal(|ui| {
-            if s.settings.ai_enabled && ui.add(egui::Button::new("Turn off AI").min_size(Vec2::new(96.0, 28.0))).clicked() {
+            if s.settings.ai_enabled && ui.add(widgets::plain("Turn off AI")).clicked() {
                 remove = true;
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let ok = egui::Button::new(RichText::new("Save").color(t.on_accent).font(fonts::semibold(12.5)))
-                    .fill(t.accent)
-                    .stroke(egui::Stroke::NONE)
-                    .min_size(Vec2::new(80.0, 28.0));
+                let ok = widgets::primary("Save");
                 save = ui.add(ok).clicked();
-                if ui.add(egui::Button::new("Cancel").min_size(Vec2::new(76.0, 28.0))).clicked() {
+                if ui.add(widgets::plain("Cancel")).clicked() {
                     keep = false;
                 }
             });
@@ -808,19 +806,14 @@ fn host_key_question(ctx: &egui::Context, key: &HostKeyPrompt, t: &Tokens) -> Op
         ui.label(RichText::new(&key.fingerprint).font(fonts::mono(12.0)).color(t.text));
         ui.add_space(4.0);
         ui.label("Are you sure you want to continue connecting?");
-        ui.add_space(16.0);
-        hairline(ui, t.border);
-        ui.add_space(12.0);
+        footer(ui, t);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let yes = egui::Button::new(RichText::new("Yes").color(t.on_accent).font(fonts::semibold(12.5)))
-                .fill(t.accent)
-                .stroke(egui::Stroke::NONE)
-                .min_size(Vec2::new(76.0, 28.0));
+            let yes = widgets::primary("Yes");
             if ui.add(yes).clicked() {
                 answer = Some(true);
             }
-            if ui.add(egui::Button::new("No").min_size(Vec2::new(76.0, 28.0))).clicked() {
+            if ui.add(widgets::plain("No")).clicked() {
                 answer = Some(false);
             }
         });
@@ -909,66 +902,39 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
     let mut keep = true;
     let mut run_test = None;
     let ssh_port_valid = !f.cfg.ssh.enabled || !f.cfg.has_host() || f.ssh_port.trim().parse::<u16>().is_ok_and(|p| p > 0);
-    let frame = egui::Frame::window(ctx.global_style().as_ref())
-        .fill(t.panel)
-        .stroke(egui::Stroke::new(1.0, t.border))
-        .corner_radius(egui::CornerRadius::same(t.radius.saturating_mul(2)))
-        .inner_margin(egui::Margin::same(20));
-    let resp = egui::Modal::new(egui::Id::new("connection-dialog")).frame(frame).show(ctx, |ui| {
-        ui.set_width(780.0);
-        // Header with optional engine icon (step 1) and step indicator
-        ui.horizontal(|ui| {
+    let asking = f.host_key.is_some() || f.question.is_some();
+    let (mut go_on, mut finish) = (false, false);
+    let resp = egui::Modal::new(egui::Id::new("connection-dialog")).frame(modal_frame(ctx, t)).show(ctx, |ui| {
+        ui.set_width(820.0);
+        let engine = f.cfg.engine;
+        let (title, sub) = match f.step {
+            0 => ("Select your database", "Create a new database connection. Select your database from the list below.".to_string()),
+            _ if f.editing => (engine.label(), format!("Settings of “{}”", f.cfg.name)),
+            _ => (engine.label(), "Connection settings".into()),
+        };
+        keep = !header_with(ui, t, title, &sub, |ui| {
             if f.step == 1 {
-                let (rect, _) = ui.allocate_exact_size(Vec2::splat(36.0), Sense::hover());
-                crate::splash::paint_engine_icon(ui.painter(), rect, f.cfg.engine, &s.engine_icons, t);
-                ui.add_space(6.0);
+                ui.add_space(8.0);
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(40.0), Sense::hover());
+                crate::splash::paint_engine_icon(ui.painter(), rect, engine, &s.engine_icons, t);
             }
-            ui.vertical(|ui| {
-                let (title, sub) = if f.step == 0 {
-                    ("Connect to a database", "Select the database engine for your new connection")
-                } else if f.editing {
-                    ("Edit connection", f.cfg.engine.label())
-                } else {
-                    ("Connection settings", f.cfg.engine.label())
-                };
-                ui.label(RichText::new(title).font(fonts::semibold(17.0)).color(t.text));
-                ui.label(RichText::new(sub).size(12.0).color(t.text_secondary));
-            });
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if icons::tool_button(ui, Icon::Close, t.text_muted, None, "Close (Esc)", true).clicked() {
-                    keep = false;
-                }
-                if !f.editing {
-                    ui.add_space(12.0);
-                    ui.allocate_ui_with_layout(Vec2::new(156.0, 22.0), Layout::left_to_right(Align::Center), |ui| {
-                        step_indicator(ui, f.step, t);
-                    });
-                }
-            });
         });
-        ui.add_space(10.0);
-        let r = ui.available_rect_before_wrap();
-        ui.painter().hline(r.x_range(), r.top(), egui::Stroke::new(1.0, t.border));
         ui.add_space(12.0);
-
+        // both steps and every settings tab keep the dialog's size
+        let top = ui.cursor().top();
         if f.step == 0 {
-            engine_picker(ui, f, &s.engine_icons, t);
+            go_on = engine_picker(ui, f, &s.engine_icons, t, PAGE_H);
         } else {
             run_test = settings_form(ui, f, t, s.secrets.label(), ctx);
+            name_row(ui, f, t, top);
         }
-
-        ui.add_space(12.0);
-        let r = ui.available_rect_before_wrap();
-        ui.painter().hline(r.x_range(), r.top(), egui::Stroke::new(1.0, t.border));
-        ui.add_space(12.0);
+        footer(ui, t);
 
         ui.horizontal(|ui| {
             let testing = f.testing.is_some();
-            if f.step == 0 {
-                ui.label(RichText::new("Double-click an engine to continue").size(11.5).color(t.text_muted));
-            } else {
-                let label = if testing { "Testing…" } else { "Test Connection…" };
-                if ui.add_enabled(!testing && ssh_port_valid, egui::Button::new(label).min_size(Vec2::new(124.0, 30.0))).clicked() {
+            if f.step == 1 {
+                let label = if testing { "Testing …" } else { "Test Connection ..." };
+                if ui.add_enabled(!testing && ssh_port_valid, widgets::plain(label)).clicked() {
                     run_test = Some(Tested::Connection);
                 }
                 if testing {
@@ -977,57 +943,42 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                if f.step == 0 {
-                    let next = egui::Button::new(RichText::new("Next  ›").color(t.on_accent).font(fonts::semibold(13.0)))
-                        .fill(t.accent)
-                        .stroke(egui::Stroke::NONE)
-                        .min_size(Vec2::new(92.0, 30.0));
-                    if ui.add(next).clicked() {
-                        f.step = 1;
-                    }
-                    if ui.add(egui::Button::new("Cancel").min_size(Vec2::new(76.0, 30.0))).clicked() {
-                        keep = false;
-                    }
-                } else {
-                    let port_valid = !f.cfg.has_host() || f.port.trim().is_empty() || f.port.trim().parse::<u16>().is_ok();
-                    let can_finish = !f.cfg.name.trim().is_empty() && port_valid && ssh_port_valid;
-                    let finish_fill = if can_finish { t.accent } else { t.elevated };
-                    let finish_fg = if can_finish { t.on_accent } else { t.text_muted };
-                    let finish_stroke = if can_finish { egui::Stroke::NONE } else { egui::Stroke::new(1.0, t.border) };
-                    let finish = egui::Button::new(
-                        RichText::new(if f.editing { "Save" } else { "Finish" }).color(finish_fg).font(fonts::semibold(13.0)),
-                    )
-                    .fill(finish_fill)
-                    .stroke(finish_stroke)
-                    .min_size(Vec2::new(92.0, 30.0));
-                    if ui.add_enabled(can_finish, finish).clicked() {
-                        f.cfg.port = if !f.cfg.has_host() || f.port.trim().is_empty() {
-                            f.cfg.engine.default_port()
-                        } else {
-                            f.port.trim().parse().ok()
-                        };
-                        let id = f.cfg.id.clone();
-                        let reconnect = s.sessions.contains_key(&id);
-                        s.add_connection(f.cfg.clone());
-                        if reconnect {
-                            s.disconnect(&id);
-                        }
-                        if rbeaver_drivers::is_supported(f.cfg.engine) {
-                            s.connect(&id, ctx);
-                        }
-                        keep = false;
-                    }
-                    if ui.add(egui::Button::new("Cancel").min_size(Vec2::new(76.0, 30.0))).clicked() {
-                        keep = false;
-                    }
-                    if !f.editing && ui.add(egui::Button::new("‹  Back").min_size(Vec2::new(76.0, 30.0))).clicked() {
+                let port_valid = !f.cfg.has_host() || f.port.trim().is_empty() || f.port.trim().parse::<u16>().is_ok_and(|p| p > 0);
+                let can_finish = f.step == 1 && port_valid && ssh_port_valid;
+                finish = ui.add_enabled(can_finish, widgets::primary(if f.editing { "Save" } else { "Finish" })).clicked();
+                if ui.add(widgets::plain("Cancel")).clicked() {
+                    keep = false;
+                }
+                if !f.editing {
+                    go_on |= ui.add_enabled(f.step == 0, widgets::primary("Next >")).clicked();
+                    if ui.add_enabled(f.step == 1, widgets::plain("< Back")).clicked() {
                         f.step = 0;
+                        f.focus_filter = true;
                         f.testing = None;
                     }
                 }
             });
         });
     });
+    if go_on && !asking {
+        f.step = 1;
+    }
+    if finish {
+        f.cfg.port = if !f.cfg.has_host() || f.port.trim().is_empty() { f.cfg.engine.default_port() } else { f.port.trim().parse().ok() };
+        if f.cfg.name.trim().is_empty() {
+            f.cfg.name = free_name(&default_name(&f.cfg), &s.connections);
+        }
+        let id = f.cfg.id.clone();
+        let reconnect = s.sessions.contains_key(&id);
+        s.add_connection(f.cfg.clone());
+        if reconnect {
+            s.disconnect(&id);
+        }
+        if rbeaver_drivers::is_supported(f.cfg.engine) {
+            s.connect(&id, ctx);
+        }
+        keep = false;
+    }
     let mut close = resp.should_close();
     if let Some(key) = &f.host_key {
         close = false; // Esc answers the question on top, not the form
@@ -1063,178 +1014,188 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
     keep && !close
 }
 
-fn step_indicator(ui: &mut egui::Ui, step: u8, t: &Tokens) {
-    let pill = |ui: &mut egui::Ui, num: &str, label: &str, active: bool, done: bool| {
-        let (dot_bg, dot_fg, text_color) = if active {
-            (t.accent, t.on_accent, t.text)
-        } else if done {
-            (t.success, t.on_accent, t.text_secondary)
-        } else {
-            (t.elevated, t.text_muted, t.text_muted)
-        };
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 5.0;
-            let (r, _) = ui.allocate_exact_size(Vec2::splat(18.0), Sense::hover());
-            ui.painter().circle_filled(r.center(), 9.0, dot_bg);
-            if !active && !done {
-                ui.painter().circle_stroke(r.center(), 9.0, egui::Stroke::new(1.0, t.border));
-            }
-            if done {
-                icons::paint(ui.painter(), r.shrink(3.5), Icon::Check, dot_fg);
-            } else {
-                ui.painter().text(r.center(), egui::Align2::CENTER_CENTER, num, fonts::semibold(10.5), dot_fg);
-            }
-            ui.label(RichText::new(label).size(11.5).color(text_color));
-        });
-    };
+/// Height of the wizard's pages.
+const PAGE_H: f32 = 430.0;
+
+/// What DBeaver calls a connection that isn't given a name: "PostgreSQL@localhost", or the name of the file.
+fn default_name(cfg: &ConnectionConfig) -> String {
+    let (engine, host) = (cfg.engine.label(), cfg.host.trim());
+    if cfg.engine.is_file_based() {
+        let file = std::path::Path::new(cfg.path.trim()).file_name().and_then(|n| n.to_str());
+        return file.filter(|n| !n.is_empty()).unwrap_or(engine).to_string();
+    }
+    if cfg.has_host() && !host.is_empty() { format!("{engine}@{host}") } else { engine.to_string() }
+}
+
+/// `name`, or "name 2", "name 3" … when a connection has it already.
+fn free_name(name: &str, taken: &[ConnectionConfig]) -> String {
+    let free = |n: &str| !taken.iter().any(|c| c.name == n);
+    if free(name) {
+        return name.to_string();
+    }
+    (2..).map(|i| format!("{name} {i}")).find(|n| free(n)).unwrap_or_default()
+}
+
+/// DBeaver's "Connection name" line at the bottom of the settings.
+fn name_row(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, top: f32) {
+    let used = ui.cursor().top() - top;
+    ui.add_space((PAGE_H - 34.0 - used).max(8.0));
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 8.0;
-        pill(ui, "1", "Engine", step == 0, step > 0);
-        ui.label(RichText::new("—").size(11.0).color(t.border));
-        pill(ui, "2", "Settings", step == 1, false);
+        label_cell(ui, t, "Connection name:");
+        let hint = default_name(&f.cfg);
+        widgets::text_edit(ui, egui::TextEdit::singleline(&mut f.cfg.name).hint_text(hint).desired_width(f32::INFINITY));
     });
 }
 
-fn engine_subtitle(e: Engine) -> &'static str {
-    match e {
-        Engine::Postgres => "Port 5432",
-        Engine::MySql => "Port 3306",
-        Engine::MariaDb => "Port 3306",
-        Engine::Sqlite => "Local file",
-        Engine::ClickHouse => "Port 8123",
-        Engine::SqlServer => "Port 1433",
-        Engine::DuckDb => "Local file",
-        Engine::Oracle => "Port 1521",
+const LABEL_W: f32 = 150.0;
+
+/// A field's label in a column of its own.
+fn label_cell(ui: &mut egui::Ui, t: &Tokens, text: &str) {
+    ui.allocate_ui_with_layout(Vec2::new(LABEL_W, 30.0), Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_width(LABEL_W);
+        ui.label(RichText::new(text).color(t.text));
+    });
+}
+
+/// The bold name of a group of fields ("Server", "Authentication").
+fn group_title(ui: &mut egui::Ui, t: &Tokens, text: &str) {
+    ui.label(RichText::new(text).font(fonts::semibold(12.0)).color(t.text));
+    ui.add_space(4.0);
+}
+
+/// DBeaver's driver categories, as far as RBeaver has engines for them.
+const CATEGORIES: [&str; 5] = ["All", "Popular", "SQL", "Analytical", "Embedded"];
+
+fn in_category(e: Engine, category: &str) -> bool {
+    match category {
+        "Popular" => matches!(e, Engine::Postgres | Engine::MySql | Engine::MariaDb | Engine::Sqlite | Engine::SqlServer | Engine::Oracle),
+        "SQL" => !matches!(e, Engine::ClickHouse),
+        "Analytical" => matches!(e, Engine::ClickHouse | Engine::DuckDb),
+        "Embedded" => e.is_file_based(),
+        _ => true,
     }
 }
 
-fn engine_picker(ui: &mut egui::Ui, f: &mut ConnForm, engine_icons: &std::collections::HashMap<Engine, egui::TextureHandle>, t: &Tokens) {
-    // Filter bar
-    egui::Frame::new()
-        .fill(t.input_bg)
-        .stroke(egui::Stroke::new(1.0, t.border))
-        .corner_radius(t.radius)
-        .inner_margin(egui::Margin::symmetric(10, 6))
-        .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                icons::icon(ui, Icon::Search, t.text_muted, 15.0);
-                ui.add_space(4.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut f.engine_filter)
-                        .frame(egui::Frame::NONE)
-                        .hint_text("Filter engines (PostgreSQL, SQLite, MySQL…)")
-                        .desired_width(f32::INFINITY),
-                );
-            });
-        });
-    ui.add_space(14.0);
-
-    let needle = f.engine_filter.trim().to_lowercase();
-    let matches = |e: &Engine| {
-        needle.is_empty() || e.label().to_lowercase().contains(&needle) || engine_subtitle(*e).to_lowercase().contains(&needle)
-    };
-    let ready: Vec<Engine> = Engine::ALL.into_iter().filter(|e| rbeaver_drivers::is_supported(*e) && matches(e)).collect();
-    let planned: Vec<Engine> = Engine::ALL.into_iter().filter(|e| !rbeaver_drivers::is_supported(*e) && matches(e)).collect();
-
-    if ready.is_empty() && planned.is_empty() {
-        ui.vertical_centered(|ui| {
-            ui.add_space(40.0);
-            ui.label(RichText::new("No matching database engines").color(t.text_secondary));
-            ui.add_space(40.0);
-        });
-        return;
-    }
-
-    if !ready.is_empty() {
-        ui.label(RichText::new("READY TO USE").font(fonts::semibold(10.5)).color(t.text_muted));
-        ui.add_space(6.0);
-        engine_row(ui, f, &ready, true, engine_icons, t);
-    }
-    if !ready.is_empty() && !planned.is_empty() {
-        ui.add_space(16.0);
-    }
-    if !planned.is_empty() {
-        ui.label(RichText::new("COMING SOON").font(fonts::semibold(10.5)).color(t.text_muted));
-        ui.add_space(6.0);
-        engine_row(ui, f, &planned, false, engine_icons, t);
-    }
-}
-
-fn engine_row(
+/// DBeaver's first wizard page: categories at the left, a filter and the databases at the right. True = go on.
+fn engine_picker(
     ui: &mut egui::Ui,
     f: &mut ConnForm,
-    engines: &[Engine],
-    supported: bool,
     engine_icons: &std::collections::HashMap<Engine, egui::TextureHandle>,
     t: &Tokens,
-) {
-    let gap = 12.0;
-    let card_w = ((ui.available_width() - gap * 3.0) / 4.0).floor().max(150.0);
-    let card_h = 124.0;
-    for chunk in engines.chunks(4) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for &e in chunk {
-                let selected = f.cfg.engine == e;
-                let (rect, resp) = ui.allocate_exact_size(Vec2::new(card_w, card_h), Sense::click());
-                let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-                let p = ui.painter();
-                let (fill, stroke, sw) = if selected {
-                    (t.selection, t.focus, 1.5)
-                } else if resp.hovered() {
-                    (t.elevated, t.focus, 1.0)
-                } else {
-                    (t.elevated, t.border, 1.0)
-                };
-                p.rect(rect, 8.0, fill, egui::Stroke::new(sw, stroke), egui::StrokeKind::Inside);
+    height: f32,
+) -> bool {
+    const SIDE_W: f32 = 163.0;
+    const FILTER_H: f32 = 40.0;
+    const TILE: Vec2 = Vec2::new(104.0, 112.0);
+    let (area, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), height), Sense::hover());
+    let list = egui::Rect::from_min_max(area.min + Vec2::new(SIDE_W, FILTER_H), area.max);
+    let per_row = ((list.width() - 20.0) / TILE.x).floor().max(1.0) as usize;
 
-                // Selection checkmark badge in top-right corner
-                if selected {
-                    let badge = egui::Rect::from_center_size(egui::pos2(rect.right() - 14.0, rect.top() + 14.0), Vec2::splat(16.0));
-                    p.circle_filled(badge.center(), 8.0, t.accent);
-                    icons::paint(p, badge.shrink(3.0), Icon::Check, t.on_accent);
-                }
+    // Enter goes on and the arrow keys move the selection, also while the filter has the keyboard
+    let typing = !f.engine_filter.is_empty();
+    let (mut step, go) = ui.input_mut(|i| {
+        let mut key = |k| i.consume_key(egui::Modifiers::NONE, k);
+        let down = key(egui::Key::ArrowDown) as isize - key(egui::Key::ArrowUp) as isize;
+        let right = if typing { 0 } else { key(egui::Key::ArrowRight) as isize - key(egui::Key::ArrowLeft) as isize };
+        (down * per_row as isize + right, key(egui::Key::Enter))
+    });
 
-                // Official database engine logo
-                let icon_rect = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 36.0), Vec2::splat(46.0));
-                crate::splash::paint_engine_icon(p, icon_rect, e, engine_icons, t);
-
-                // Name + subtitle
-                p.text(
-                    egui::pos2(rect.center().x, rect.top() + 74.0),
-                    egui::Align2::CENTER_CENTER,
-                    e.label(),
-                    fonts::semibold(13.0),
-                    if supported { t.text } else { t.text_secondary },
-                );
-                p.text(
-                    egui::pos2(rect.center().x, rect.top() + 91.0),
-                    egui::Align2::CENTER_CENTER,
-                    engine_subtitle(e),
-                    egui::FontId::proportional(11.0),
-                    t.text_muted,
-                );
-
-                // Status pill
-                let (pill_text, pill_color, dot_color) =
-                    if supported { ("Bundled", t.success, t.success) } else { ("Planned", t.text_muted, t.text_muted) };
-                let g = p.layout_no_wrap(pill_text.to_owned(), egui::FontId::proportional(10.0), pill_color);
-                let pw = g.size().x + 20.0;
-                let pill_rect = egui::Rect::from_center_size(egui::pos2(rect.center().x, rect.top() + 109.0), Vec2::new(pw, 16.0));
-                p.rect_filled(pill_rect, 8.0, if supported { t.success.gamma_multiply(0.14) } else { t.panel });
-                p.circle_filled(egui::pos2(pill_rect.left() + 7.5, pill_rect.center().y), 2.5, dot_color);
-                p.galley(egui::pos2(pill_rect.left() + 14.0, pill_rect.center().y - g.size().y / 2.0), g, pill_color);
-
-                if resp.clicked() {
-                    pick(f, e);
-                }
-                if resp.double_clicked() {
-                    pick(f, e);
-                    f.step = 1;
-                }
-            }
-        });
+    let filter = egui::Rect::from_min_size(egui::pos2(list.left() + 4.0, area.top()), Vec2::new(list.width() - 40.0, 30.0));
+    let edit = egui::TextEdit::singleline(&mut f.engine_filter).hint_text("Type part of database/driver name to filter");
+    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(filter));
+    let edit = widgets::text_edit(&mut child, edit.desired_width(f32::INFINITY));
+    if std::mem::take(&mut f.focus_filter) {
+        edit.request_focus();
     }
+    let clear = egui::Rect::from_center_size(egui::pos2(area.right() - 16.0, filter.center().y), Vec2::splat(24.0));
+    if typing && crate::editor::icon_button(ui, clear, Icon::Close, t.accent, "Clear", true).clicked() {
+        f.engine_filter.clear();
+    }
+
+    for (i, name) in CATEGORIES.into_iter().enumerate() {
+        let r = egui::Rect::from_min_size(egui::pos2(area.left(), list.top() + 16.0 + i as f32 * 26.0), Vec2::new(SIDE_W, 26.0));
+        let resp = ui.interact(r, ui.id().with(("category", name)), Sense::click());
+        let on = f.category == name;
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, name));
+        let icon = if i < 2 { Icon::Database } else { Icon::FolderFilled };
+        section_tab(ui, t, r, &resp, icon, name, on);
+        if resp.clicked() {
+            f.category = name;
+        }
+    }
+
+    ui.painter().rect_filled(list, 0.0, t.panel);
+    ui.painter().vline(list.left(), list.y_range(), egui::Stroke::new(1.0, t.section_border));
+    let needle = f.engine_filter.trim().to_lowercase();
+    let shown: Vec<Engine> =
+        Engine::ALL.into_iter().filter(|e| in_category(*e, f.category) && e.label().to_lowercase().contains(&needle)).collect();
+    // what Next opens is always one of the databases on screen
+    if let Some(first) = shown.first()
+        && !shown.contains(&f.cfg.engine)
+    {
+        pick(f, *first);
+        step = 0;
+    }
+    if let Some(at) = shown.iter().position(|e| *e == f.cfg.engine)
+        && let Some(e) = at.checked_add_signed(step).and_then(|i| shown.get(i))
+        && step != 0
+    {
+        pick(f, *e);
+    }
+    if shown.is_empty() {
+        let font = egui::FontId::proportional(13.0);
+        ui.painter().text(list.center(), egui::Align2::CENTER_CENTER, "No matching databases", font, t.text_secondary);
+        return false;
+    }
+    let mut chosen = go;
+    for (i, e) in shown.into_iter().enumerate() {
+        let at = Vec2::new((i % per_row) as f32 * TILE.x, (i / per_row) as f32 * TILE.y);
+        let r = egui::Rect::from_min_size(list.min + Vec2::new(8.0, 8.0) + at, TILE).shrink(3.0);
+        let resp = ui.interact(r, ui.id().with(("engine", e)), Sense::click());
+        let on = f.cfg.engine == e;
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, on, e.label()));
+        let p = ui.painter();
+        if on {
+            p.rect_filled(r, f32::from(t.radius), t.tree_selection);
+        } else if resp.hovered() {
+            p.rect_filled(r, f32::from(t.radius), t.hover);
+        }
+        let logo = egui::Rect::from_center_size(egui::pos2(r.center().x, r.top() + 40.0), Vec2::splat(56.0));
+        crate::splash::paint_engine_icon(p, logo, e, engine_icons, t);
+        let color = if on { t.tree_selection_text } else { t.text };
+        p.text(
+            egui::pos2(r.center().x, r.bottom() - 18.0),
+            egui::Align2::CENTER_CENTER,
+            e.label(),
+            egui::FontId::proportional(12.0),
+            color,
+        );
+        if resp.clicked() && !on {
+            pick(f, e);
+        }
+        chosen |= resp.double_clicked();
+    }
+    chosen
+}
+
+/// One entry of DBeaver's vertical tabs (the table editor's sections, the wizard's categories).
+pub fn section_tab(ui: &egui::Ui, t: &Tokens, r: egui::Rect, resp: &egui::Response, icon: Icon, name: &str, on: bool) {
+    let p = ui.painter();
+    p.rect_filled(r, 0.0, if on { t.panel } else { t.section_bg });
+    if !on && resp.hovered() {
+        p.rect_filled(r, 0.0, t.hover);
+    }
+    let edge = egui::Stroke::new(1.0, t.section_border);
+    p.hline(r.x_range(), r.bottom() - 0.5, edge);
+    if on {
+        p.hline(r.x_range(), r.top() - 0.5, edge);
+    } else {
+        p.vline(r.right() - 0.5, r.y_range(), edge);
+    }
+    let color = if on { t.accent } else { t.icon };
+    icons::paint(p, egui::Rect::from_center_size(egui::pos2(r.left() + 13.0, r.center().y), Vec2::splat(15.0)), icon, color);
+    let font = if on { fonts::semibold(fonts::UI_SIZE) } else { egui::FontId::proportional(fonts::UI_SIZE) };
+    p.text(egui::pos2(r.left() + 26.0, r.center().y), egui::Align2::LEFT_CENTER, name, font, t.text);
 }
 
 fn pick(f: &mut ConnForm, e: Engine) {
@@ -1282,150 +1243,159 @@ fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label:
         }
     }
     let port_invalid = f.cfg.has_host() && !f.port.trim().is_empty() && f.port.trim().parse::<u16>().is_err();
-    egui::Grid::new("conn-form").num_columns(2).striped(false).spacing([16.0, 12.0]).min_col_width(130.0).show(ui, |ui| {
-        ui.label(RichText::new("Connection name").color(t.text_secondary));
-        ui.add(
-            egui::TextEdit::singleline(&mut f.cfg.name)
-                .hint_text(if e.is_file_based() { "local.sqlite" } else { "prod-postgres" })
-                .desired_width(f32::INFINITY),
-        );
-        ui.end_row();
-        if e.is_file_based() {
-            ui.label(RichText::new("Database file").color(t.text_secondary));
-            // DuckDB also opens data files and folders of them
-            let path_hint = if e == Engine::DuckDb { "~/dev/app.duckdb, or CSV / Parquet / JSON files: ~/data" } else { "~/dev/app.db" };
-            ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut f.cfg.path).font(fonts::mono(12.5)).hint_text(path_hint).desired_width(470.0));
-                let browsing = f.browsing.is_some();
-                if ui.add_enabled(!browsing, egui::Button::new("Browse…")).clicked() {
-                    browse(f, ctx, BrowseTarget::DatabaseFile, format!("Select {} database file", e.label()));
-                }
+    let row = |ui: &mut egui::Ui, label: &str, add: &mut dyn FnMut(&mut egui::Ui)| {
+        ui.horizontal(|ui| {
+            label_cell(ui, t, label);
+            add(ui);
+        });
+        ui.add_space(3.0);
+    };
+    if e.is_file_based() {
+        group_title(ui, t, "General");
+        // DuckDB also opens data files and folders of them
+        let hint = if e == Engine::DuckDb { "~/dev/app.duckdb, or CSV / Parquet / JSON files: ~/data" } else { "~/dev/app.db" };
+        let browsing = f.browsing.is_some();
+        let mut pick = false;
+        row(ui, "Path:", &mut |ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                pick = ui.add_enabled(!browsing, widgets::plain("Open ...")).clicked();
+                widgets::text_edit(ui, wide_edit(&mut f.cfg.path).hint_text(hint));
             });
-            ui.end_row();
-        } else {
-            if e == Engine::Oracle {
-                oracle_type_row(ui, f, t);
-            }
-            if f.cfg.has_host() {
-                ui.label(RichText::new("Host").color(t.text_secondary));
-                ui.horizontal(|ui| {
-                    let port_w = 78.0;
-                    let host_w = (ui.available_width() - port_w - 42.0).max(200.0);
-                    ui.add(egui::TextEdit::singleline(&mut f.cfg.host).font(fonts::mono(12.5)).desired_width(host_w));
-                    ui.add_space(6.0);
-                    ui.label(RichText::new("Port").color(if port_invalid { t.danger } else { t.text_secondary }));
-                    ui.add(egui::TextEdit::singleline(&mut f.port).font(fonts::mono(12.5)).desired_width(port_w));
+        });
+        if pick {
+            browse(f, ctx, BrowseTarget::DatabaseFile, format!("Select {} database file", e.label()));
+        }
+    } else {
+        group_title(ui, t, "Server");
+        if e == Engine::Oracle {
+            oracle_type_row(ui, f, t);
+        }
+        if f.cfg.has_host() {
+            row(ui, "Host:", &mut |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    widgets::text_edit(ui, egui::TextEdit::singleline(&mut f.port).desired_width(96.0));
+                    ui.label(RichText::new("Port:").color(if port_invalid { t.danger } else { t.text }));
+                    widgets::text_edit(ui, wide_edit(&mut f.cfg.host));
                 });
-                ui.end_row();
-                if port_invalid {
-                    ui.label("");
-                    ui.label(RichText::new("Port must be a number between 1 and 65535.").size(11.5).color(t.danger));
-                    ui.end_row();
-                }
+            });
+            if port_invalid {
+                row(ui, "", &mut |ui| {
+                    ui.label(RichText::new("Port must be a number between 1 and 65535.").color(t.danger));
+                });
             }
+        }
+        if e == Engine::Oracle {
+            oracle_database_rows(ui, f, t, ctx);
+        } else {
+            row(ui, "Database:", &mut |ui| {
+                widgets::text_edit(ui, wide_edit(&mut f.cfg.database));
+            });
+        }
+        ui.add_space(8.0);
+        group_title(ui, t, "Authentication");
+        row(ui, "Username:", &mut |ui| {
+            widgets::text_edit(ui, wide_edit(&mut f.cfg.user).desired_width(FIELD_W));
             if e == Engine::Oracle {
-                oracle_database_rows(ui, f, t, ctx);
-            } else {
-                ui.label(RichText::new("Database").color(t.text_secondary));
-                ui.add(egui::TextEdit::singleline(&mut f.cfg.database).font(fonts::mono(12.5)).desired_width(f32::INFINITY));
-                ui.end_row();
-            }
-            ui.label(RichText::new("Username").color(t.text_secondary));
-            ui.add(egui::TextEdit::singleline(&mut f.cfg.user).font(fonts::mono(12.5)).desired_width(f32::INFINITY));
-            ui.end_row();
-            if e == Engine::Oracle {
-                ui.label(RichText::new("Role").color(t.text_secondary));
+                ui.label("Role:");
                 let role = &mut f.cfg.oracle.role;
-                egui::ComboBox::from_id_salt("oracle-role").width(120.0).selected_text(role.label()).show_ui(ui, |ui| {
+                widgets::combo("oracle-role").width(120.0).selected_text(role.label()).show_ui(ui, |ui| {
                     for r in rbeaver_core::OracleRole::ALL {
                         ui.selectable_value(role, r, r.label());
                     }
                 });
-                ui.end_row();
             }
-            ui.label(RichText::new("Password").color(t.text_secondary));
-            ui.add(egui::TextEdit::singleline(&mut f.cfg.password).password(true).font(fonts::mono(12.5)).desired_width(f32::INFINITY));
-            ui.end_row();
-            ui.label("");
-            ui.label(RichText::new(format!("{secrets_label} · never written to connections.toml")).size(11.0).color(t.text_muted));
-            ui.end_row();
-        }
-        ui.label(RichText::new("Connection type").color(t.text_secondary));
-        ui.horizontal(|ui| {
-            let kind = &mut f.cfg.conn_type;
-            let before = *kind;
-            egui::ComboBox::from_id_salt("connection-type").width(140.0).selected_text(kind.label()).show_ui(ui, |ui| {
-                for k in ConnectionType::ALL {
-                    ui.selectable_value(kind, k, k.label());
-                }
-            });
-            if *kind == ConnectionType::Prod && before != *kind {
-                f.cfg.read_only = true; // safe by default; can be unticked
-            }
-            ui.add_space(8.0);
-            ui.checkbox(&mut f.cfg.read_only, "Read-only connection");
         });
-        ui.end_row();
+        row(ui, "Password:", &mut |ui| {
+            widgets::text_edit(ui, wide_edit(&mut f.cfg.password).password(true).desired_width(FIELD_W));
+            ui.label(RichText::new(format!("{secrets_label} · never written to connections.toml")).size(12.0).color(t.text_muted));
+        });
+    }
+    ui.add_space(8.0);
+    group_title(ui, t, "Connection details");
+    row(ui, "Connection type:", &mut |ui| {
+        let kind = &mut f.cfg.conn_type;
+        let before = *kind;
+        widgets::combo("connection-type").width(160.0).selected_text(kind.label()).show_ui(ui, |ui| {
+            for k in ConnectionType::ALL {
+                ui.selectable_value(kind, k, k.label());
+            }
+        });
+        if *kind == ConnectionType::Prod && before != *kind {
+            f.cfg.read_only = true; // safe by default; can be unticked
+        }
+        ui.add_space(8.0);
+        widgets::checkbox(ui, &mut f.cfg.read_only, "Read-only connection");
     });
     test_result(ui, f, t);
     None
 }
 
+/// A text box as wide as the space that is left.
+fn wide_edit(text: &mut String) -> egui::TextEdit<'_> {
+    egui::TextEdit::singleline(text).desired_width(f32::INFINITY)
+}
+
+/// Width of the user name and password boxes.
+const FIELD_W: f32 = 280.0;
+
 /// DBeaver's "Connection Type" of an Oracle connection: Basic, TNS or Custom.
 fn oracle_type_row(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens) {
-    ui.label(RichText::new("Connection Type").color(t.text_secondary));
-    let connect = &mut f.cfg.oracle.connect;
-    egui::ComboBox::from_id_salt("oracle-connect").width(120.0).selected_text(connect.label()).show_ui(ui, |ui| {
-        for c in rbeaver_core::OracleConnect::ALL {
-            ui.selectable_value(connect, c, c.label());
-        }
+    ui.horizontal(|ui| {
+        label_cell(ui, t, "Connection Type:");
+        let connect = &mut f.cfg.oracle.connect;
+        widgets::combo("oracle-connect").width(140.0).selected_text(connect.label()).show_ui(ui, |ui| {
+            for c in rbeaver_core::OracleConnect::ALL {
+                ui.selectable_value(connect, c, c.label());
+            }
+        });
     });
-    ui.end_row();
+    ui.add_space(3.0);
 }
 
 /// What names the Oracle database: a service name or SID, a TNS alias and its folder, or a whole connect string.
 fn oracle_database_rows(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, ctx: &egui::Context) {
     use rbeaver_core::OracleConnect;
-    let label = |ui: &mut egui::Ui, text: &str| ui.label(RichText::new(text).color(t.text_secondary));
-    let edit = |value| egui::TextEdit::singleline(value).font(fonts::mono(12.5));
     match f.cfg.oracle.connect {
         OracleConnect::Basic => {
-            label(ui, "Database");
             ui.horizontal(|ui| {
-                ui.add(edit(&mut f.cfg.database).hint_text("FREEPDB1").desired_width(ui.available_width() - 150.0));
+                label_cell(ui, t, "Database:");
                 let sid = &mut f.cfg.oracle.sid;
-                egui::ComboBox::from_id_salt("oracle-sid").width(120.0).selected_text(if *sid { "SID" } else { "Service Name" }).show_ui(
-                    ui,
-                    |ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    let text = if *sid { "SID" } else { "Service Name" };
+                    widgets::combo("oracle-sid").width(130.0).selected_text(text).show_ui(ui, |ui| {
                         ui.selectable_value(sid, true, "SID");
                         ui.selectable_value(sid, false, "Service Name");
-                    },
-                );
+                    });
+                    widgets::text_edit(ui, wide_edit(&mut f.cfg.database).hint_text("FREEPDB1"));
+                });
             });
-            ui.end_row();
         }
         OracleConnect::Tns => {
-            label(ui, "Network Alias");
-            ui.add(edit(&mut f.cfg.database).desired_width(f32::INFINITY));
-            ui.end_row();
-            label(ui, "TNS Path");
+            ui.horizontal(|ui| {
+                label_cell(ui, t, "Network Alias:");
+                widgets::text_edit(ui, wide_edit(&mut f.cfg.database));
+            });
+            ui.add_space(3.0);
             let mut pick = false;
             ui.horizontal(|ui| {
-                let w = ui.available_width() - 40.0;
-                ui.add(edit(&mut f.cfg.oracle.tns_path).hint_text("Folder with tnsnames.ora (empty: TNS_ADMIN)").desired_width(w));
-                pick = icons::tool_button(ui, Icon::Folder, t.accent, None, "Browse…", f.browsing.is_none()).clicked();
+                label_cell(ui, t, "TNS Path:");
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    pick = icons::tool_button(ui, Icon::Folder, t.accent, None, "Browse…", f.browsing.is_none()).clicked();
+                    widgets::text_edit(ui, wide_edit(&mut f.cfg.oracle.tns_path).hint_text("Folder with tnsnames.ora (empty: TNS_ADMIN)"));
+                });
             });
-            ui.end_row();
             if pick {
                 browse(f, ctx, BrowseTarget::TnsPath, "Select the folder with tnsnames.ora".into());
             }
         }
         OracleConnect::Custom => {
-            label(ui, "Connect string");
-            ui.add(edit(&mut f.cfg.database).hint_text("tcps://db.example.com:2484/service").desired_width(f32::INFINITY));
-            ui.end_row();
+            ui.horizontal(|ui| {
+                label_cell(ui, t, "Connect string:");
+                widgets::text_edit(ui, wide_edit(&mut f.cfg.database).hint_text("tcps://db.example.com:2484/service"));
+            });
         }
     }
+    ui.add_space(3.0);
 }
 
 fn test_result(ui: &mut egui::Ui, f: &ConnForm, t: &Tokens) {
@@ -1501,7 +1471,7 @@ fn settings_tabs(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens) {
             let close = ui.interact(x_rect, ui.id().with("remove-ssh"), Sense::click()).on_hover_text("Remove");
             close.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Remove SSH"));
             if close.hovered() {
-                p.rect_filled(x_rect, 2.0, t.elevated);
+                p.rect_filled(x_rect, 2.0, t.hover);
             }
             icons::paint(&p, x_rect.shrink(2.0), Icon::Close, t.text);
             if close.clicked() {
@@ -1517,7 +1487,7 @@ fn settings_tabs(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens) {
         let add = ui.interact(r, ui.id().with("add-ssh"), Sense::click()).on_hover_text("Add an SSH tunnel");
         add.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, "Add SSH"));
         if add.hovered() {
-            p.rect_filled(r, 2.0, t.elevated);
+            p.rect_filled(r, 2.0, t.hover);
         }
         let plus = egui::Rect::from_center_size(egui::pos2(r.left() + 13.0, r.center().y), Vec2::splat(14.0));
         icons::paint(&p, plus, Icon::Plus, t.success);
@@ -1572,7 +1542,7 @@ fn ssh_page(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label: &str
     let note = if f.cfg.ssh.save_credentials { secrets_label } else { "Kept for this session only" };
     ui.label(RichText::new(format!("{note} · never written to connections.toml")).size(11.0).color(t.text_muted));
     ui.add_space(8.0);
-    ui.add_enabled(!testing && port.is_some(), egui::Button::new("Test tunnel configuration").min_size(Vec2::new(0.0, 28.0))).clicked()
+    ui.add_enabled(!testing && port.is_some(), widgets::plain("Test tunnel configuration")).clicked()
 }
 
 /// Address and sign-in of one SSH server. `port_text` is the text of the port field, where it is checked by the dialog.
@@ -1587,59 +1557,60 @@ fn ssh_server(
 ) -> bool {
     use rbeaver_core::SshAuth;
     let mut pick = false;
-    egui::Grid::new(id.to_string()).num_columns(2).striped(false).spacing([16.0, 10.0]).min_col_width(130.0).show(ui, |ui| {
-        ui.label("Host/IP:");
-        ui.horizontal(|ui| {
-            let port_w = 78.0;
-            ui.add(egui::TextEdit::singleline(&mut ssh.host).font(fonts::mono(12.5)).desired_width(ui.available_width() - port_w - 42.0));
-            match port_text {
-                Some(text) => {
-                    let valid = text.trim().parse::<u16>().is_ok_and(|p| p > 0);
-                    ui.label(RichText::new("Port:").color(if valid { t.text } else { t.danger }));
-                    if ui.add(egui::TextEdit::singleline(text).font(fonts::mono(12.5)).desired_width(port_w)).changed()
-                        && let Ok(p) = text.trim().parse()
-                    {
-                        ssh.port = p;
+    egui::Grid::new(id.to_string()).num_columns(2).striped(false).spacing([16.0, 8.0]).min_row_height(30.0).min_col_width(LABEL_W).show(
+        ui,
+        |ui| {
+            ui.label("Host/IP:");
+            ui.horizontal(|ui| {
+                let port_w = 78.0;
+                widgets::text_edit(ui, egui::TextEdit::singleline(&mut ssh.host).desired_width(ui.available_width() - port_w - 42.0));
+                match port_text {
+                    Some(text) => {
+                        let valid = text.trim().parse::<u16>().is_ok_and(|p| p > 0);
+                        ui.label(RichText::new("Port:").color(if valid { t.text } else { t.danger }));
+                        if widgets::text_edit(ui, egui::TextEdit::singleline(text).desired_width(port_w)).changed()
+                            && let Ok(p) = text.trim().parse()
+                        {
+                            ssh.port = p;
+                        }
+                    }
+                    None => {
+                        ui.label("Port:");
+                        widgets::number(ui, Vec2::new(port_w, 28.0), egui::DragValue::new(&mut ssh.port).range(1..=u16::MAX));
                     }
                 }
-                None => {
-                    ui.label("Port:");
-                    ui.add_sized([port_w, 24.0], egui::DragValue::new(&mut ssh.port).range(1..=u16::MAX));
+            });
+            ui.end_row();
+            ui.label("User Name:");
+            widgets::text_edit(ui, egui::TextEdit::singleline(&mut ssh.user).desired_width(f32::INFINITY));
+            ui.end_row();
+            ui.label("Authentication Method:");
+            widgets::combo((id, "auth")).width(120.0).selected_text(ssh.auth.label()).show_ui(ui, |ui| {
+                for a in SshAuth::ALL {
+                    ui.selectable_value(&mut ssh.auth, a, a.label());
                 }
-            }
-        });
-        ui.end_row();
-        ui.label("User Name:");
-        ui.add(egui::TextEdit::singleline(&mut ssh.user).font(fonts::mono(12.5)).desired_width(f32::INFINITY));
-        ui.end_row();
-        ui.label("Authentication Method:");
-        egui::ComboBox::from_id_salt((id, "auth")).width(120.0).selected_text(ssh.auth.label()).show_ui(ui, |ui| {
-            for a in SshAuth::ALL {
-                ui.selectable_value(&mut ssh.auth, a, a.label());
-            }
-        });
-        ui.end_row();
-        if ssh.auth == SshAuth::PublicKey {
-            ui.label("Private Key:");
-            ui.horizontal(|ui| {
-                let w = ui.available_width() - 40.0;
-                ui.add(
-                    egui::TextEdit::singleline(&mut ssh.key_file).font(fonts::mono(12.5)).hint_text("~/.ssh/id_ed25519").desired_width(w),
-                );
-                pick = icons::tool_button(ui, Icon::Folder, t.accent, None, "Browse…", !browsing).clicked();
             });
             ui.end_row();
-        }
-        if ssh.auth != SshAuth::Agent {
-            ui.label(if ssh.auth == SshAuth::PublicKey { "Passphrase:" } else { "Password:" });
-            ui.horizontal(|ui| {
-                let w = ui.available_width() - 140.0;
-                ui.add(egui::TextEdit::singleline(&mut ssh.password).password(true).font(fonts::mono(12.5)).desired_width(w));
-                ui.checkbox(&mut ssh.save_credentials, "Save credentials");
-            });
-            ui.end_row();
-        }
-    });
+            if ssh.auth == SshAuth::PublicKey {
+                ui.label("Private Key:");
+                ui.horizontal(|ui| {
+                    let w = ui.available_width() - 40.0;
+                    widgets::text_edit(ui, egui::TextEdit::singleline(&mut ssh.key_file).hint_text("~/.ssh/id_ed25519").desired_width(w));
+                    pick = icons::tool_button(ui, Icon::Folder, t.accent, None, "Browse…", !browsing).clicked();
+                });
+                ui.end_row();
+            }
+            if ssh.auth != SshAuth::Agent {
+                ui.label(if ssh.auth == SshAuth::PublicKey { "Passphrase:" } else { "Password:" });
+                ui.horizontal(|ui| {
+                    let w = ui.available_width() - 140.0;
+                    widgets::text_edit(ui, egui::TextEdit::singleline(&mut ssh.password).password(true).desired_width(w));
+                    widgets::checkbox(ui, &mut ssh.save_credentials, "Save credentials");
+                });
+                ui.end_row();
+            }
+        },
+    );
     pick
 }
 
@@ -1656,24 +1627,19 @@ fn ssh_question(ctx: &egui::Context, q: &SshQuestion, input: &mut String, t: &To
             ui.label(RichText::new("The server didn't accept the answer. Try again.").color(t.danger));
         }
         ui.label(&q.prompt);
-        let field = ui.add(egui::TextEdit::singleline(input).password(!q.echo).font(fonts::mono(12.5)).desired_width(f32::INFINITY));
+        let field = widgets::text_edit(ui, egui::TextEdit::singleline(input).password(!q.echo).desired_width(f32::INFINITY));
         let enter = field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
         if !enter {
             field.request_focus();
         }
-        ui.add_space(16.0);
-        hairline(ui, t.border);
-        ui.add_space(12.0);
+        footer(ui, t);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let ok = egui::Button::new(RichText::new("OK").color(t.on_accent).font(fonts::semibold(12.5)))
-                .fill(t.accent)
-                .stroke(egui::Stroke::NONE)
-                .min_size(Vec2::new(76.0, 28.0));
+            let ok = widgets::primary("OK");
             if (ui.add_enabled(!input.trim().is_empty(), ok).clicked() || enter) && !input.trim().is_empty() {
                 answer = Some(Some(input.trim().to_string()));
             }
-            if ui.add(egui::Button::new("Cancel").min_size(Vec2::new(76.0, 28.0))).clicked() {
+            if ui.add(widgets::plain("Cancel")).clicked() {
                 answer = Some(None);
             }
         });
@@ -1692,32 +1658,33 @@ fn ssl_page(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, ctx: &egui::Context
     section(ui, "Parameters");
     let browsing = f.browsing.is_some();
     let mut pick = None;
-    egui::Grid::new("ssl-form").num_columns(2).striped(false).spacing([16.0, 10.0]).min_col_width(130.0).show(ui, |ui| {
-        for (label, target) in [
-            ("CA Certificate:", BrowseTarget::CaCert),
-            ("Client Certificate:", BrowseTarget::ClientCert),
-            ("Client Private Key:", BrowseTarget::ClientKey),
-        ] {
-            ui.label(label);
-            ui.horizontal(|ui| {
-                let field = match target {
-                    BrowseTarget::CaCert => &mut f.cfg.ssl.ca_cert,
-                    BrowseTarget::ClientCert => &mut f.cfg.ssl.client_cert,
-                    _ => &mut f.cfg.ssl.client_key,
-                };
-                ui.add(
-                    egui::TextEdit::singleline(field)
-                        .font(fonts::mono(12.5))
-                        .hint_text("PEM file")
-                        .desired_width(ui.available_width() - 40.0),
-                );
-                if icons::tool_button(ui, Icon::Folder, t.accent, None, "Browse…", !browsing).clicked() {
-                    pick = Some((target, label.trim_end_matches(':').to_string()));
-                }
-            });
-            ui.end_row();
-        }
-    });
+    egui::Grid::new("ssl-form").num_columns(2).striped(false).spacing([16.0, 8.0]).min_row_height(30.0).min_col_width(LABEL_W).show(
+        ui,
+        |ui| {
+            for (label, target) in [
+                ("CA Certificate:", BrowseTarget::CaCert),
+                ("Client Certificate:", BrowseTarget::ClientCert),
+                ("Client Private Key:", BrowseTarget::ClientKey),
+            ] {
+                ui.label(label);
+                ui.horizontal(|ui| {
+                    let field = match target {
+                        BrowseTarget::CaCert => &mut f.cfg.ssl.ca_cert,
+                        BrowseTarget::ClientCert => &mut f.cfg.ssl.client_cert,
+                        _ => &mut f.cfg.ssl.client_key,
+                    };
+                    widgets::text_edit(
+                        ui,
+                        egui::TextEdit::singleline(field).hint_text("PEM file").desired_width(ui.available_width() - 40.0),
+                    );
+                    if icons::tool_button(ui, Icon::Folder, t.accent, None, "Browse…", !browsing).clicked() {
+                        pick = Some((target, label.trim_end_matches(':').to_string()));
+                    }
+                });
+                ui.end_row();
+            }
+        },
+    );
     if let Some((target, what)) = pick {
         browse(f, ctx, target, format!("Select {what}"));
     }
@@ -1736,9 +1703,12 @@ fn ssl_page(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, ctx: &egui::Context
     ui.add_space(10.0);
     section(ui, "Advanced");
     ui.horizontal(|ui| {
-        ui.add_sized([130.0, 20.0], egui::Label::new("SSL mode:"));
+        ui.allocate_ui_with_layout(Vec2::new(LABEL_W + 10.0, 30.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_min_width(LABEL_W + 10.0);
+            ui.label("SSL mode:");
+        });
         let current = f.cfg.ssl.mode;
-        egui::ComboBox::from_id_salt("ssl-mode")
+        widgets::combo("ssl-mode")
             .width(140.0)
             .selected_text(if current == rbeaver_core::SslMode::Default { "(driver default: prefer)" } else { current.label() })
             .show_ui(ui, |ui| {
@@ -1768,4 +1738,30 @@ fn test(cfg: &ConnectionConfig, port: &str) -> Result<String, DriverError> {
         return Err(DriverError::Connect(format!("{path} does not exist yet (it will be created on Finish)")));
     }
     rbeaver_drivers::connect(&cfg)?.server_version()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn connections_get_a_name_of_their_own() {
+        let mut pg = ConnectionConfig::new("", Engine::Postgres);
+        pg.host = "db.internal".into();
+        assert_eq!(default_name(&pg), "PostgreSQL@db.internal");
+        let mut file = ConnectionConfig::new("", Engine::Sqlite);
+        assert_eq!(default_name(&file), "SQLite");
+        file.path = "/data/shop.db".into();
+        assert_eq!(default_name(&file), "shop.db");
+        let taken = [ConnectionConfig::new("shop.db", Engine::Sqlite), ConnectionConfig::new("shop.db 2", Engine::Sqlite)];
+        assert_eq!(free_name("shop.db", &taken), "shop.db 3");
+        assert_eq!(free_name("other.db", &taken), "other.db");
+    }
+
+    #[test]
+    fn every_engine_has_a_category() {
+        for e in Engine::ALL {
+            assert!(CATEGORIES[1..].iter().any(|c| in_category(e, c)), "{}", e.label());
+        }
+    }
 }

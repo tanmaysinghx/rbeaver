@@ -6,7 +6,7 @@ use std::path::PathBuf;
 use egui::{Align2, Key, KeyboardShortcut, Modifiers, Rect, Sense, Stroke, Vec2, pos2};
 use rbeaver_core::ConnectionType;
 use rbeaver_ui::icons::{self, Icon};
-use rbeaver_ui::{fonts, theme};
+use rbeaver_ui::{fonts, theme, widgets};
 use serde::{Deserialize, Serialize};
 
 use crate::dialogs::{self, Dialog};
@@ -35,7 +35,7 @@ const TOOLBAR_H: f32 = 36.0;
 const STATUS_H: f32 = 32.0;
 
 pub struct RBeaverApp {
-    wb: Workbench,
+    pub(crate) wb: Workbench,
     state: AppState,
     /// Status-line timezone abbreviation and locale (read once).
     tz: String,
@@ -393,7 +393,7 @@ fn tb(
     let w = 26.0 + g.as_ref().map_or(0.0, |g| g.size().x + 8.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 30.0), if enabled { Sense::click() } else { Sense::hover() });
     if resp.hovered() && enabled {
-        ui.painter().rect_filled(rect, t.radius, t.elevated);
+        ui.painter().rect_filled(rect, t.radius, t.hover);
     }
     let c = if enabled { color } else { t.icon_secondary };
     if icon == Icon::PlugAdd {
@@ -413,8 +413,12 @@ fn tb(
     let resp = resp.on_hover_text(tooltip);
     if let Some(menu) = dropdown {
         let (ar, aresp) = ui.allocate_exact_size(Vec2::new(16.0, 30.0), if enabled { Sense::click() } else { Sense::hover() });
+        if aresp.hovered() && enabled {
+            ui.painter().rect_filled(ar, t.radius, t.hover);
+        }
         icons::paint(ui.painter(), Rect::from_center_size(ar.center(), Vec2::splat(12.0)), Icon::ChevronDown, fg);
         egui::Popup::menu(&aresp).show(|ui| {
+            widgets::menu(ui);
             ui.set_min_width(220.0);
             menu(ui);
         });
@@ -439,6 +443,7 @@ fn update_button(ui: &mut egui::Ui, s: &mut AppState, w: f32) {
         s.dialog = Some(Dialog::Update);
     }
     egui::Popup::menu(&menu).show(|ui| {
+        widgets::menu(ui);
         ui.set_min_width(180.0);
         if ui.button("What's new…").clicked() {
             s.dialog = Some(Dialog::Update);
@@ -572,10 +577,10 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
             "Transaction mode",
             connected,
             Some(&mut |ui: &mut egui::Ui| {
-                if ui.radio(!tx.manual, "Auto-Commit").clicked() {
+                if widgets::radio(ui, !tx.manual, "Auto-Commit").clicked() {
                     s.set_manual(&conn, false);
                 }
-                if ui.radio(tx.manual, "Manual Commit").clicked() {
+                if widgets::radio(ui, tx.manual, "Manual Commit").clicked() {
                     s.set_manual(&conn, true);
                 }
             }),
@@ -594,7 +599,7 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
         } else {
             "Auto".into()
         };
-        let (br, bresp) = ui.allocate_exact_size(Vec2::new(150.0, 28.0), if connected { Sense::click() } else { Sense::hover() });
+        let (br, bresp) = ui.allocate_exact_size(Vec2::new(fit::MODE_W, 28.0), if connected { Sense::click() } else { Sense::hover() });
         ui.painter().rect(br.shrink(1.0), 0.0, t.input_bg, Stroke::new(1.0, t.input_border), egui::StrokeKind::Inside);
         let lc = if tx.manual && tx.pending > 0 { t.warning } else { t.text };
         ui.painter().text(br.center(), Align2::CENTER_CENTER, label, egui::FontId::proportional(fonts::UI_SIZE), lc);
@@ -620,7 +625,7 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
         if let Some(c) = tint {
             ui.painter().rect_filled(cr, t.radius, c);
         } else if cresp.hovered() && enabled {
-            ui.painter().rect_filled(cr, t.radius, t.elevated);
+            ui.painter().rect_filled(cr, t.radius, t.hover);
         }
         let engine = current.as_deref().map(|c| s.engine_of(c));
         let ir = Rect::from_center_size(pos2(cr.left() + 12.0, cr.center().y), Vec2::splat(16.0));
@@ -637,6 +642,7 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
         );
         let cresp = cresp.on_hover_text(format!("Active datasource (connection) of this script: {name} ({})", kind.label()));
         egui::Popup::menu(&cresp).show(|ui| {
+            widgets::menu(ui);
             ui.set_min_width(260.0);
             for c in &s.connections {
                 if ui.selectable_label(current.as_deref() == Some(c.id.as_str()), format!("{}  ·  {}", c.name, c.engine.label())).clicked()
@@ -665,12 +671,15 @@ fn toolbar(ui: &mut egui::Ui, s: &mut AppState) {
                 update_button(ui, s, update_w);
             }
             ui.add_space(8.0);
-            let wide = ctx.memory(|m| m.has_focus(egui::Id::new("search-objects"))) || !s.nav_filter.is_empty();
-            let edit = egui::TextEdit::singleline(&mut s.nav_filter)
-                .id(egui::Id::new("search-objects"))
-                .hint_text("Search")
-                .desired_width(if wide { (ui.available_width() - 40.0).clamp(0.0, 220.0) } else { 0.0 });
-            ui.add(edit);
+            let wide = ctx.memory(|m| m.has_focus(egui::Id::new("search-objects")));
+            // only the icon until it is used, like DBeaver's
+            if wide {
+                let edit = egui::TextEdit::singleline(&mut s.nav_filter)
+                    .id(egui::Id::new("search-objects"))
+                    .hint_text("Search")
+                    .desired_width((ui.available_width() - 40.0).clamp(0.0, 220.0));
+                widgets::text_edit_with(ui, edit, egui::Margin::symmetric(8, 4));
+            }
             if tb(ui, Icon::Search, t.icon, None, "Search (Ctrl+H)", true, None).clicked() {
                 ctx.memory_mut(|m| m.request_focus(egui::Id::new("search-objects")));
             }
@@ -686,6 +695,7 @@ fn status_bar(ui: &mut egui::Ui, s: &AppState, wb: &Workbench, tz: &str, locale:
     let p = ui.painter();
     p.hline(r.x_range(), r.top() + 0.5, Stroke::new(1.0, t.border));
     let font = egui::FontId::proportional(fonts::UI_SIZE);
+    let about = if wb.focused == workbench::Stack::Left { navigator::status_text(s) } else { None };
     let mut segs: Vec<(String, f32)> = vec![(tz.into(), 0.0), (locale.into(), 0.0)];
     if let Some(Tab::Editor(id)) = wb.active()
         && let Some(d) = s.editors.get(&id)
@@ -707,6 +717,10 @@ fn status_bar(ui: &mut egui::Ui, s: &AppState, wb: &Workbench, tz: &str, locale:
     // DBeaver leaves 330 px free at the right; a narrow window gives that up first
     let total = widths.iter().sum::<f32>();
     let mut x = r.right() - total - (r.width() - total).clamp(14.0, 330.0);
+    if let Some(about) = about {
+        let g = fit::elided(p, &about, font.clone(), t.status_text, x - r.left() - 16.0);
+        p.galley(pos2(r.left() + 4.0, r.center().y - g.size().y / 2.0), g, t.status_text);
+    }
     for ((txt, _), w) in segs.iter().zip(widths) {
         p.vline(x, (r.top() + 4.0)..=(r.bottom() - 4.0), Stroke::new(1.0, t.border));
         p.text(pos2(x + 10.0, r.center().y), Align2::LEFT_CENTER, txt, font.clone(), t.status_text);
@@ -726,22 +740,50 @@ fn locale() -> String {
         .unwrap_or_else(|| "en_US".into())
 }
 
+/// How long a message about something that worked stays. Errors stay until they are dismissed.
+const TOAST_SECS: f64 = 8.0;
+
 fn toast(ctx: &egui::Context, s: &mut AppState) {
     let Some((msg, ok)) = s.toast.clone() else { return };
     let t = theme::tokens(ctx);
     let mut close = false;
-    egui::Area::new(egui::Id::new("toast")).anchor(Align2::RIGHT_BOTTOM, [-16.0, -40.0]).show(ctx, |ui| {
-        egui::Frame::popup(ui.style()).fill(t.elevated).show(ui, |ui| {
+    let area = egui::Area::new(egui::Id::new("toast")).anchor(Align2::RIGHT_BOTTOM, [-16.0, -44.0]).show(ctx, |ui| {
+        let frame = egui::Frame::popup(ui.style()).fill(t.elevated).stroke(Stroke::new(1.0, t.section_border));
+        frame.inner_margin(egui::Margin { left: 14, right: 6, top: 6, bottom: 6 }).show(ui, |ui| {
+            let font = egui::FontId::proportional(fonts::UI_SIZE);
+            let g = ui.painter().layout(msg.clone(), font, t.text, 360.0);
             ui.horizontal(|ui| {
-                icons::icon(ui, if ok { Icon::Check } else { Icon::Close }, if ok { t.success } else { t.danger }, 16.0);
-                ui.label(&msg);
-                if ui.small_button("Dismiss").clicked() {
-                    close = true;
-                }
+                let (r, text) = ui.allocate_exact_size(Vec2::new(g.size().x + 30.0, g.size().y.max(28.0)), Sense::hover());
+                text.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Label, true, &msg));
+                let icon = Rect::from_center_size(pos2(r.left() + 9.0, r.center().y), Vec2::splat(16.0));
+                let (mark, color) = if ok { (Icon::Check, t.success) } else { (Icon::Problems, t.danger) };
+                icons::paint(ui.painter(), icon, mark, color);
+                ui.painter().galley(pos2(r.left() + 26.0, r.center().y - g.size().y / 2.0), g, t.text);
+                close = icons::tool_button(ui, Icon::Close, t.text_muted, None, "Dismiss", true).clicked();
             });
+            // the colour tells a failure from a success at a glance
+            let r = ui.min_rect().expand2(Vec2::new(0.0, 6.0));
+            let bar = Rect::from_min_max(pos2(r.left() - 14.0, r.top()), pos2(r.left() - 11.0, r.bottom()));
+            ui.painter().rect_filled(bar, 0.0, if ok { t.success } else { t.danger });
         });
     });
-    if close {
+    // the time starts again for another message, and while the pointer is on it
+    let id = egui::Id::new("toast-since");
+    let now = ctx.input(|i| i.time);
+    let since = ctx.data(|d| d.get_temp::<(String, f64)>(id)).filter(|(text, _)| *text == msg).map(|(_, at)| at);
+    let since = match since {
+        Some(at) if !area.response.contains_pointer() => at,
+        _ => {
+            ctx.data_mut(|d| d.insert_temp(id, (msg, now)));
+            now
+        }
+    };
+    let left = TOAST_SECS - (now - since);
+    if ok && left > 0.0 {
+        ctx.request_repaint_after(std::time::Duration::from_secs_f64(left));
+    }
+    if close || ok && left <= 0.0 {
+        ctx.data_mut(|d| d.remove_temp::<(String, f64)>(id));
         s.toast = None;
     }
 }

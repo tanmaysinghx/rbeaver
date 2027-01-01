@@ -18,6 +18,11 @@ pub struct GridState {
     pub sort: Option<(usize, bool)>,
     /// The cell being edited: (row index, column, text buffer, focus requested?).
     pub editing: Option<(usize, usize, String, bool)>,
+    /// The keyboard moved the selection: scroll sideways to it.
+    reveal: bool,
+    reveal_at: Option<egui::Rect>,
+    /// How far the columns are scrolled to the left, in points.
+    pub sideways: f32,
     order: Vec<usize>,
     order_for: Option<(usize, bool, usize)>,
 }
@@ -156,6 +161,23 @@ fn type_badge(type_name: &str) -> Badge {
     }
 }
 
+/// Draw the type marker of `type_name` in `r`, from its left edge.
+pub fn type_mark(p: &egui::Painter, r: egui::Rect, type_name: &str, color: egui::Color32) {
+    type_mark_sized(p, r, type_name, color, 1.0);
+}
+
+pub fn type_mark_sized(p: &egui::Painter, r: egui::Rect, type_name: &str, color: egui::Color32, scale: f32) {
+    match type_badge(type_name) {
+        Badge::Text(b) => {
+            p.text(r.left_center(), egui::Align2::LEFT_CENTER, b, egui::FontId::proportional(9.0 * scale), color);
+        }
+        Badge::Icon(ic) => {
+            let at = egui::pos2(r.left() + 7.0 * scale, r.center().y);
+            icons::paint(p, egui::Rect::from_center_size(at, egui::Vec2::splat(12.0 * scale)), ic, color);
+        }
+    }
+}
+
 /// DBeaver aligns by the column's declared type: integer columns stay left, decimal / floating-point columns are
 /// right-aligned (so a `0` stored as an integer in a NUMERIC column still lines up on the right).
 fn right_aligned(v: &Value, type_name: &str) -> bool {
@@ -240,242 +262,311 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, result: &QueryResult, state: &mut G
     let font = fonts::grid(fonts::GRID_SIZE);
     let hfont = egui::FontId::proportional(fonts::GRID_SIZE);
     let badge_font = egui::FontId::proportional(9.0);
-    let sel_row = state.selected.map(|(r, _)| r);
-    let sel_col = state.selected.map(|(_, c)| c);
     ui.push_id(id, |ui| {
         ui.style_mut().spacing.item_spacing = egui::vec2(0.0, 0.0);
-        let mut table = TableBuilder::new(ui)
-            .striped(false)
-            .resizable(true)
-            .sense(Sense::click())
-            .cell_layout(Layout::left_to_right(Align::Center))
-            .max_scroll_height(f32::INFINITY)
-            .auto_shrink([false, false])
-            .column(GridColumn::exact(14.0 + 7.0 * digits.max(2.0)));
-        for (ci, c) in result.columns.iter().enumerate() {
-            // DBeaver sizes columns from the header and a sample of values (≈ 7 px per char at 12 px)
-            let sample = result
-                .rows
-                .iter()
-                .take(64)
-                .map(|r| display_value(&result.shown(ci, &r[ci]), &c.type_name).chars().count())
-                .max()
-                .unwrap_or(0);
-            let head = c.name.chars().count() + 6;
-            let w = (sample.max(head) as f32 * 7.0 + 30.0).clamp(60.0, 360.0);
-            table = table.column(GridColumn::initial(w).at_least(40.0).clip(true));
-        }
-        let view: &ChangeSet = changes.as_deref().unwrap_or(&empty);
-        table
-            .header(HEADER_H, |mut header| {
-                header.col(|ui| {
-                    let r = ui.max_rect();
-                    ui.painter().rect_filled(r, 0.0, t.grid_header);
-                    ui.painter().vline(r.right() - 0.5, r.y_range(), egui::Stroke::new(1.0, t.grid_rownum_sep));
-                    ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, t.grid_rownum_sep));
-                    let ir = egui::Rect::from_center_size(r.center() + egui::vec2(6.0, 0.0), egui::vec2(12.0, 12.0));
-                    icons::paint(ui.painter(), ir, Icon::Target, t.success);
-                });
-                for (ci, c) in result.columns.iter().enumerate() {
-                    let (_, resp) = header.col(|ui| {
+        // the grid takes the keyboard when a cell is clicked
+        let area = ui.available_rect_before_wrap();
+        let focus = ui.interact(area, id, Sense::focusable_noninteractive());
+        let to_row = if focus.has_focus() {
+            let filter = egui::EventFilter { vertical_arrows: true, horizontal_arrows: true, ..Default::default() };
+            ui.memory_mut(|m| m.set_focus_lock_filter(id, filter));
+            keyboard(
+                ui,
+                state,
+                result,
+                changes.as_deref().unwrap_or(&empty),
+                total_rows,
+                ((area.height() / ROW_H) as usize).saturating_sub(2),
+                editable,
+                &mut out,
+            )
+        } else {
+            None
+        };
+        // after the keys, which may have moved it
+        let sel_row = state.selected.map(|(r, _)| r);
+        let sel_col = state.selected.map(|(_, c)| c);
+        // the table scrolls sideways as a whole; its vertical bar stays in view at the right edge
+        let overflows = ui.data(|d| d.get_temp::<bool>(id)).unwrap_or(false);
+        let bar_w = if overflows { ui.spacing().scroll.allocated_width() } else { 0.0 };
+        let left = egui::Rect::from_min_max(area.min, area.max - egui::vec2(bar_w, 0.0));
+        let jump = ui.data_mut(|d| d.remove_temp::<f32>(id.with("jump")));
+        let sideways = |ui: &mut egui::Ui| {
+            let mut table = TableBuilder::new(ui)
+                .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+                .min_scrolled_height(0.0)
+                .animate_scrolling(false)
+                .striped(false)
+                .resizable(true)
+                .sense(Sense::click())
+                .cell_layout(Layout::left_to_right(Align::Center))
+                .max_scroll_height(f32::INFINITY)
+                .auto_shrink([false, false])
+                .column(GridColumn::exact(14.0 + 7.0 * digits.max(2.0)));
+            for (ci, c) in result.columns.iter().enumerate() {
+                // DBeaver sizes columns from the header and a sample of values (≈ 7 px per char at 12 px)
+                let sample = result
+                    .rows
+                    .iter()
+                    .take(64)
+                    .map(|r| display_value(&result.shown(ci, &r[ci]), &c.type_name).chars().count())
+                    .max()
+                    .unwrap_or(0);
+                let head = c.name.chars().count() + 6;
+                let w = (sample.max(head) as f32 * 7.0 + 30.0).clamp(60.0, 360.0);
+                table = table.column(GridColumn::initial(w).at_least(40.0).clip(true));
+            }
+            if let Some(row) = to_row {
+                table = table.scroll_to_row(row, None);
+            } else if let Some(offset) = jump {
+                table = table.vertical_scroll_offset(offset);
+            }
+            let view: &ChangeSet = changes.as_deref().unwrap_or(&empty);
+            let out = table
+                .header(HEADER_H, |mut header| {
+                    header.col(|ui| {
                         let r = ui.max_rect();
-                        let fill = if sel_col == Some(ci + 1) { t.grid_header_selected } else { t.grid_header };
-                        let p = ui.painter();
-                        p.rect_filled(r, 0.0, fill);
-                        p.vline(r.right() - 0.5, r.y_range(), egui::Stroke::new(1.0, t.grid_line));
-                        p.hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, t.grid_rownum_sep));
-                        // type badge, name, then the sort / filter arrow at the right edge
-                        let mut x = r.left() + 6.0;
-                        match type_badge(&c.type_name) {
-                            Badge::Text(b) => {
-                                let g = p.layout_no_wrap(b.to_owned(), badge_font.clone(), t.accent);
-                                p.galley(egui::pos2(x, r.center().y - g.size().y / 2.0), g.clone(), t.accent);
-                                x += g.size().x + 4.0;
-                            }
-                            Badge::Icon(ic) => {
-                                icons::paint(
-                                    p,
-                                    egui::Rect::from_min_size(egui::pos2(x, r.center().y - 6.0), egui::vec2(12.0, 12.0)),
-                                    ic,
-                                    t.accent,
-                                );
-                                x += 16.0;
-                            }
-                        }
-                        let g = p.layout_no_wrap(c.name.clone(), hfont.clone(), t.text);
-                        p.galley(egui::pos2(x, r.center().y - g.size().y / 2.0), g, t.text);
-                        let ax = r.right() - 12.0;
-                        let (a, b, cc) = match state.sort {
-                            Some((sc, false)) if sc == ci => {
-                                ((ax - 4.0, r.center().y + 2.0), (ax + 4.0, r.center().y + 2.0), (ax, r.center().y - 3.0))
-                            }
-                            _ => ((ax - 4.0, r.center().y - 2.0), (ax + 4.0, r.center().y - 2.0), (ax, r.center().y + 3.0)),
-                        };
-                        p.add(egui::Shape::convex_polygon(
-                            vec![egui::pos2(a.0, a.1), egui::pos2(b.0, b.1), egui::pos2(cc.0, cc.1)],
-                            t.accent,
-                            egui::Stroke::NONE,
-                        ));
+                        ui.painter().rect_filled(r, 0.0, t.grid_header);
+                        ui.painter().vline(r.right() - 0.5, r.y_range(), egui::Stroke::new(1.0, t.grid_rownum_sep));
+                        ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, t.grid_rownum_sep));
+                        let ir = egui::Rect::from_center_size(r.center() + egui::vec2(6.0, 0.0), egui::vec2(12.0, 12.0));
+                        icons::paint(ui.painter(), ir, Icon::Target, t.success);
                     });
-                    if resp.clicked() {
-                        state.sort = match state.sort {
-                            Some((sc, true)) if sc == ci => Some((ci, false)),
-                            Some((sc, false)) if sc == ci => None,
-                            _ => Some((ci, true)),
-                        };
-                        state.ensure_order(result);
-                    }
-                }
-            })
-            .body(|body| {
-                body.rows(ROW_H, total_rows, |mut row| {
-                    let di = row.index();
-                    out.at_end |= di + 1 == total_rows;
-                    let ri = state.row_at(di);
-                    let inserted = ri >= base_rows;
-                    let deleted = view.deletes.contains(&ri);
-                    let row_selected = sel_row == Some(di);
-                    // DBeaver tints display rows 3, 5, 7 … (0-based even rows after the first)
-                    let row_fill = if row_selected {
-                        Some(t.grid_row_selected)
-                    } else if di % 2 == 0 && di > 0 {
-                        Some(t.grid_alt)
-                    } else {
-                        None
-                    };
-                    let (_, resp) = row.col(|ui| {
-                        let r = ui.max_rect();
-                        let p = ui.painter();
-                        p.rect_filled(r, 0.0, if row_selected { t.grid_rownum_selected } else { t.grid_header });
-                        p.vline(r.right() - 0.5, r.y_range(), egui::Stroke::new(1.0, t.grid_rownum_sep));
-                        let (txt, color) = if inserted {
-                            ("+".to_string(), t.success)
-                        } else if deleted {
-                            ("−".to_string(), t.danger)
-                        } else {
-                            ((di + 1).to_string(), t.text)
-                        };
-                        p.text(egui::pos2(r.left() + 4.0, r.center().y), egui::Align2::LEFT_CENTER, txt, font.clone(), color);
-                    });
-                    if resp.clicked() {
-                        state.selected = Some((di, 0));
-                    }
-                    for ci in 0..ncols {
-                        let shown = result.shown(ci, view.get(result, ri, ci));
-                        let v = shown.as_ref();
-                        // opening a hidden value for editing would reveal it
-                        let editable_cell = editable && (inserted || !result.is_masked(ci));
-                        let cell_changed = view.updates.contains_key(&(ri, ci));
-                        let editing_here = matches!(&state.editing, Some((r, c, _, _)) if *r == ri && *c == ci);
-                        let ty = result.columns[ci].type_name.as_str();
-                        let cell_selected = row_selected && sel_col == Some(ci + 1);
-                        let (rect, resp) = row.col(|ui| {
+                    for (ci, c) in result.columns.iter().enumerate() {
+                        let (_, resp) = header.col(|ui| {
                             let r = ui.max_rect();
-                            let fill = if inserted {
-                                Some(t.cell_new)
-                            } else if deleted {
-                                Some(t.cell_deleted)
-                            } else if cell_changed {
-                                Some(t.pending)
-                            } else if cell_selected {
-                                Some(t.grid_cell_selected)
-                            } else {
-                                row_fill
-                            };
-                            if let Some(f) = fill {
-                                ui.painter().rect_filled(r, 0.0, f);
-                            }
-                            ui.painter().vline(r.right() - 0.5, r.y_range(), egui::Stroke::new(1.0, t.grid_line));
-                            if editing_here {
-                                if let Some((_, _, buf, focused)) = &mut state.editing {
-                                    let edit = egui::TextEdit::singleline(buf)
-                                        .font(font.clone())
-                                        .frame(egui::Frame::NONE.fill(t.input_bg).inner_margin(egui::Margin::symmetric(3, 0)))
-                                        .desired_width(f32::INFINITY);
-                                    let r = ui.add(edit);
-                                    if !*focused {
-                                        r.request_focus();
-                                        *focused = true;
-                                    } else if r.lost_focus() {
-                                        edit_done = true;
-                                    }
+                            let fill = if sel_col == Some(ci + 1) { t.grid_header_selected } else { t.grid_header };
+                            let p = ui.painter();
+                            p.rect_filled(r, 0.0, fill);
+                            p.vline(r.right() - 0.5, r.y_range(), egui::Stroke::new(1.0, t.grid_line));
+                            p.hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, t.grid_rownum_sep));
+                            // type badge, name, then the sort / filter arrow at the right edge
+                            let mut x = r.left() + 6.0;
+                            match type_badge(&c.type_name) {
+                                Badge::Text(b) => {
+                                    let g = p.layout_no_wrap(b.to_owned(), badge_font.clone(), t.accent);
+                                    p.galley(egui::pos2(x, r.center().y - g.size().y / 2.0), g.clone(), t.accent);
+                                    x += g.size().x + 4.0;
                                 }
-                                return;
+                                Badge::Icon(ic) => {
+                                    icons::paint(
+                                        p,
+                                        egui::Rect::from_min_size(egui::pos2(x, r.center().y - 6.0), egui::vec2(12.0, 12.0)),
+                                        ic,
+                                        t.accent,
+                                    );
+                                    x += 16.0;
+                                }
                             }
-                            let style = cell_style(v, ty);
-                            let color = match style {
-                                CellStyle::Null => t.null_value,
-                                _ => t.text,
+                            let g = p.layout_no_wrap(c.name.clone(), hfont.clone(), t.text);
+                            p.galley(egui::pos2(x, r.center().y - g.size().y / 2.0), g, t.text);
+                            let ax = r.right() - 12.0;
+                            let (a, b, cc) = match state.sort {
+                                Some((sc, false)) if sc == ci => {
+                                    ((ax - 4.0, r.center().y + 2.0), (ax + 4.0, r.center().y + 2.0), (ax, r.center().y - 3.0))
+                                }
+                                _ => ((ax - 4.0, r.center().y - 2.0), (ax + 4.0, r.center().y - 2.0), (ax, r.center().y + 3.0)),
                             };
-                            let mut text = RichText::new(display_value(v, ty)).font(font.clone()).color(color);
-                            if deleted {
-                                text = text.strikethrough();
-                            }
-                            if right_aligned(v, ty) {
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            p.add(egui::Shape::convex_polygon(
+                                vec![egui::pos2(a.0, a.1), egui::pos2(b.0, b.1), egui::pos2(cc.0, cc.1)],
+                                t.accent,
+                                egui::Stroke::NONE,
+                            ));
+                        });
+                        if resp.clicked() {
+                            state.sort = match state.sort {
+                                Some((sc, true)) if sc == ci => Some((ci, false)),
+                                Some((sc, false)) if sc == ci => None,
+                                _ => Some((ci, true)),
+                            };
+                            state.ensure_order(result);
+                        }
+                    }
+                })
+                .body(|body| {
+                    body.rows(ROW_H, total_rows, |mut row| {
+                        let di = row.index();
+                        out.at_end |= di + 1 == total_rows;
+                        let ri = state.row_at(di);
+                        let inserted = ri >= base_rows;
+                        let deleted = view.deletes.contains(&ri);
+                        let row_selected = sel_row == Some(di);
+                        // DBeaver tints display rows 3, 5, 7 … (0-based even rows after the first)
+                        let row_fill = if row_selected {
+                            Some(t.grid_row_selected)
+                        } else if di % 2 == 0 && di > 0 {
+                            Some(t.grid_alt)
+                        } else {
+                            None
+                        };
+                        let (_, resp) = row.col(|ui| {
+                            let r = ui.max_rect();
+                            let p = ui.painter();
+                            p.rect_filled(r, 0.0, if row_selected { t.grid_rownum_selected } else { t.grid_header });
+                            p.vline(r.right() - 0.5, r.y_range(), egui::Stroke::new(1.0, t.grid_rownum_sep));
+                            let (txt, color) = if inserted {
+                                ("+".to_string(), t.success)
+                            } else if deleted {
+                                ("−".to_string(), t.danger)
+                            } else {
+                                ((di + 1).to_string(), t.text)
+                            };
+                            p.text(egui::pos2(r.left() + 4.0, r.center().y), egui::Align2::LEFT_CENTER, txt, font.clone(), color);
+                        });
+                        if resp.clicked() {
+                            resp.ctx.memory_mut(|m| m.request_focus(id));
+                            state.selected = Some((di, 0));
+                        }
+                        for ci in 0..ncols {
+                            let shown = result.shown(ci, view.get(result, ri, ci));
+                            let v = shown.as_ref();
+                            // opening a hidden value for editing would reveal it
+                            let editable_cell = editable && (inserted || !result.is_masked(ci));
+                            let cell_changed = view.updates.contains_key(&(ri, ci));
+                            let editing_here = matches!(&state.editing, Some((r, c, _, _)) if *r == ri && *c == ci);
+                            let ty = result.columns[ci].type_name.as_str();
+                            let cell_selected = row_selected && sel_col == Some(ci + 1);
+                            let (_, resp) = row.col(|ui| {
+                                let r = ui.max_rect();
+                                let fill = if inserted {
+                                    Some(t.cell_new)
+                                } else if deleted {
+                                    Some(t.cell_deleted)
+                                } else if cell_changed {
+                                    Some(t.pending)
+                                } else if cell_selected {
+                                    Some(t.grid_cell_selected)
+                                } else {
+                                    row_fill
+                                };
+                                if let Some(f) = fill {
+                                    ui.painter().rect_filled(r, 0.0, f);
+                                }
+                                ui.painter().vline(r.right() - 0.5, r.y_range(), egui::Stroke::new(1.0, t.grid_line));
+                                if editing_here {
+                                    if let Some((_, _, buf, focused)) = &mut state.editing {
+                                        let edit = egui::TextEdit::singleline(buf)
+                                            .font(font.clone())
+                                            .frame(egui::Frame::NONE.fill(t.input_bg).inner_margin(egui::Margin::symmetric(3, 0)))
+                                            .desired_width(f32::INFINITY);
+                                        let r = ui.add(edit);
+                                        if !*focused {
+                                            r.request_focus();
+                                            *focused = true;
+                                        } else if r.lost_focus() {
+                                            edit_done = true;
+                                        }
+                                    }
+                                    return;
+                                }
+                                let style = cell_style(v, ty);
+                                let color = match style {
+                                    CellStyle::Null => t.null_value,
+                                    _ => t.text,
+                                };
+                                let mut text = RichText::new(display_value(v, ty)).font(font.clone()).color(color);
+                                if deleted {
+                                    text = text.strikethrough();
+                                }
+                                if right_aligned(v, ty) {
+                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                        ui.add_space(4.0);
+                                        ui.add(egui::Label::new(text).truncate());
+                                    });
+                                } else {
                                     ui.add_space(4.0);
                                     ui.add(egui::Label::new(text).truncate());
-                                });
-                            } else {
-                                ui.add_space(4.0);
-                                ui.add(egui::Label::new(text).truncate());
+                                }
+                            });
+                            if cell_selected && !editing_here {
+                                ui_focus_ring(&resp, resp.rect, t.text);
+                                if std::mem::take(&mut state.reveal) {
+                                    state.reveal_at = Some(resp.rect);
+                                }
                             }
-                        });
-                        if cell_selected && !editing_here {
-                            ui_focus_ring(&resp, rect, t.text);
+                            if resp.clicked() {
+                                resp.ctx.memory_mut(|m| m.request_focus(id));
+                                state.selected = Some((di, ci + 1));
+                            }
+                            if editable_cell && !deleted && resp.double_clicked() {
+                                let text = if v.is_null() { String::new() } else { v.to_string() };
+                                state.editing = Some((ri, ci, text, false));
+                                state.selected = Some((di, ci + 1));
+                            }
+                            resp.context_menu(|ui| {
+                                crate::widgets::menu(ui);
+                                if ui.button("Copy value").clicked() {
+                                    out.copy = Some(if v.is_null() { String::new() } else { v.to_string() });
+                                    ui.close();
+                                }
+                                if ui.button("Copy row (TSV)").clicked() {
+                                    let cells: Vec<String> = (0..ncols)
+                                        .map(|c| result.shown(c, view.get(result, ri, c)))
+                                        .map(|v| if v.is_null() { String::new() } else { v.to_string() })
+                                        .collect();
+                                    out.copy = Some(cells.join("\t"));
+                                    ui.close();
+                                }
+                                if editable {
+                                    ui.separator();
+                                    if ui
+                                        .add_enabled(!deleted && editable_cell, egui::Button::new("Edit cell").shortcut_text("F2"))
+                                        .clicked()
+                                    {
+                                        state.editing = Some((ri, ci, if v.is_null() { String::new() } else { v.to_string() }, false));
+                                        ui.close();
+                                    }
+                                    if ui.add_enabled(!deleted && !v.is_null(), egui::Button::new("Set NULL")).clicked() {
+                                        ops.push(Op::Set(ri, ci, Value::Null));
+                                        ui.close();
+                                    }
+                                    if ui.button(if deleted { "Restore row" } else { "Delete row" }).clicked() {
+                                        ops.push(Op::Delete(ri));
+                                        ui.close();
+                                    }
+                                    if ui.button("Add row").clicked() {
+                                        ops.push(Op::Add);
+                                        ui.close();
+                                    }
+                                }
+                            });
                         }
-                        if resp.clicked() {
-                            state.selected = Some((di, ci + 1));
-                        }
-                        if editable_cell && !deleted && resp.double_clicked() {
-                            let text = if v.is_null() { String::new() } else { v.to_string() };
-                            state.editing = Some((ri, ci, text, false));
-                            state.selected = Some((di, ci + 1));
-                        }
-                        resp.context_menu(|ui| {
-                            if ui.button("Copy value").clicked() {
-                                out.copy = Some(if v.is_null() { String::new() } else { v.to_string() });
-                                ui.close();
-                            }
-                            if ui.button("Copy row (TSV)").clicked() {
-                                let cells: Vec<String> = (0..ncols)
-                                    .map(|c| result.shown(c, view.get(result, ri, c)))
-                                    .map(|v| if v.is_null() { String::new() } else { v.to_string() })
-                                    .collect();
-                                out.copy = Some(cells.join("\t"));
-                                ui.close();
-                            }
-                            if editable {
-                                ui.separator();
-                                if ui
-                                    .add_enabled(!deleted && editable_cell, egui::Button::new("Edit cell").shortcut_text("Double-click"))
-                                    .clicked()
-                                {
-                                    state.editing = Some((ri, ci, if v.is_null() { String::new() } else { v.to_string() }, false));
-                                    ui.close();
-                                }
-                                if ui.add_enabled(!deleted && !v.is_null(), egui::Button::new("Set NULL")).clicked() {
-                                    ops.push(Op::Set(ri, ci, Value::Null));
-                                    ui.close();
-                                }
-                                if ui.button(if deleted { "Restore row" } else { "Delete row" }).clicked() {
-                                    ops.push(Op::Delete(ri));
-                                    ui.close();
-                                }
-                                if ui.button("Add row").clicked() {
-                                    ops.push(Op::Add);
-                                    ui.close();
-                                }
-                            }
-                        });
-                    }
+                    });
                 });
-            });
+            // the table scrolls only up and down; this reaches the sideways area around it
+            if let Some(rect) = state.reveal_at.take() {
+                ui.scroll_to_rect_animation(rect, None, egui::style::ScrollAnimation::none());
+            }
+            out
+        };
+        let (body, offset) = ui
+            .scope_builder(egui::UiBuilder::new().max_rect(left), |ui| {
+                let area = egui::ScrollArea::horizontal().id_salt("sideways").auto_shrink([false, false]).show(ui, sideways);
+                (area.inner, area.state.offset.x)
+            })
+            .inner;
+        state.sideways = offset;
+        let too_tall = body.content_size.y > body.inner_rect.height() + 0.5;
+        if too_tall != overflows {
+            ui.data_mut(|d| d.insert_temp(id, too_tall));
+            ui.ctx().request_repaint();
+        }
+        if too_tall && overflows {
+            let track = egui::Rect::from_x_y_ranges(left.right()..=area.right(), body.inner_rect.y_range());
+            if let Some(offset) = crate::widgets::scroll_bar(ui, id.with("bar"), track, body.state.offset.y, body.content_size.y) {
+                ui.data_mut(|d| d.insert_temp(id.with("jump"), offset));
+                ui.ctx().request_repaint();
+            }
+        }
     });
 
     // finish an edit: Enter or clicking elsewhere commits, Escape cancels
     if edit_done && let Some((ri, ci, buf, _)) = state.editing.take() {
-        let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let (escape, enter) = ui.input(|i| (i.key_pressed(egui::Key::Escape), i.key_pressed(egui::Key::Enter)));
+        if escape || enter {
+            // the arrow keys go on from the edited cell
+            ui.memory_mut(|m| m.request_focus(id));
+        }
         if !escape && let Some(changes) = changes.as_deref() {
             let previous = changes.get(result, ri, ci).clone();
             let unchanged = if previous.is_null() { buf.is_empty() } else { previous.to_string() == buf };
@@ -505,13 +596,91 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, result: &QueryResult, state: &mut G
     out
 }
 
+/// The cell `key` leads to from `at` (display row, column + 1) in a grid of `rows` × `cols`.
+fn moved(at: (usize, usize), key: egui::Key, ctrl: bool, rows: usize, cols: usize, page: usize) -> Option<(usize, usize)> {
+    use egui::Key;
+    let (row, col) = at;
+    let (last_row, last_col) = (rows.checked_sub(1)?, cols.max(1));
+    Some(match key {
+        Key::ArrowUp => (row.saturating_sub(1), col),
+        Key::ArrowDown => ((row + 1).min(last_row), col),
+        Key::ArrowLeft => (row, col.saturating_sub(1).max(1)),
+        Key::ArrowRight => (row, (col + 1).min(last_col)),
+        Key::PageUp => (row.saturating_sub(page), col),
+        Key::PageDown => ((row + page).min(last_row), col),
+        Key::Home => (if ctrl { 0 } else { row }, 1),
+        Key::End => (if ctrl { last_row } else { row }, last_col),
+        _ => return None,
+    })
+}
+
+/// Arrow keys, Page Up / Down, Home, End, Enter (edit) and Ctrl+C. Returns the row to scroll to.
+#[allow(clippy::too_many_arguments)]
+fn keyboard(
+    ui: &egui::Ui,
+    state: &mut GridState,
+    result: &QueryResult,
+    changes: &ChangeSet,
+    rows: usize,
+    page: usize,
+    editable: bool,
+    out: &mut GridResponse,
+) -> Option<usize> {
+    use egui::{Key, Modifiers};
+    let (row, col) = state.selected.filter(|(r, _)| *r < rows)?;
+    let index = state.row_at(row);
+    let cell = (col > 0).then(|| changes.get(result, index, col - 1));
+    let masked = col > 0 && index < result.rows.len() && result.is_masked(col - 1);
+    if ui.input(|i| i.events.contains(&egui::Event::Copy))
+        && let Some(v) = cell
+    {
+        let shown = result.shown(col - 1, v);
+        out.copy = Some(if shown.is_null() { String::new() } else { shown.to_string() });
+    }
+    if editable
+        && !masked
+        && !changes.deletes.contains(&index)
+        && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter) || i.consume_key(Modifiers::NONE, Key::F2))
+        && let Some(v) = cell
+    {
+        state.editing = Some((index, col - 1, if v.is_null() { String::new() } else { v.to_string() }, false));
+        return None;
+    }
+    const PLAIN: [Key; 8] =
+        [Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight, Key::PageUp, Key::PageDown, Key::Home, Key::End];
+    let pressed = ui.input_mut(|i| {
+        let ctrl = [Key::Home, Key::End].into_iter().find(|k| i.consume_key(Modifiers::COMMAND, *k)).map(|k| (k, true));
+        ctrl.or_else(|| PLAIN.into_iter().find(|k| i.consume_key(Modifiers::NONE, *k)).map(|k| (k, false)))
+    });
+    let (key, ctrl) = pressed?;
+    let to = moved((row, col), key, ctrl, rows, result.columns.len(), page)?;
+    state.selected = Some(to);
+    state.reveal = true;
+    Some(to.0)
+}
+
 fn ui_focus_ring(resp: &egui::Response, rect: egui::Rect, color: egui::Color32) {
-    resp.ctx.layer_painter(resp.layer_id).rect_stroke(rect.shrink(0.5), 0.0, egui::Stroke::new(1.0, color), egui::StrokeKind::Inside);
+    let painter = resp.ctx.layer_painter(resp.layer_id).with_clip_rect(resp.interact_rect);
+    painter.rect_stroke(rect.shrink(0.5), 0.0, egui::Stroke::new(1.0, color), egui::StrokeKind::Inside);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keys_stay_inside_the_grid() {
+        use egui::Key;
+        let go = |at, key, ctrl| moved(at, key, ctrl, 5, 3, 2);
+        assert_eq!(go((0, 1), Key::ArrowUp, false), Some((0, 1)));
+        assert_eq!(go((4, 3), Key::ArrowDown, false), Some((4, 3)));
+        assert_eq!(go((4, 3), Key::ArrowRight, false), Some((4, 3)));
+        assert_eq!(go((2, 1), Key::ArrowLeft, false), Some((2, 1)));
+        assert_eq!(go((1, 2), Key::PageDown, false), Some((3, 2)));
+        assert_eq!(go((1, 2), Key::End, false), Some((1, 3)));
+        assert_eq!(go((1, 2), Key::End, true), Some((4, 3)));
+        assert_eq!(moved((0, 1), Key::ArrowDown, false, 0, 3, 2), None);
+    }
 
     #[test]
     fn groups_digits_like_dbeaver() {

@@ -3,7 +3,7 @@
 use egui::{Align2, Key, Modifiers, Rect, RichText, Sense, Stroke, Vec2, pos2};
 use rbeaver_core::complete::Catalog;
 use rbeaver_ui::icons::{self, Icon};
-use rbeaver_ui::{Theme, fonts, theme};
+use rbeaver_ui::{Theme, fonts, theme, widgets};
 
 use crate::dialogs::Dialog;
 use crate::state::{Action, AppState, ConnState, ExecMode, Tab};
@@ -109,6 +109,10 @@ const COMMANDS: &[(&str, &str, Needs, Run)] = &[
     ("Reset Perspective", "", Needs::Nothing, |_, wb, _| wb.reset()),
     ("Light theme", "", Needs::Nothing, |s, _, _| s.set_theme(Theme::Light)),
     ("Dark theme", "", Needs::Nothing, |s, _, _| s.set_theme(Theme::Dark)),
+    ("Sand theme", "", Needs::Nothing, |s, _, _| s.set_theme(Theme::Sand)),
+    ("Ember theme", "", Needs::Nothing, |s, _, _| s.set_theme(Theme::Ember)),
+    ("Midnight theme", "", Needs::Nothing, |s, _, _| s.set_theme(Theme::Midnight)),
+    ("Forest theme", "", Needs::Nothing, |s, _, _| s.set_theme(Theme::Forest)),
     ("Preferences", "", Needs::Nothing, |s, _, _| s.dialog = Some(Dialog::preferences(s))),
     ("Show Key Assist", "Shift+Ctrl+L", Needs::Nothing, |s, _, _| s.dialog = Some(Dialog::Shortcuts)),
     ("Check for Updates", "", Needs::Nothing, |s, _, c| s.check_for_updates(true, c)),
@@ -223,7 +227,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState, wb: &mut Workbench) {
                     .id(egui::Id::new("find-actions-query"))
                     .hint_text("Find actions, tables and scripts")
                     .desired_width(f32::INFINITY);
-                let resp = ui.add(edit);
+                let resp = widgets::text_edit(ui, edit);
                 resp.request_focus();
                 if resp.changed() {
                     p.selected = 0;
@@ -247,7 +251,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState, wb: &mut Workbench) {
                         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, &e.label));
                         let on = n == p.selected;
                         if on || resp.hovered() {
-                            ui.painter().rect_filled(rect, 0.0, if on { t.selection } else { t.elevated });
+                            ui.painter().rect_filled(rect, 0.0, if on { t.selection } else { t.hover });
                         }
                         if on && (up || down) {
                             resp.scroll_to_me(None);

@@ -7,7 +7,7 @@ use rbeaver_core::config::Settings;
 use rbeaver_core::mask::MaskMode;
 use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::theme::Tokens;
-use rbeaver_ui::{Theme, fonts};
+use rbeaver_ui::{Theme, fonts, widgets};
 
 use crate::dialogs::{Dialog, SHORTCUTS, modal_frame};
 use crate::state::AppState;
@@ -31,7 +31,7 @@ const PAGES: &[(&str, Page, &str, &str)] = &[
     ("", Page::Connections, "Connections", "team shared file"),
     ("Editors", Page::ResultSets, "Data Editor", "result set fetch size rows sensitive mask hide columns"),
     ("Editors", Page::SqlEditor, "SQL Editor", "font size"),
-    ("User Interface", Page::Appearance, "Appearance", "theme light dark font size"),
+    ("User Interface", Page::Appearance, "Appearance", "theme light dark sand ember midnight forest font size"),
     ("User Interface", Page::Confirmations, "Confirmations", "dangerous delete update drop"),
     ("User Interface", Page::Keys, "Keys", "shortcuts bindings keyboard"),
 ];
@@ -113,10 +113,10 @@ pub fn show(ctx: &egui::Context, s: &mut AppState, f: &mut PrefsForm, t: &Tokens
                     });
                     if !matches!(f.page, Page::Ai | Page::Keys) {
                         ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                            if ui.button("Apply").clicked() {
+                            if ui.add(widgets::plain("Apply")).clicked() {
                                 f.apply(s);
                             }
-                            if ui.button("Restore Defaults").clicked() {
+                            if ui.add(widgets::plain("Restore Defaults")).clicked() {
                                 f.restore_defaults();
                             }
                         });
@@ -129,15 +129,12 @@ pub fn show(ctx: &egui::Context, s: &mut AppState, f: &mut PrefsForm, t: &Tokens
         ui.allocate_ui_with_layout(Vec2::new(size.x, 55.0), Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             ui.add_space(6.0);
-            let ok = egui::Button::new(RichText::new("Apply and Close").color(t.on_accent).font(fonts::semibold(12.5)))
-                .fill(t.accent)
-                .stroke(Stroke::NONE)
-                .min_size(Vec2::new(124.0, 30.0));
+            let ok = widgets::primary("Apply and Close");
             if ui.add(ok).clicked() {
                 f.apply(s);
                 keep = false;
             }
-            if ui.add(egui::Button::new("Cancel").min_size(Vec2::new(100.0, 30.0))).clicked() {
+            if ui.add(widgets::plain("Cancel")).clicked() {
                 keep = false;
             }
         });
@@ -150,7 +147,7 @@ fn tree(ui: &mut egui::Ui, f: &mut PrefsForm, t: &Tokens) {
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        ui.add(egui::TextEdit::singleline(&mut f.filter).hint_text("type filter text").desired_width(166.0));
+        widgets::text_edit(ui, egui::TextEdit::singleline(&mut f.filter).hint_text("type filter text").desired_width(166.0));
     });
     ui.add_space(6.0);
     let wanted = f.filter.trim().to_lowercase();
@@ -203,30 +200,33 @@ fn page(ui: &mut egui::Ui, s: &mut AppState, f: &mut PrefsForm, t: &Tokens) -> b
     };
     match f.page {
         Page::General => {
-            ui.checkbox(&mut d.check_updates, "Automatic updates check");
+            widgets::checkbox(ui, &mut d.check_updates, "Automatic updates check");
             note(ui, "Asks GitHub once a day whether there is a newer release. Nothing about you or your databases is sent.");
-            ui.checkbox(&mut d.show_splash, "Show splash screen");
+            widgets::checkbox(ui, &mut d.show_splash, "Show splash screen");
         }
         Page::Ai => {
             note(ui, "The assistant writes, explains and fixes queries. It is off until you set it up.");
-            if ui.button("AI settings…").clicked() {
+            if ui.add(widgets::plain("AI settings…")).clicked() {
                 s.dialog = Some(Dialog::ai_settings(s));
                 return false;
             }
         }
         Page::Connections => {
             field(ui, "Team connections:", &mut |ui| {
-                ui.add(egui::TextEdit::singleline(&mut d.team_file).hint_text("File shared with your team").desired_width(380.0));
+                widgets::text_edit(
+                    ui,
+                    egui::TextEdit::singleline(&mut d.team_file).hint_text("File shared with your team").desired_width(380.0),
+                );
             });
             note(ui, "A connections.toml that your team keeps together, for example in Git. It never holds passwords.");
         }
         Page::ResultSets => {
             field(ui, "ResultSet fetch size:", &mut |ui| {
-                ui.add(egui::DragValue::new(&mut d.fetch_size).range(10..=100_000).speed(10));
+                widgets::number(ui, egui::vec2(96.0, 28.0), egui::DragValue::new(&mut d.fetch_size).range(10..=100_000).speed(10));
             });
             field(ui, "Hide sensitive columns:", &mut |ui| {
                 let mask = &mut d.mask_sensitive;
-                egui::ComboBox::from_id_salt("mask-sensitive").width(220.0).selected_text(mask.label()).show_ui(ui, |ui| {
+                widgets::combo("mask-sensitive").width(220.0).selected_text(mask.label()).show_ui(ui, |ui| {
                     for m in MaskMode::ALL {
                         ui.selectable_value(mask, m, m.label());
                     }
@@ -240,8 +240,11 @@ fn page(ui: &mut egui::Ui, s: &mut AppState, f: &mut PrefsForm, t: &Tokens) -> b
         Page::Appearance => {
             field(ui, "Theme:", &mut |ui| {
                 let now = Theme::from_key(&d.theme);
-                egui::ComboBox::from_id_salt("theme").width(220.0).selected_text(now.label()).show_ui(ui, |ui| {
+                widgets::combo("theme").width(220.0).selected_text(now.label()).show_ui(ui, |ui| {
                     for th in Theme::ALL {
+                        if th == Theme::FIRST_OWN {
+                            ui.separator();
+                        }
                         if ui.selectable_label(th == now, th.label()).clicked() {
                             d.theme = th.key().into();
                         }
@@ -253,7 +256,7 @@ fn page(ui: &mut egui::Ui, s: &mut AppState, f: &mut PrefsForm, t: &Tokens) -> b
             });
         }
         Page::Confirmations => {
-            ui.checkbox(&mut d.confirm_dangerous, "Confirm dangerous queries");
+            widgets::checkbox(ui, &mut d.confirm_dangerous, "Confirm dangerous queries");
             note(ui, "DELETE and UPDATE without WHERE, TRUNCATE and DROP. Production connections always ask.");
         }
         Page::Keys => keys(ui, &mut f.keys_filter, t),
@@ -263,7 +266,7 @@ fn page(ui: &mut egui::Ui, s: &mut AppState, f: &mut PrefsForm, t: &Tokens) -> b
 
 fn keys(ui: &mut egui::Ui, filter: &mut String, t: &Tokens) {
     ui.label("Scheme: DBeaver");
-    ui.add(egui::TextEdit::singleline(filter).hint_text("type filter text").desired_width(f32::INFINITY));
+    widgets::text_edit(ui, egui::TextEdit::singleline(filter).hint_text("type filter text").desired_width(f32::INFINITY));
     let wanted = filter.trim().to_lowercase();
     let found: Vec<_> =
         SHORTCUTS.iter().filter(|(cat, cmd, keys)| [cat, cmd, keys].iter().any(|x| x.to_lowercase().contains(&wanted))).collect();

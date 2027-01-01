@@ -3,7 +3,7 @@
 
 use egui::{Align2, Rect, RichText, Sense, Stroke, Vec2, pos2};
 use rbeaver_ui::icons::{self, Icon};
-use rbeaver_ui::{Tokens, highlight, theme};
+use rbeaver_ui::{Tokens, highlight, theme, widgets};
 
 use crate::ai::{self, Piece, Role};
 use crate::dialogs::Dialog;
@@ -15,7 +15,7 @@ fn combo(ui: &mut egui::Ui, t: &Tokens, rect: Rect, icon: Option<Icon>, text: &s
     let resp = ui.interact(rect, ui.id().with(("ai-combo", rect.top() as i32)), Sense::click());
     let p = ui.painter();
     if resp.hovered() {
-        p.rect_filled(rect, t.radius, t.elevated);
+        p.rect_filled(rect, t.radius, t.hover);
     }
     let mut x = rect.left() + 6.0;
     if let Some(ic) = icon {
@@ -36,13 +36,10 @@ fn combo(ui: &mut egui::Ui, t: &Tokens, rect: Rect, icon: Option<Icon>, text: &s
 fn square_button(ui: &mut egui::Ui, t: &Tokens, rect: Rect, icon: Icon, color: egui::Color32, tip: &str, enabled: bool) -> egui::Response {
     let resp = ui.interact(rect, ui.id().with(("ai-btn", tip)), if enabled { Sense::click() } else { Sense::hover() }).on_hover_text(tip);
     let p = ui.painter();
-    p.rect(
-        rect,
-        t.radius,
-        if resp.hovered() && enabled { t.elevated } else { t.button_bg },
-        Stroke::new(1.0, t.input_border),
-        egui::StrokeKind::Inside,
-    );
+    p.rect(rect, t.radius, t.button_bg, Stroke::new(1.0, t.input_border), egui::StrokeKind::Inside);
+    if resp.hovered() && enabled {
+        p.rect_filled(rect, t.radius, t.hover);
+    }
     icons::paint(p, Rect::from_center_size(rect.center(), Vec2::splat(14.0)), icon, if enabled { color } else { t.icon_secondary });
     resp
 }
@@ -55,6 +52,7 @@ pub fn prompt_id() -> egui::Id {
 fn popup_choice(resp: &egui::Response, choices: &[(String, bool)]) -> Option<usize> {
     let mut picked = None;
     egui::Popup::menu(resp).show(|ui| {
+        widgets::menu(ui);
         ui.set_min_width(180.0);
         for (i, (label, on)) in choices.iter().enumerate() {
             if ui.selectable_label(*on, label).clicked() {
@@ -150,7 +148,7 @@ fn messages(ui: &mut egui::Ui, s: &AppState, t: &Tokens, out: &mut Option<Do>) {
             if !s.settings.ai_enabled {
                 ui.label(RichText::new("No AI profile configured").color(t.text_muted));
                 ui.add_space(6.0);
-                if ui.button("Set up AI assistant…").clicked() {
+                if ui.add(widgets::plain("Set up AI assistant…")).clicked() {
                     *out = Some(Do::Settings);
                 }
                 return;
@@ -159,7 +157,7 @@ fn messages(ui: &mut egui::Ui, s: &AppState, t: &Tokens, out: &mut Option<Do>) {
             ui.add_space(6.0);
             let has_sql = s.active_editor.is_some_and(|id| s.current_sql(id).is_some());
             for q in ["Explain this query", "Fix this query", "Make this query faster"] {
-                if ui.add_enabled(has_sql, egui::Button::new(q)).clicked() {
+                if ui.add_enabled(has_sql, widgets::plain(q)).clicked() {
                     *out = Some(Do::Ask(q));
                 }
             }
@@ -234,38 +232,40 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
     let conn_name = conn.as_deref().and_then(|c| s.connection(c)).map_or("No connection".into(), |c| c.name.clone());
     let row1 = Rect::from_min_size(pos2(inner.left(), r.top() + 10.0), Vec2::new(inner.width(), 28.0));
     let combo_w = row1.width() - 2.0 * 32.0;
-    let resp = combo(ui, t, Rect::from_min_size(row1.min, Vec2::new(combo_w, 22.0)), Some(Icon::Database), &conn_name);
+    let resp = combo(ui, t, Rect::from_min_size(row1.min, Vec2::new(combo_w, 26.0)), Some(Icon::Database), &conn_name);
     let choices: Vec<_> = s.connections.iter().map(|c| (c.name.clone(), Some(&c.id) == conn.as_ref())).collect();
     if let Some(i) = popup_choice(&resp, &choices) {
         // a conversation keeps its connection: another one starts a new conversation
         let id = s.connections[i].id.clone();
         s.ai.new_chat(Some(id));
     }
-    let context = Rect::from_min_size(pos2(row1.left() + combo_w + 6.0, row1.top()), Vec2::splat(24.0));
+    let context = Rect::from_min_size(pos2(row1.left() + combo_w + 4.0, row1.top()), Vec2::splat(26.0));
     let resp = square_button(ui, t, context, Icon::Kebab, t.accent, "Edit context", true);
     let mut schema = s.settings.ai_send_schema;
     egui::Popup::menu(&resp).close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside).show(|ui| {
-        ui.checkbox(&mut schema, "Send table and column names").on_hover_text("Applies to new conversations. Rows are never sent.");
+        widgets::menu(ui);
+        widgets::checkbox(ui, &mut schema, "Send table and column names")
+            .on_hover_text("Applies to new conversations. Rows are never sent.");
     });
     if schema != s.settings.ai_send_schema {
         s.settings.ai_send_schema = schema;
         s.save_settings();
     }
-    let gear = Rect::from_min_size(pos2(row1.left() + combo_w + 34.0, row1.top()), Vec2::splat(24.0));
+    let gear = Rect::from_min_size(pos2(row1.left() + combo_w + 34.0, row1.top()), Vec2::splat(26.0));
     if square_button(ui, t, gear, Icon::Gear, t.accent, "AI settings", true).clicked() {
         s.dialog = Some(Dialog::ai_settings(s));
     }
 
     // conversation row
     let row2 = Rect::from_min_size(pos2(inner.left(), row1.bottom() + 8.0), Vec2::new(inner.width(), 28.0));
-    let combo2_w = row2.width() - 36.0;
+    let combo2_w = combo_w;
     let title = s.ai.chat().title().to_string();
-    let resp = combo(ui, t, Rect::from_min_size(row2.min, Vec2::new(combo2_w, 22.0)), Some(Icon::NewConversation), &title);
+    let resp = combo(ui, t, Rect::from_min_size(row2.min, Vec2::new(combo2_w, 26.0)), Some(Icon::NewConversation), &title);
     let choices: Vec<_> = s.ai.chats.iter().enumerate().map(|(i, c)| (c.title().chars().take(60).collect(), i == s.ai.active)).collect();
     if let Some(i) = popup_choice(&resp, &choices) {
         s.ai.active = i;
     }
-    let plus = Rect::from_min_size(pos2(row2.left() + combo2_w + 8.0, row2.top()), Vec2::splat(26.0));
+    let plus = Rect::from_min_size(pos2(row2.left() + combo2_w + 34.0, row2.top()), Vec2::splat(26.0));
     if square_button(ui, t, plus, Icon::Plus, t.success, "New conversation", true).clicked() {
         s.ai.new_chat(None);
         s.ai.focus_input = true;
@@ -330,7 +330,8 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
         send(s, &ctx);
     }
     let input = Rect::from_min_max(pos2(prompt.left() + 32.0, prompt.top() + 2.0), pos2(prompt.right() - 32.0, prompt.bottom()));
-    ui.painter().rect(input, 0.0, t.input_bg, Stroke::new(1.0, t.input_border), egui::StrokeKind::Inside);
+    let edge = if ui.memory(|m| m.has_focus(prompt_id())) { Stroke::new(2.0, t.control_accent) } else { Stroke::new(1.0, t.input_border) };
+    ui.painter().rect(input, f32::from(t.radius), t.input_bg, edge, egui::StrokeKind::Inside);
     let field = input.shrink2(Vec2::new(2.0, 1.0));
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(field));
     child.set_clip_rect(field.intersect(ui.clip_rect()));

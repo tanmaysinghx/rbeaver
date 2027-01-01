@@ -6,9 +6,9 @@ use egui_extras::{Column, TableBuilder};
 use rbeaver_core::ddl::{self, Change};
 use rbeaver_core::{ForeignKey, TableInfo};
 use rbeaver_ui::icons::{self, Icon};
-use rbeaver_ui::{Tokens, fonts, highlight, theme};
+use rbeaver_ui::{Tokens, fonts, grid, highlight, theme, widgets};
 
-use crate::dialogs::Dialog;
+use crate::dialogs::{Dialog, section_tab};
 use crate::er_edit::ErForm;
 use crate::state::{AppState, TablePage, TableView};
 
@@ -59,6 +59,9 @@ fn page_tab(ui: &mut egui::Ui, t: &Tokens, icon: Icon, label: &str, active: bool
     let (r, resp) = ui.allocate_exact_size(Vec2::new(text.size().x + 34.0, 32.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, label));
     let p = ui.painter();
+    if !active && resp.hovered() {
+        p.rect_filled(r, 0.0, t.hover);
+    }
     if active {
         p.rect_filled(r, 0.0, t.tab_active);
         p.hline(r.x_range(), r.top() + 1.0, Stroke::new(2.0, t.tab_highlight_inactive));
@@ -118,9 +121,12 @@ fn properties(ui: &mut egui::Ui, s: &mut AppState, id: u64, diagram: u64, t: &To
                 let is_view = matches!(&s.tables[&id].info, Some(Ok(i)) if i.ddl.trim_start().to_uppercase().starts_with("CREATE VIEW"));
                 let kind = if is_view { "VIEW" } else { "TABLE" };
                 let mut field = |label: &str, value: &str, w: f32| {
-                    ui.label(RichText::new(label).size(12.0));
+                    // as high as the box, so that the two are level
+                    ui.allocate_ui_with_layout(Vec2::new(0.0, 28.0), Layout::left_to_right(Align::Center), |ui| {
+                        ui.label(RichText::new(label).size(13.0));
+                    });
                     let mut text = value;
-                    ui.add(egui::TextEdit::singleline(&mut text).desired_width(w));
+                    widgets::text_edit(ui, egui::TextEdit::singleline(&mut text).desired_width(w));
                     ui.add_space(6.0);
                 };
                 field("Table Name:", &table, 220.0);
@@ -191,9 +197,9 @@ fn properties(ui: &mut egui::Ui, s: &mut AppState, id: u64, diagram: u64, t: &To
             for (v, icon, label) in [
                 (TableView::Columns, Icon::Column, "Columns"),
                 (TableView::Keys, Icon::Key, "Keys"),
-                (TableView::ForeignKeys, Icon::Folder, "Foreign Keys"),
-                (TableView::Indexes, Icon::Folder, "Indexes"),
-                (TableView::References, Icon::Folder, "References"),
+                (TableView::ForeignKeys, Icon::FolderFilled, "Foreign Keys"),
+                (TableView::Indexes, Icon::FolderFilled, "Indexes"),
+                (TableView::References, Icon::FolderFilled, "References"),
                 (TableView::Ddl, Icon::TextView, "DDL"),
             ] {
                 if section(ui, t, icon, label, v == view)
@@ -280,16 +286,7 @@ fn table_keys(info: &TableInfo, table: &str, mine: &[Change]) -> Vec<ForeignKey>
 fn section(ui: &mut egui::Ui, t: &Tokens, icon: Icon, label: &str, active: bool) -> bool {
     let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, active, label));
-    let p = ui.painter();
-    if !active {
-        p.rect_filled(r, 0.0, t.app_bg);
-        p.vline(r.right() - 0.5, r.y_range(), Stroke::new(1.0, t.border));
-    }
-    p.hline(r.x_range(), r.bottom() - 0.5, Stroke::new(1.0, t.border));
-    let at = Rect::from_min_size(pos2(r.left() + 4.0, r.center().y - 7.0), Vec2::splat(14.0));
-    icons::paint(p, at, icon, if active { t.accent } else { t.icon });
-    let font = if active { fonts::semibold(fonts::UI_SIZE) } else { egui::FontId::proportional(fonts::UI_SIZE) };
-    p.text(pos2(r.left() + 24.0, r.center().y), egui::Align2::LEFT_CENTER, label, font, t.text);
+    section_tab(ui, t, r, &resp, icon, label, active);
     resp.clicked()
 }
 
@@ -309,7 +306,30 @@ fn cell(ui: &mut egui::Ui, text: impl Into<String>, color: egui::Color32) {
 
 /// DBeaver writes yes and no as [v] and [ ].
 fn flag(ui: &mut egui::Ui, t: &Tokens, on: bool) {
-    cell(ui, if on { "[v]" } else { "[ ]" }, t.text);
+    ui.centered_and_justified(|ui| {
+        ui.add(egui::Label::new(RichText::new(if on { "[v]" } else { "[ ]" }).color(t.text)).selectable(false));
+    });
+}
+
+/// A number, at the right of its cell.
+fn number(ui: &mut egui::Ui, t: &Tokens, n: usize) {
+    ui.with_layout(Layout::right_to_left(Align::Center), |ui| cell(ui, n.to_string(), t.text));
+}
+
+/// A column's name after the small mark of its type, as in the grid's header.
+fn column_name(ui: &mut egui::Ui, t: &Tokens, name: &str, type_name: &str, pk: bool) {
+    ui.add_space(14.0);
+    let (r, _) = ui.allocate_exact_size(Vec2::new(20.0, 16.0), Sense::hover());
+    grid::type_mark(ui.painter(), r, type_name, t.accent);
+    if pk {
+        icons::paint(
+            ui.painter(),
+            Rect::from_min_size(r.right_bottom() - Vec2::new(9.0, 9.0), Vec2::splat(9.0)),
+            Icon::Key,
+            t.icon_function,
+        );
+    }
+    cell(ui, name, t.text);
 }
 
 fn named(ui: &mut egui::Ui, icon: Icon, color: egui::Color32, name: &str, text: egui::Color32) {
@@ -337,6 +357,9 @@ fn list(
     mut draw: impl FnMut(&mut egui::Ui, usize, usize),
 ) -> Option<usize> {
     let mut clicked = None;
+    // the row under the pointer, as of the last frame: a row's cells are drawn before it is known for this one
+    let (hover_id, mut under) = (ui.id().with((id, "hover")), None::<usize>);
+    let hovered = ui.data(|d| d.get_temp::<Option<usize>>(hover_id)).flatten();
     ui.push_id(id, |ui| {
         ui.style_mut().spacing.item_spacing = Vec2::ZERO;
         let mut b = TableBuilder::new(ui)
@@ -360,11 +383,13 @@ fn list(
         .body(|body| {
             body.rows(25.0, rows, |mut row| {
                 let i = row.index();
+                let hovered = hovered == Some(i);
                 let (selected, mark) = look(i);
                 let fill = match mark {
                     _ if selected => Some(t.selection),
                     Mark::New => Some(t.pending),
                     Mark::Deleted => Some(t.cell_deleted),
+                    Mark::None if hovered => Some(t.hover),
                     Mark::None => None,
                 };
                 for c in 0..heads.len() {
@@ -378,9 +403,16 @@ fn list(
                 if row.response().clicked() {
                     clicked = Some(i);
                 }
+                if row.response().hovered() {
+                    under = Some(i);
+                }
             });
         });
     });
+    if under != hovered {
+        ui.data_mut(|d| d.insert_temp(hover_id, under));
+        ui.ctx().request_repaint();
+    }
     clicked
 }
 
@@ -410,8 +442,8 @@ fn columns(ui: &mut egui::Ui, t: &Tokens, info: &TableInfo, mine: &[Change], pic
     let clicked = list(ui, t, "cols", &heads, lines.len(), look, |ui, i, c| {
         let l = &lines[i];
         match c {
-            0 => named(ui, if l.pk { Icon::Key } else { Icon::Column }, t.accent, l.name, t.text),
-            1 => cell(ui, (i + 1).to_string(), t.text),
+            0 => column_name(ui, t, l.name, l.type_name, l.pk),
+            1 => number(ui, t, i + 1),
             2 => cell(ui, l.type_name, t.text),
             3 => flag(ui, t, !l.nullable),
             _ => cell(ui, l.default, t.text),
@@ -512,6 +544,7 @@ fn ddl_view(ui: &mut egui::Ui, th: rbeaver_ui::Theme, info: &TableInfo) {
         egui::Frame::new().inner_margin(Margin::symmetric(12, 6)).show(ui, |ui| {
             let resp = ui.add(egui::Label::new(highlight::layout_job(&info.ddl, th, 12.5, f32::INFINITY)).selectable(true));
             resp.context_menu(|ui| {
+                widgets::menu(ui);
                 if ui.button("Copy DDL").clicked() {
                     ui.ctx().copy_text(info.ddl.clone());
                     ui.close();

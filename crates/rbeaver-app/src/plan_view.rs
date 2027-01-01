@@ -44,7 +44,7 @@ pub fn ui(ui: &mut egui::Ui, t: &Tokens, plan: &PlanNode) {
     ui.spacing_mut().item_spacing.y = 0.0;
     let (head, _) = ui.allocate_exact_size(Vec2::new(width, ROW_H), Sense::hover());
     let p = ui.painter().clone();
-    p.rect_filled(head, 0.0, t.elevated);
+    p.rect_filled(head, 0.0, t.grid_header);
     p.text(pos2(head.left() + 8.0, head.center().y), Align2::LEFT_CENTER, "Operation", font.clone(), t.text);
     if has_details {
         p.text(pos2(head.left() + op_w, head.center().y), Align2::LEFT_CENTER, "Details", font.clone(), t.text);
@@ -63,7 +63,7 @@ pub fn ui(ui: &mut egui::Ui, t: &Tokens, plan: &PlanNode) {
                 continue;
             }
             if resp.hovered() {
-                p.rect_filled(r, 0.0, t.elevated);
+                p.rect_filled(r, 0.0, t.hover);
             }
             let share = n.own_cost().map_or(0.0, |c| c / total);
             let heat = if share >= MAJOR {

@@ -5,8 +5,8 @@ Reads the theme tokens from docs/VISION.md (the same table the Rust theme is bui
 writes a FigCraft command script and runs it headless with `figcraft-cli`, producing
 ~/Documents/rbeaver-design/RBeaver.figcraft plus one PNG render per page.
 
-Every colour in the file is a variable in the "RBeaver" collection with three modes
-(Light / Dark — DBeaver's two themes). A frame's mode switches its whole subtree, so the same screen
+Every colour in the file is a variable in the "RBeaver" collection with a mode per theme
+(Light / Dark — DBeaver's two themes — and our own Sand / Ember / Midnight / Forest). A frame's mode switches its whole subtree, so the same screen
 is drawn once per theme simply by setting the mode on its top frame.
 
 Usage:  python3 design/figcraft/build_design.py [--no-run]
@@ -25,7 +25,9 @@ ROOT = Path(__file__).resolve().parents[2]
 VISION = ROOT / "docs" / "VISION.md"
 OUT_DIR = Path.home() / "Documents" / "rbeaver-design"
 COLL = "RBeaver"
-MODES = ["Light", "Dark"]
+MODES = ["Light", "Dark"]  # DBeaver's: every screen is drawn in both
+OWN_MODES = ["Sand", "Ember", "Midnight", "Forest"]  # ours: same screens, other colours
+ALL_MODES = MODES + OWN_MODES
 FLATPAK = ["flatpak", "run", "--command=figcraft-cli", "ai.storyteller.figcraft"]
 
 SANS = "Noto Sans"
@@ -35,7 +37,7 @@ W_REG, W_MED, W_SEMI, W_BOLD = "Regular", "Regular", "Bold", "Bold"
 
 # ----------------------------------------------------------------------------- tokens
 def read_tokens() -> dict[str, dict[str, str]]:
-    """Token table: | Token | Key | Light | Dark | Source |  (theme columns = between Key and Source)."""
+    """Token table: | Token | Key | <theme> … | Source |  (theme columns = between Key and Source)."""
     text = VISION.read_text()
     block = text.split("<!-- tokens:begin -->")[1].split("<!-- tokens:end -->")[0]
     lines = block.strip().splitlines()
@@ -46,7 +48,7 @@ def read_tokens() -> dict[str, dict[str, str]]:
         if h.startswith("Source"):
             break
         modes.append(h.split()[0])
-    assert modes == MODES, f"token columns {modes} != MODES {MODES}"
+    assert modes == ALL_MODES, f"token columns {modes} != {ALL_MODES}"
     tokens: dict[str, dict[str, str]] = {}
     for line in lines[2:]:
         cells = split(line)
@@ -221,6 +223,7 @@ ICONS = {
     "stop": "M4 4 H12 V12 H4 Z",
     "plus": "M8 3 V13 M3 8 H13",
     "refresh": "M13 8 A5 5 0 1 1 11.5 4.5 M13 2.5 V5.5 H10",
+    "minus": "M3 8 H13",
     "collapse": "M3 4.5 H13 M3 8 H13 M3 11.5 H13",
     "search": "M7 2.5 A4.5 4.5 0 1 1 6.99 2.5 Z M10.5 10.5 L14 14",
     "chev_r": "M6 4 L10 8 L6 12",
@@ -292,7 +295,7 @@ def tool_button(b: B, parent, icon, color="icon", label=None, filled=False):
                   cross="center", sh="hug", radius="r")
     b.icon(btn, icon, color=color, filled=filled)
     if label:
-        b.text(btn, label, size=11, color="text_muted", mono=True)
+        b.text(btn, label, size=11, color="text_muted")
     return btn
 
 
@@ -795,18 +798,23 @@ def workspace_min(b: B, parent, mode):
     return root
 
 
-def dialog_header(b: B, dlg, title, subtitle):
-    hd = b.frame(dlg, "header", sh="fill", h=64, stroke="border", sides="b", layout="horizontal",
-                 pad=[0, 20, 0, 20], gap=12, cross="center")
+def dialog_header(b: B, dlg, title, subtitle, badge=None):
+    """A band from edge to edge, like the title area of DBeaver's wizards. `badge`: logo of the engine, before the close
+    button."""
+    hd = b.frame(dlg, "header", sh="fill", h=64, fill="dialog_header", stroke="border", sides="b", layout="horizontal",
+                 pad=[0, 18, 0, 18], gap=12, cross="center")
     col = b.frame(hd, "titles", sh="fill", sv="hug", layout="vertical", gap=3)
-    b.text(col, title, size=16, weight=W_SEMI)
-    b.text(col, subtitle, size=12, color="text_secondary")
+    b.text(col, title, size=15, weight=W_SEMI)
+    if subtitle:
+        b.text(col, subtitle, size=13, color="text_secondary")
+    if badge:
+        engine_badge(b, hd, badge, size=28)
     b.icon(hd, "close", color="text_muted")
 
 
 def button(b: B, parent, label, primary=False, ghost=False, icon=None, w=None):
-    f = b.frame(parent, f"button/{label}", h=28, w=w, sh=None if w else "hug",
-                fill="accent" if primary else (None if ghost else "button_bg"),
+    f = b.frame(parent, f"button/{label}", h=30, w=w, sh=None if w else "hug",
+                fill="control_accent" if primary else (None if ghost else "button_bg"),
                 stroke=None if primary or ghost else "border", radius="r", layout="horizontal",
                 pad=[0, 14, 0, 14], gap=6, cross="center", main="center")
     if icon:
@@ -815,12 +823,12 @@ def button(b: B, parent, label, primary=False, ghost=False, icon=None, w=None):
     return f
 
 
-def dialog_footer(b: B, dlg, left=("Test Connection…",), right=(("< Back", False), ("Next >", False),
-                                                                    ("Finish", True), ("Cancel", False))):
-    ft = b.frame(dlg, "footer", sh="fill", h=56, stroke="border", sides="t", layout="horizontal",
+def dialog_footer(b: B, dlg, left=("Test Connection ...",), right=(("< Back", False), ("Next >", False),
+                                                                      ("Cancel", False), ("Finish", True))):
+    ft = b.frame(dlg, "footer", sh="fill", h=56, stroke="section_border", sides="t", layout="horizontal",
                  pad=[0, 20, 0, 20], gap=8, cross="center")
     for l in left:
-        button(b, ft, l, icon="link")
+        button(b, ft, l)
     b.frame(ft, "spacer", h=1, sh="fill")
     for l, p in right:
         button(b, ft, l, primary=p)
@@ -832,36 +840,41 @@ ENGINE_TILES = [("PostgreSQL", "pg", "SQL", True), ("MySQL", "my", "SQL", False)
                 ("Oracle", "or", "SQL", False)]
 
 
+def vertical_tabs(b: B, parent, entries, selected, w):
+    """DBeaver's vertical tabs: the wizard's categories and the sections of the table editor."""
+    for name, icon in entries:
+        on = name == selected
+        r = b.frame(parent, name, w=w, h=26, fill="panel" if on else "section_bg", stroke="section_border",
+                    sides="tb" if on else "rb", layout="horizontal", pad=[0, 5, 0, 5], gap=6, cross="center")
+        b.icon(r, icon, color="accent" if on else "icon")
+        b.text(r, name, size=13, weight=W_SEMI if on else W_REG)
+
+
 def connection_picker(b: B, mode, x, y):
-    outer, dlg = scrim_dialog(b, mode, x, y, f"New connection 1 · engine — {mode}", 920, 640)
-    dialog_header(b, dlg, "Connect to a database", "Select the database engine for the new connection")
-    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="horizontal")
-    cats = b.frame(body, "categories", w=180, sv="fill", fill="app_bg", stroke="border", sides="r",
-                   layout="vertical", pad=[8, 6, 8, 6], gap=2)
-    for c, on in [("All", True), ("Popular", False), ("SQL", False), ("Analytical", False), ("Embedded", False),
-                  ("NoSQL", False)]:
-        r = b.frame(cats, c, h=28, sh="fill", fill="selection" if on else None, radius="r",
-                    layout="horizontal", pad=[0, 10, 0, 10], cross="center")
-        b.text(r, c, size=12.5, weight=W_SEMI if on else W_REG, color="text" if on else "text_secondary")
-    main = b.frame(body, "engines", sh="fill", sv="fill", layout="vertical", pad=16, gap=14)
-    s = b.frame(main, "search", sh="fill", h=30, fill="input_bg", stroke="focus", radius="r",
-                layout="horizontal", pad=[0, 10, 0, 10], gap=8, cross="center")
-    b.icon(s, "search", color="text_muted")
-    b.text(s, "Type to filter engines…", size=12.5, color="text_muted")
-    grid = b.frame(main, "engine grid", sh="fill", sv="hug", layout="horizontal", gap=12, wrap=True)
-    b.cmd("node.set", {"ids": [{"$ref": grid}], "props": {"crossGap": 12}})
-    for name, kind, cat, sel in ENGINE_TILES:
-        t = b.frame(grid, f"engine/{name}", w=164, h=112, fill="selection" if sel else "elevated",
-                    stroke="focus" if sel else "border", radius=6, layout="vertical", pad=14, gap=8,
-                    main="center", cross="center")
-        engine_badge(b, t, kind, size=36)
-        b.text(t, name, size=13, weight=W_SEMI)
-        b.text(t, cat, size=11, color="text_muted")
-    note = b.frame(main, "driver note", sh="fill", h=36, fill="app_bg", radius="r", layout="horizontal",
-                   pad=[0, 12, 0, 12], gap=8, cross="center")
-    b.icon(note, "check", color="success")
-    b.text(note, "PostgreSQL driver (sqlx 0.8) is bundled — no download needed.", size=12, color="text_secondary")
-    dialog_footer(b, dlg)
+    """references: light-06-connect-select-driver. A click selects, a double-click, Enter or "Next >" goes on; the arrow
+    keys move the selection, also while the filter has the keyboard. What "Next >" opens is always on screen: another
+    category or filter selects its first database. "No matching databases" in the middle when there is none.
+    Not built: Timeseries / NoSQL … categories without an engine here, sorting, the links below the list."""
+    outer, dlg = scrim_dialog(b, mode, x, y, f"New connection 1 · engine — {mode}", 760, 560)
+    dialog_header(b, dlg, "Select your database", "Create a new database connection. Select your database from the list below.")
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=[12, 18, 0, 18], gap=10)
+    top = b.frame(body, "filter row", sh="fill", h=30, layout="horizontal", pad=[0, 36, 0, 167], cross="center")
+    s = b.frame(top, "filter", sh="fill", h=30, fill="input_bg", stroke="control_accent", radius="r", layout="horizontal",
+                pad=[0, 8, 0, 8], cross="center")
+    b.text(s, "Type part of database/driver name to filter", size=13, color="text_muted")
+    row = b.frame(body, "categories and databases", sh="fill", sv="fill", layout="horizontal")
+    cats = b.frame(row, "categories", w=163, sv="fill", layout="vertical", pad=[16, 0, 0, 0])
+    vertical_tabs(b, cats, [("All", "database"), ("Popular", "database"), ("SQL", "folder"), ("Analytical", "folder"),
+                            ("Embedded", "folder")], "All", 163)
+    grid = b.frame(row, "databases", sh="fill", sv="fill", fill="panel", stroke="section_border", sides="l",
+                   layout="horizontal", pad=11, gap=6, wrap=True)
+    b.cmd("node.set", {"ids": [{"$ref": grid}], "props": {"crossGap": 6}})
+    for name, kind, _, sel in ENGINE_TILES:
+        t = b.frame(grid, f"engine/{name}", w=98, h=106, fill="tree_selection" if sel else None, radius="r",
+                    layout="vertical", pad=[9, 4, 9, 4], gap=10, cross="center")
+        engine_badge(b, t, kind, size=56)
+        b.text(t, name, size=12, color="tree_selection_text" if sel else "text")
+    dialog_footer(b, dlg, left=())
     return outer
 
 
@@ -876,7 +889,7 @@ def field(b: B, parent, label, value, w=None, sh="fill", mono=False, placeholder
 
 def checkbox(b: B, parent, label, on=True):
     r = b.frame(parent, f"check/{label}", sh="hug", h=20, layout="horizontal", gap=8, cross="center")
-    box = b.frame(r, "box", w=14, h=14, fill="accent" if on else "input_bg", stroke=None if on else "border",
+    box = b.frame(r, "box", w=16, h=16, fill="control_accent" if on else "input_bg", stroke=None if on else "input_border",
                   radius=3, layout="horizontal", main="center", cross="center")
     if on:
         b.icon(box, "check", color="on_accent", size=16)
@@ -1118,33 +1131,41 @@ def oracle_settings(b: B, mode, x, y, kind="Basic"):
 
 def connection_settings(b: B, mode, x, y, tab="Main"):
     outer, dlg = scrim_dialog(b, mode, x, y, f"New connection 2 · {tab} — {mode}", 920, 640)
-    dialog_header(b, dlg, "Connection settings — PostgreSQL", "prod-postgres · 10.0.4.12")
-    tabs_strip(b, dlg, [(t, t == tab) for t in ("Main", "SSH", "SSL", "Driver properties", "Initialization")],
+    # a saved connection: "Settings of “prod-postgres”", and "Cancel" / "Save" instead of the wizard's buttons
+    dialog_header(b, dlg, "PostgreSQL", "Connection settings", badge="pg")
+    tabs_strip(b, dlg, [(t, t == tab) for t in ("Main", "SSH", "SSL")],
                h=34, name="settings tabs", fill="panel")
-    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=20, gap=16)
+    body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=18, gap=8)
     if tab == "Main":
-        b.text(body, "Server", size=12, weight=W_SEMI, color="accent", upper=True, spacing=0.6)
-        r = b.frame(body, "r1", sh="fill", sv="hug", layout="horizontal", gap=12)
-        field(b, r, "Host", "10.0.4.12", mono=True)
-        field(b, r, "Port", "5432", w=110, mono=True)
-        r = b.frame(body, "r2", sh="fill", sv="hug", layout="horizontal", gap=12)
-        field(b, r, "Database", "shop", mono=True)
-        field(b, r, "Connection name", "prod-postgres")
-        b.text(body, "Authentication", size=12, weight=W_SEMI, color="accent", upper=True, spacing=0.6)
-        r = b.frame(body, "r3", sh="fill", sv="hug", layout="horizontal", gap=12)
-        field(b, r, "Username", "app_readonly", mono=True)
-        field(b, r, "Password", "••••••••••••", focus=True)
-        r = b.frame(body, "r4", sh="fill", sv="hug", layout="horizontal", gap=24)
-        checkbox(b, r, "Save password in OS keychain", True)
-        checkbox(b, r, "Show all databases", False)
-        r = b.frame(body, "r5", sh="fill", sv="hug", layout="horizontal", gap=12, cross="center")
-        field(b, r, "Connection type", "Production  ▾", w=180)  # Development / Test / Production; Production ticks read-only
+        # reference: light-08-connect-settings. An empty name is filled in: "PostgreSQL@localhost", or the name of the file;
+        # a second one with the same name gets " 2". Production ticks "Read-only connection".
+        def line(label):
+            r = b.frame(body, f"row/{label}", sh="fill", h=30, layout="horizontal", gap=8, cross="center")
+            b.text(b.frame(r, "label", w=150, h=30, layout="horizontal", cross="center"), label, size=13)
+            return r
+
+        def box(parent, value, w=None, focus=False, placeholder=False):
+            i = b.frame(parent, "input", w=w, sh=None if w else "fill", h=30, fill="input_bg",
+                        stroke="control_accent" if focus else "input_border", radius="r", layout="horizontal",
+                        pad=[0, 8, 0, 8], cross="center")
+            b.text(i, value, size=13, color="text_muted" if placeholder else "text")
+
+        b.text(body, "Server", size=12, weight=W_SEMI)
+        r = line("Host:")
+        box(r, "10.0.4.12")
+        b.text(r, "Port:", size=13)
+        box(r, "5432", w=112)
+        box(line("Database:"), "shop")
+        b.text(body, "Authentication", size=12, weight=W_SEMI)
+        box(line("Username:"), "app_readonly", w=296)
+        r = line("Password:")
+        box(r, "••••••••••••", w=296, focus=True)
+        b.text(r, "Saved in the OS keychain · never written to connections.toml", size=12, color="text_muted")
+        b.text(body, "Connection details", size=12, weight=W_SEMI)
+        r = line("Connection type:")
+        button(b, r, "Production  ▾", w=168)
         checkbox(b, r, "Read-only connection", True)
-        url = b.frame(body, "url", sh="fill", h=30, fill="app_bg", radius="r", layout="horizontal",
-                      pad=[0, 10, 0, 10], gap=8, cross="center")
-        b.text(url, "URL", size=11, weight=W_BOLD, color="text_muted")
-        b.text(url, "postgres://app_readonly@10.0.4.12:5432/shop?sslmode=verify-full", size=12, mono=True,
-               color="text_secondary")
+        box(line("Connection name:"), "PostgreSQL@10.0.4.12", placeholder=True)
     elif tab == "SSH":
         # reference: light-17-connect-ssh-tab, light-18-connect-ssh-auth-methods. "+ SSH" at the right of the tab row
         # adds this tab, the x on the tab removes it. Password shows one "Password" field instead of the key fields, Agent
@@ -1190,6 +1211,17 @@ COLUMNS = [
 ]
 
 
+def type_mark(b: B, parent, type_name, key=False):
+    """DBeaver's column marks: "123" numbers, "AZ" text, a small key on primary keys."""
+    number = type_name.startswith(("int", "numeric", "float", "serial", "bigint", "decimal"))
+    m = b.frame(parent, "type mark", w=20, h=14, clip=False)
+    b.text(m, "123" if number else "AZ", size=9, color="accent", x=0, y=1)
+    if key:
+        k = b.icon(m, "key", color="icon_function", size=8)
+        b.cmd("node.set", {"ids": [{"$ref": k}], "props": {"x": 12, "y": 6}})
+    return m
+
+
 def table_editor(b: B, mode, x, y, section="Columns"):
     """references: light-02-table-editor, light-03-table-ddl, light-04-table-indexes. "Data" holds the results grid of the
     SQL editor, "Diagram" the ER diagram with this table selected. New rows have the colour of changed cells, deleted
@@ -1215,8 +1247,8 @@ def table_editor(b: B, mode, x, y, section="Columns"):
     for name, icon in (("Columns", "column"), ("Keys", "key"), ("Foreign Keys", "folder"), ("Indexes", "folder"),
                        ("References", "folder"), ("DDL", "text")):
         on = name == section
-        r = b.frame(left, name, sh="fill", h=26, fill=None if on else "app_bg", stroke="border", sides="b",
-                    layout="horizontal", pad=[0, 4, 0, 4], gap=6, cross="center")
+        r = b.frame(left, name, sh="fill", h=26, fill="panel" if on else "section_bg", stroke="section_border",
+                    sides="tb" if on else "rb", layout="horizontal", pad=[0, 4, 0, 4], gap=6, cross="center")
         b.icon(r, icon, color="accent" if on else "icon")
         b.text(r, name, size=13, weight=W_SEMI if on else W_REG)
     if section == "DDL":
@@ -1234,7 +1266,11 @@ def table_editor(b: B, mode, x, y, section="Columns"):
             for (cn, w), v in zip(heads, (n, str(i + 1), typ, "[v]" if nn else "[ ]", dflt)):
                 c = b.frame(r, cn, w=w, h=25, layout="horizontal", pad=[0, 5, 0, 5], gap=5, cross="center")
                 if cn == "Column Name":
-                    b.icon(c, "key" if key == "PK" else "column", color="accent")
+                    type_mark(b, c, typ, key == "PK")
+                if cn == "#":
+                    b.frame(c, "right-aligned", h=1, sh="fill")
+                elif cn == "Not Null":
+                    b.cmd("node.set", {"ids": [{"$ref": c}], "props": {"mainAlign": "center"}})
                 b.text(c, v, size=13)
     tools = b.frame(center, "object toolbar", sh="fill", h=33, fill="app_bg", stroke="border", sides="t",
                     layout="horizontal", pad=[0, 6, 0, 6], gap=12, cross="center")
@@ -1321,7 +1357,8 @@ def er_menus(b: B, mode, x, y):
     """Context menus of the diagram: on the background, on a table, on a table's "Delete" submenus. Off on read-only
     connections. Nothing reaches the database from here: changes are collected and "Generate SQL" opens their script in an
     SQL editor. "Create New Foreign Key" is off for existing tables of SQLite and DuckDB, which can't add one."""
-    root = b.frame(None, f"ER diagram menus — {mode}", w=760, h=260, x=x, y=y, fill="editor_bg", mode=mode)
+    root = b.frame(None, f"ER diagram menus — {mode}", w=760, h=260, x=x, y=y, fill="editor_bg")
+    b.set_mode(root, mode)
     menus = (("Background", ("Create New Table",)),
              ("Table", ("Open table", "-", "Create New Column", "Create New Foreign Key", "-", "Delete Column  ▸",
                         "Delete Foreign Key  ▸", "Delete Table")),
@@ -1336,6 +1373,23 @@ def er_menus(b: B, mode, x, y):
             r = b.frame(m, item, sh="fill", h=24, layout="horizontal", pad=[0, 10, 0, 10], cross="center")
             b.text(r, item, size=12.5)
     return root
+
+
+def theme_menu(b: B, mode, x, y):
+    """Window ▸ Appearance, and the same list in the "Theme:" box of the preferences: DBeaver's two themes, a line, ours."""
+    m = b.frame(None, f"Theme menu — {mode}", w=210, x=x, y=y, fill="menu_bg", stroke="border", radius="r", layout="vertical",
+                sv="hug", pad=4)
+    b.set_mode(m, mode)
+    for name in ALL_MODES:
+        if name == OWN_MODES[0]:
+            b.frame(m, "separator", sh="fill", h=1, fill="border")
+        r = b.frame(m, name, sh="fill", h=24, layout="horizontal", pad=[0, 10, 0, 10], gap=6, cross="center")
+        if name == mode:
+            b.icon(r, "check")
+        else:
+            b.frame(r, "no mark", w=16, h=16)
+        b.text(r, name, size=12.5)
+    return m
 
 
 def er_form_dialog(b: B, mode, x, y, kind="Table"):
@@ -1371,30 +1425,33 @@ def er_form_dialog(b: B, mode, x, y, kind="Table"):
 
 
 def er_diagram(b: B, mode, x, y, changes=0):
-    """With pending changes the toolbar has their number, "Revert" and "Generate SQL"; changed tables have a header in
-    the colour of changed cells."""
+    """reference: light-05-er-diagram. The header of the selected table is orange, its relations are drawn stronger; the
+    primary key has a compartment of its own. Dragging moves a table or the canvas, the wheel scrolls, Ctrl+wheel zooms at
+    the pointer, a click on the percentage goes back to 100%. "Generate SQL" and "Revert" are on with pending changes, whose
+    number is shown at the right; changed tables have a header in the colour of changed cells."""
     root, body = shell(b, None, f"ER diagram — shop.public — {mode}", mode, x, y, pending=0, manual=False)
     navigator(b, body)
     center = b.frame(body, "Editor area", sh="fill", sv="fill", layout="vertical", fill="editor_bg")
     tabs_strip(b, center, [("Script-1.sql", False, "file"), ("shop.public", True, "schema", "ER diagram")],
                name="Editor tabs")
-    tb = b.frame(center, "diagram toolbar", sh="fill", h=36, fill="panel", stroke="border", sides="b",
-                 layout="horizontal", pad=[0, 10, 0, 10], gap=6, cross="center")
-    for ic in ("search", "plus", "collapse", "refresh"):
-        bt = b.frame(tb, ic, w=26, h=26, layout="horizontal", main="center", cross="center", radius="r")
-        b.icon(bt, ic)
-    b.text(tb, "100%", size=12, color="text_secondary")
+    canvas = b.frame(center, "canvas", sh="fill", sv="fill", fill="editor_bg")
+    tb = b.frame(center, "diagram toolbar", sh="fill", h=33, fill="app_bg", stroke="section_border", sides="t",
+                 layout="horizontal", pad=[0, 10, 0, 6], gap=12, cross="center")
+    for ic, label, on in (("refresh", "Refresh", True), ("save", "Generate SQL", changes), ("undo", "Revert", changes),
+                          ("schema", "Auto layout", True)):
+        b.icon(tb, ic, color="accent" if on else "icon_secondary")
+        b.text(tb, label, size=13, color="text" if on else "text_muted")
+    zoom = b.frame(tb, "zoom", w=64, h=26, fill="input_bg", stroke="input_border", radius="r", layout="horizontal",
+                   main="center", cross="center")
+    b.text(zoom, "100%", size=13)
+    b.icon(tb, "plus", color="accent")
+    b.icon(tb, "minus", color="accent")
     b.frame(tb, "spacer", h=1, sh="fill")
-    b.text(tb, "12 tables · 11 relations · auto layout", size=12, color="text_muted")
-    if changes:
-        b.text(tb, f"{changes} changes", size=12)
-        button(b, tb, "Revert")
-        button(b, tb, "Generate SQL", primary=True)
-    canvas = b.frame(center, "canvas", sh="fill", sv="fill", fill="app_bg")
-    TW = 240
+    b.text(tb, (f"{changes} changes · " if changes else "") + "10 objects · 9 relations", size=12, color="text_secondary")
+    TW, HEAD, ROW = 200, 24, 20
     pos = {}
     for name, (tx, ty, cols) in ER_TABLES.items():
-        pos[name] = (tx, ty, 34 + 24 * len(cols))
+        pos[name] = (tx, ty, HEAD + 8 + ROW * len(cols))
     for a, c in ER_LINKS:
         ax, ay, ah = pos[a]
         cx, cy, ch = pos[c]
@@ -1403,34 +1460,33 @@ def er_diagram(b: B, mode, x, y, changes=0):
         if ax == cx:
             x1, y1, x2, y2 = ax + 40, ay, cx + 40, cy + ch
         mx = (x1 + x2) / 2
-        path = f"M{x1} {y1} C{mx} {y1} {mx} {y2} {x2} {y2}"
+        path = f"M{x1} {y1} H{mx} V{y2} H{x2}"  # right angles
+        active = "orders" in (a, c)
         b.cmd("node.create", {"type": "vector", "name": f"{a}→{c}", "path": path, "x": 0,
                               "y": 0, "parent": {"$ref": canvas}, "select": False,
-                              "props": {"fill": "none", "stroke": {"$var": "focus" if "orders" in (a, c) else "border"},
-                                        "strokeWeight": 1.5}})
+                              "props": {"fill": "none", "stroke": {"$var": "er_border" if active else "er_line"},
+                                        "strokeWeight": 2 if active else 1}})
+        b.ellipse(canvas, 9, "er_border" if active else "er_dot", x=x1 - 4, y=y1 - 4, name="relation end")
     for name, (tx, ty, cols) in ER_TABLES.items():
         sel = name == "orders"
-        t = b.frame(canvas, f"table/{name}", w=TW, x=tx, y=ty, fill="panel", stroke="focus" if sel else "border",
-                    radius="r", layout="vertical", sv="hug")
-        if sel:
-            b.cmd("node.set", {"ids": [{"$ref": t}], "props": {"strokeWeight": 2}})
-        hd = b.frame(t, "hd", sh="fill", h=34, stroke="border",
-                     fill="pending" if changes and name == "payments" else "selection" if sel else "grid_header",
-                     sides="b", layout="horizontal", pad=[0, 10, 0, 10], gap=8, cross="center")
-        b.icon(hd, "table", color="icon_table")
-        b.text(hd, name, size=12.5, weight=W_SEMI)
-        for c in cols:
-            parts = c.split()
-            r = b.frame(t, parts[0], sh="fill", h=24, layout="horizontal", pad=[0, 10, 0, 10], gap=6,
-                        cross="center")
-            if "PK" in parts:
-                b.icon(r, "key", color="accent")
-            elif "FK" in parts:
-                b.icon(r, "link", color="icon_index")
-            else:
-                b.frame(r, "i", w=16, h=16)
-            b.text(r, parts[0], size=12, mono=True, sh="fill")
-            b.text(r, parts[1], size=11, mono=True, color="text_muted")
+        t = b.frame(canvas, f"table/{name}", w=TW, x=tx, y=ty, fill="er_body", stroke="er_border", layout="vertical", sv="hug")
+        b.cmd("node.set", {"ids": [{"$ref": t}], "props": {"strokeWeight": 2}})
+        edited = changes and name == "payments"
+        ink = "text" if edited else "er_head_text"
+        hd = b.frame(t, "hd", sh="fill", h=HEAD, stroke="er_border", sides="b",
+                     fill="er_head_main" if sel else "pending" if edited else "er_head",
+                     layout="horizontal", pad=[0, 10, 0, 10], gap=6, main="center", cross="center")
+        b.icon(hd, "table", color=ink if sel else "icon_table", size=14)
+        b.text(hd, name, size=12, color=ink)
+        for group in ([c for c in cols if "PK" in c.split()], [c for c in cols if "PK" not in c.split()]):
+            keys = bool(group) and "PK" in group[0].split()
+            part = b.frame(t, "key" if keys else "columns", sh="fill", sv="hug", layout="vertical", pad=[2, 0, 2, 0],
+                           stroke="er_border" if keys else None, sides="b" if keys else None)
+            for c in group:
+                parts = c.split()
+                r = b.frame(part, parts[0], sh="fill", h=ROW, layout="horizontal", pad=[0, 6, 0, 4], gap=4, cross="center")
+                type_mark(b, r, parts[1], keys)
+                b.text(r, parts[0], size=12, weight=W_SEMI if keys else W_REG)
     finish(b, root, left=("prod-postgres", "shop.public", "Selected: orders · 7 columns · 3 FKs"),
            items_right=("RBeaver 0.1.0",))
     return root
@@ -1570,10 +1626,10 @@ def welcome(b: B, mode, x, y):
 def design_system(b: B, tokens):
     root = b.frame(None, "Design tokens", w=1600, x=0, y=0, fill="#FFFFFF", layout="vertical", pad=48, gap=28, sv="hug")
     b.text(root, "RBeaver — design tokens", size=36, weight=W_BOLD, color="#1E2327")
-    b.text(root, "Variables collection “RBeaver” · modes Light / Dark · generated from docs/VISION.md",
+    b.text(root, f"Variables collection “RBeaver” · modes {' / '.join(ALL_MODES)} · generated from docs/VISION.md",
            size=15, color="#5E6772")
     cols = b.frame(root, "modes", sh="fill", sv="hug", layout="horizontal", gap=24)
-    for m in MODES:
+    for m in ALL_MODES:
         col = b.frame(cols, f"mode/{m}", sh="fill", sv="hug", fill="app_bg", stroke="border", radius=8,
                       layout="vertical", pad=20, gap=4)
         b.set_mode(col, m)
@@ -1913,6 +1969,10 @@ def dbv_results(b, parent, x, y):
             else:
                 dbv_t(b, rr, v, cx + 4, 9.5, size=12)
             cx += cw
+    # always there when the rows or columns don't fit; the vertical one stays at the right edge while columns scroll
+    for name, bx, by, bw, bh, tw, th in (("vertical", 629, 22, 11, 332, 7, 60), ("horizontal", 0, 354, 629, 11, 330, 7)):
+        track = dbv_box(b, grid, f"Scroll bar — {name}", bx, by, bw, bh, fill="scroll_track")
+        b.rect(track, tw, th, "scroll_thumb", x=2, y=2, radius=4, name="thumb")
     # value panel + panels strip
     vp = dbv_box(b, res, "Value panel", 668, 55, 288, 365, fill="editor_chrome")
     vtab = dbv_box(b, vp, "Value tab", 0, 4, 85, 30, fill="tab_active", stroke="border")
@@ -2006,6 +2066,37 @@ def dbv_ai_chat(b, root):
     dbv_t(b, st, "Claude Opus 5.6", 70, 969, size=12)
 
 
+def dbv_states(b, mode, x, y):
+    """What the workspace's parts look like while they are used.
+    Hover: rows of trees, toolbar buttons and tabs get "hover". Keyboard, in trees: up / down, left / right close and open,
+    Enter opens. In the grid: arrows, Page Up / Down, Home / End (Ctrl: first / last row), Enter or F2 edits, Ctrl+C copies;
+    the grid scrolls after the selected cell, which has a ring in the text colour.
+    Messages: bottom right; one about something that worked goes away after 8 s (not while the pointer is on it), an error
+    stays until it is dismissed."""
+    root = b.frame(None, f"States — {mode}", w=1100, h=420, x=x, y=y, fill="app_bg")
+    b.set_mode(root, mode)
+    nav = dbv_box(b, root, "Connections — no match", 20, 20, 480, 160, fill="panel", stroke="border")
+    flt = dbv_box(b, nav, "Filter", 2, 4, 398, 28, fill="input_bg", stroke="control_accent")
+    dbv_t(b, flt, "invoices", 14, 14)
+    dbv_icon(b, flt, "close", 376, 7, "icon", size=14)
+    dbv_t(b, nav, "Nothing matches “invoices”", 150, 70, color="text_secondary")
+    tree = dbv_box(b, root, "Tree — hover and selection", 20, 200, 480, 80, fill="panel", stroke="border")
+    dbv_tree_row(b, tree, 2, 2, "customers", "table", "icon_table", "closed", selected=True)
+    hover = dbv_box(b, tree, "hover", 1, 27, 477, 25, fill="hover")
+    dbv_icon(b, hover, "table", 57, 4, "icon_table")
+    dbv_t(b, hover, "orders", 75, 12.5)
+    st = dbv_box(b, root, "Status line — the navigator has the keyboard", 20, 300, 480, 32, fill="status_bg", stroke="border")
+    dbv_t(b, st, "Table: customers", 10, 16, color="status_text")
+    for i, (icon, color, text) in enumerate((("check", "success", "Saved 3 row changes"),
+                                             ("problems", "danger", "Couldn't save: the disk is full"))):
+        m = dbv_box(b, root, f"Message — {text}", 540, 20 + i * 60, 340, 40, fill="elevated", stroke="section_border")
+        b.rect(m, 3, 40, color, x=0, y=0, name="bar")
+        dbv_icon(b, m, icon, 14, 12, color)
+        dbv_t(b, m, text, 40, 20)
+        dbv_icon(b, m, "close", 314, 13, "text_muted", size=14)
+    return root
+
+
 def dbv_workspace(b, mode, x, y):
     """The main window exactly as DBeaver 26.3 (reference: light-01 / dark-01)."""
     root = b.frame(None, f"Workspace — {mode}", w=1920, h=1080, x=x, y=y, fill="app_bg")
@@ -2072,11 +2163,11 @@ def splash(b, tokens, x, y):
 
 def build(tokens) -> list[dict]:
     b = B()
-    b.cmd("variable.createCollection", {"name": COLL, "modes": MODES})
+    b.cmd("variable.createCollection", {"name": COLL, "modes": ALL_MODES})
     for key, vals in tokens.items():
         if key == "radius":
             b.cmd("variable.create", {"collection": COLL, "name": key, "type": "number",
-                                      "values": {m: float(vals[m]) for m in MODES}})
+                                      "values": {m: float(vals[m]) for m in ALL_MODES}})
         else:
             b.cmd("variable.create", {"collection": COLL, "name": key, "type": "color", "values": vals})
 
@@ -2100,8 +2191,9 @@ def build(tokens) -> list[dict]:
                                                                     "name": "App icon (assets/icon)"}})
 
     page("Workspace")
-    for i, m in enumerate(MODES):
+    for i, m in enumerate(ALL_MODES):
         dbv_workspace(b, m, i * STEP, 0)
+        dbv_states(b, m, i * STEP, 1080 + GAP)
     page("Connection dialog")
     connection_picker(b, "Light", 0, 0)
     connection_settings(b, "Light", STEP, 0, "Main")
@@ -2144,6 +2236,8 @@ def build(tokens) -> list[dict]:
     for i, m in enumerate(MODES):
         for j, p in enumerate(PREFS):
             preferences(b, m, i * STEP, j * (1080 + GAP), p)
+    for i, m in enumerate(ALL_MODES):
+        theme_menu(b, m, i * 260, len(PREFS) * (1080 + GAP))
     page("Welcome")
     welcome(b, "Light", 0, 0)
     welcome(b, "Dark", STEP, 0)

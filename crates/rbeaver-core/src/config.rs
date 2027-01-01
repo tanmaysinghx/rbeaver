@@ -81,7 +81,7 @@ pub struct ConnectionsFile {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// "light" | "dark" (DBeaver's two themes; old "pro"/"studio"/"classic" keys are mapped on load)
+    /// "light" | "dark" (DBeaver's) | "sand" | "ember" | "midnight" | "forest" (our own; old "pro"/"studio"/"classic" keys are mapped on load)
     pub theme: String,
     pub ui_font_size: f32,
     pub editor_font_size: f32,

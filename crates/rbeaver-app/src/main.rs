@@ -29,6 +29,7 @@ mod state;
 mod table;
 #[cfg(test)]
 mod tests;
+mod tree;
 mod update;
 mod workbench;
 mod worker;

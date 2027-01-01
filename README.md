@@ -75,6 +75,7 @@ keeps everything you already know, so there's nothing to relearn, and replaces w
 
 **Look and feel**
 - DBeaver's **Light** and **Dark** themes (Window ▸ Appearance).
+- Four themes of our own with the same layout: **Sand** (light), **Ember**, **Midnight** and **Forest** (dark).
 - Noto Sans / Noto Sans Mono, the fonts DBeaver renders with on a default Linux desktop.
 
 ## Install

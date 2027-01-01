@@ -13,7 +13,7 @@ Open **Window ▸ Preferences**. Changes take effect when you choose **Apply** o
 | Connections | The file with your [team's connections](connections.md#share-connections-with-a-team) |
 | Editors ▸ Data Editor | Rows fetched at a time, [hidden columns](safety.md#sensitive-columns) |
 | Editors ▸ SQL Editor | Font size of the editor and the grid |
-| User Interface ▸ Appearance | Light or Dark theme, font size of the window |
+| User Interface ▸ Appearance | Theme (Light and Dark are DBeaver's; Sand, Ember, Midnight and Forest are our own), font size of the window |
 | User Interface ▸ Confirmations | The question before [dangerous statements](safety.md#dangerous-statements) |
 | User Interface ▸ Keys | The list of shortcuts |
 

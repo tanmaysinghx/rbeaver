@@ -6,10 +6,10 @@ use rbeaver_core::compare::{self, Change, DataDiff, Side};
 use rbeaver_core::driver::TableInfo;
 use rbeaver_core::edit::{TableSource, find_table};
 use rbeaver_core::{Engine, ObjectKind, ObjectNode, QueryResult, mask};
-use rbeaver_ui::fonts;
 use rbeaver_ui::theme::Tokens;
+use rbeaver_ui::{fonts, widgets};
 
-use crate::dialogs::{Dialog, hairline, header, modal_frame};
+use crate::dialogs::{Dialog, footer, header, modal_frame};
 use crate::state::{Action, AppState};
 use crate::worker::Request;
 
@@ -217,7 +217,7 @@ pub fn script(s: &AppState, f: &CompareForm) -> Option<String> {
 fn combo(ui: &mut egui::Ui, id: (&str, usize), width: f32, now: &str, all: &[(String, String)]) -> Option<String> {
     let mut picked = None;
     let shown = all.iter().find(|a| a.0 == now).map_or("", |a| &a.1);
-    egui::ComboBox::from_id_salt(id).width(width).selected_text(shown).show_ui(ui, |ui| {
+    widgets::combo(id).width(width).selected_text(shown).show_ui(ui, |ui| {
         for (key, name) in all {
             if ui.selectable_label(key == now, name).clicked() && key != now {
                 picked = Some(key.clone());
@@ -281,7 +281,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState, f: &mut CompareForm, t: &Toke
         ui.add_space(8.0);
         ui.horizontal(|ui| {
             let ready = !f.running && (!f.data || f.sides.iter().all(|p| !p.table.is_empty()));
-            go = ui.add_enabled(ready, egui::Button::new("Compare").min_size(Vec2::new(84.0, 28.0))).clicked();
+            go = ui.add_enabled(ready, widgets::plain("Compare")).clicked();
             if f.running {
                 ui.spinner();
             }
@@ -303,8 +303,8 @@ pub fn show(ctx: &egui::Context, s: &mut AppState, f: &mut CompareForm, t: &Toke
                             ui.label(RichText::new(table).font(fonts::semibold(12.5)).color(t.text));
                         }
                         let color = if c.risky { t.danger } else { t.text };
-                        let tick = egui::Checkbox::new(on, RichText::new(&c.what).size(12.5).color(color));
-                        ui.add_enabled(!c.sql.is_empty(), tick);
+                        let text = RichText::new(&c.what).size(12.5).color(color);
+                        ui.add_enabled_ui(!c.sql.is_empty(), |ui| widgets::checkbox(ui, on, text));
                     }
                 });
                 ui.add_space(6.0);
@@ -320,7 +320,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState, f: &mut CompareForm, t: &Toke
                     diff.added, diff.changed, diff.removed, diff.same
                 ));
                 if diff.removed > 0 {
-                    ui.checkbox(delete, "Delete the rows that are only in the target");
+                    widgets::checkbox(ui, delete, "Delete the rows that are only in the target");
                 }
                 if !hidden.is_empty() {
                     let note = format!("Not compared, because sensitive columns are hidden: {}", hidden.join(", "));
@@ -329,22 +329,17 @@ pub fn show(ctx: &egui::Context, s: &mut AppState, f: &mut CompareForm, t: &Toke
             }
             None => {}
         }
-        ui.add_space(12.0);
-        hairline(ui, t.border);
-        ui.add_space(12.0);
+        footer(ui, t);
         // the row keeps its own height when the dialog gets shorter
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let sql = if f.running { None } else { script(s, f) };
-                let ok = egui::Button::new(RichText::new("Open script").color(t.on_accent).font(fonts::semibold(12.5)))
-                    .fill(t.accent)
-                    .stroke(egui::Stroke::NONE)
-                    .min_size(Vec2::new(92.0, 28.0));
+                let ok = widgets::primary("Open script");
                 if ui.add_enabled(sql.is_some(), ok).clicked() {
                     open = sql;
                 }
-                if ui.add(egui::Button::new("Cancel").min_size(Vec2::new(76.0, 28.0))).clicked() {
+                if ui.add(widgets::plain("Cancel")).clicked() {
                     keep = false;
                 }
             });

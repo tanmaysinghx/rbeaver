@@ -326,6 +326,7 @@ pub struct TableTab {
     pub data: Option<u64>,
 }
 
+#[derive(Default)]
 pub struct ErTab {
     pub conn: String,
     pub schema: Option<String>,
@@ -333,6 +334,8 @@ pub struct ErTab {
     /// Top-left corner of each table box, in diagram space.
     pub pos: HashMap<String, egui::Pos2>,
     pub pan: egui::Vec2,
+    /// 1.0 = 100 %.
+    pub zoom: f32,
     pub selected: Option<String>,
     /// Changes made in the diagram that aren't in the database yet.
     pub edits: Vec<ddl::Change>,
@@ -1347,6 +1350,7 @@ impl AppState {
             fks: None,
             pos: HashMap::new(),
             pan: egui::Vec2::ZERO,
+            zoom: 1.0,
             selected: None,
             edits: Vec::new(),
             new_at: egui::Pos2::ZERO,

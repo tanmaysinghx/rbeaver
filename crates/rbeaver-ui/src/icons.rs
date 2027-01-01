@@ -481,19 +481,20 @@ pub fn icon(ui: &mut Ui, icon: Icon, color: Color32, size: f32) -> Response {
 /// A flat toolbar button: icon, optional caption, hover background, tooltip.
 pub fn tool_button(ui: &mut Ui, ic: Icon, color: Color32, caption: Option<&str>, tooltip: &str, enabled: bool) -> Response {
     let t = crate::theme::tokens(ui.ctx());
-    let font = crate::fonts::mono(11.0);
-    let caption_galley = caption.map(|c| ui.painter().layout_no_wrap(c.to_owned(), font, t.text_muted));
-    let w = 30.0 + caption_galley.as_ref().map(|g| g.size().x + 6.0).unwrap_or(0.0) - if caption.is_some() { 4.0 } else { 0.0 };
+    let font = egui::FontId::proportional(crate::fonts::UI_SIZE);
+    let text = if enabled { t.text } else { t.text_muted };
+    let caption_galley = caption.map(|c| ui.painter().layout_no_wrap(c.to_owned(), font, text));
+    let w = caption_galley.as_ref().map_or(30.0, |g| g.size().x + 37.0);
     let (rect, resp) = ui.allocate_exact_size(Vec2::new(w, 28.0), if enabled { Sense::click() } else { Sense::hover() });
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, caption.unwrap_or(tooltip)));
     if resp.hovered() && enabled {
-        ui.painter().rect_filled(rect, t.radius, t.elevated);
+        ui.painter().rect_filled(rect, t.radius, t.hover);
     }
-    let color = if enabled { color } else { t.text_muted.gamma_multiply(0.6) };
+    let color = if enabled { color } else { t.icon_secondary };
     let ir = Rect::from_center_size(pos2(rect.left() + 15.0, rect.center().y), Vec2::splat(16.0));
     paint(ui.painter(), ir, ic, color);
     if let Some(g) = caption_galley {
-        ui.painter().galley(pos2(ir.right() + 6.0, rect.center().y - g.size().y / 2.0), g, t.text_muted);
+        ui.painter().galley(pos2(ir.right() + 6.0, rect.center().y - g.size().y / 2.0), g, text);
     }
     resp.on_hover_text(tooltip)
 }

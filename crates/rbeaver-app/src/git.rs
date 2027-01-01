@@ -5,10 +5,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use egui::{Align, Layout, RichText, ScrollArea, Vec2};
-use rbeaver_ui::fonts;
 use rbeaver_ui::theme::Tokens;
+use rbeaver_ui::{fonts, widgets};
 
-use crate::dialogs::{hairline, header, modal_frame};
+use crate::dialogs::{footer, header, modal_frame};
 use crate::state::{Action, AppState};
 
 /// Longest part of a diff that is shown.
@@ -225,7 +225,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState, f: &mut GitForm, t: &Tokens) 
         if !f.repo.exists() {
             ui.label("The Scripts folder isn't under version control yet.");
             ui.add_space(8.0);
-            if ui.add(egui::Button::new("Create Git repository").min_size(Vec2::new(150.0, 28.0))).clicked() {
+            if ui.add(widgets::plain("Create Git repository")).clicked() {
                 match f.repo.create() {
                     Ok(()) => f.load(),
                     Err(e) => f.error = Some(e),
@@ -249,7 +249,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState, f: &mut GitForm, t: &Tokens) 
                         }
                         for (i, (on, c)) in f.changed.iter_mut().enumerate() {
                             ui.horizontal(|ui| {
-                                ui.checkbox(on, "");
+                                widgets::checkbox(ui, on, "");
                                 let kind = match c.kind {
                                     'A' | '?' => "new",
                                     'D' => "deleted",
@@ -276,28 +276,20 @@ pub fn show(ctx: &egui::Context, s: &mut AppState, f: &mut GitForm, t: &Tokens) 
             if !f.history {
                 ui.add_space(8.0);
                 ui.label(RichText::new("Commit message").size(11.5).color(t.text_secondary));
-                ui.add(egui::TextEdit::multiline(&mut f.message).desired_rows(3).desired_width(f32::INFINITY));
+                widgets::text_edit(ui, egui::TextEdit::multiline(&mut f.message).desired_rows(3).desired_width(f32::INFINITY));
             }
         }
         if let Some(e) = &f.error {
             ui.add_space(6.0);
             ui.label(RichText::new(e.as_str()).color(t.danger));
         }
-        ui.add_space(12.0);
-        hairline(ui, t.border);
-        ui.add_space(12.0);
+        footer(ui, t);
         ui.horizontal(|ui| {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let main = |text: &str| {
-                    egui::Button::new(RichText::new(text).color(t.on_accent).font(fonts::semibold(12.5)))
-                        .fill(t.accent)
-                        .stroke(egui::Stroke::NONE)
-                        .min_size(Vec2::new(80.0, 28.0))
-                };
                 if f.repo.exists() && f.history {
                     if let (Some(file), Some(c)) = (f.file.clone(), f.commits.get(f.selected))
-                        && ui.add(main("Open this version")).clicked()
+                        && ui.add(widgets::primary("Open this version")).clicked()
                     {
                         match f.repo.version(&c.id, &file) {
                             Ok(sql) => {
@@ -311,7 +303,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState, f: &mut GitForm, t: &Tokens) 
                 } else if f.repo.exists() {
                     let files: Vec<String> = f.changed.iter().filter(|c| c.0).map(|c| c.1.file.clone()).collect();
                     let ready = !files.is_empty() && !f.message.trim().is_empty();
-                    if ui.add_enabled(ready, main("Commit")).clicked() {
+                    if ui.add_enabled(ready, widgets::primary("Commit")).clicked() {
                         match f.repo.commit(&files, f.message.trim()) {
                             Ok(()) => {
                                 let n = files.len();
@@ -322,7 +314,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState, f: &mut GitForm, t: &Tokens) 
                         }
                     }
                 }
-                if ui.add(egui::Button::new(if f.history { "Close" } else { "Cancel" }).min_size(Vec2::new(76.0, 28.0))).clicked() {
+                if ui.add(widgets::plain(if f.history { "Close" } else { "Cancel" })).clicked() {
                     keep = false;
                 }
             });

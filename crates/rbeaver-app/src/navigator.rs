@@ -4,13 +4,14 @@
 use egui::{Color32, Rect, RichText, Sense, Vec2, pos2};
 use rbeaver_core::{ConnectionConfig, ConnectionType, Engine, ObjectKind, ObjectNode};
 use rbeaver_ui::icons::{self, Icon};
-use rbeaver_ui::{Tokens, fonts, theme};
+use rbeaver_ui::{Tokens, fonts, theme, widgets};
 
 use crate::compare::{CompareForm, Place};
 use crate::dialogs::Dialog;
 use crate::fit::elided;
 use crate::mock_data::MockForm;
 use crate::state::{Action, AppState, ConnState};
+use crate::tree::{self, Step};
 
 /// DBeaver's tree metrics (measured from the 26.3 reference).
 const ROW_H: f32 = 25.0;
@@ -64,12 +65,9 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                icons::icon(ui, Icon::ChevronDown, t.text, 12.0);
+                // DBeaver's filter dialog doesn't exist here yet
+                icons::tool_button(ui, Icon::Filter, t.accent, None, "Filter settings", false);
                 let connected_only = s.expanded.contains("nav:connected-only");
-                let fresp = icons::tool_button(ui, Icon::Filter, t.accent, None, "Filter settings", true);
-                if fresp.clicked() {
-                    s.nav_filter.clear();
-                }
                 if icons::tool_button(ui, Icon::Plug, if connected_only { t.success } else { t.accent }, None, "Show connected only", true)
                     .clicked()
                 {
@@ -82,9 +80,19 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
                 let filter = egui::TextEdit::singleline(&mut s.nav_filter)
                     .id(egui::Id::new("nav-filter"))
                     .hint_text("Filter connections by name")
-                    .margin(egui::Margin::symmetric(8, 5))
                     .desired_width(f32::INFINITY);
-                ui.add(filter);
+                let margin = egui::Margin { left: 10, right: 26, top: 5, bottom: 5 };
+                let edit = widgets::text_edit_with(ui, filter, margin);
+                // the arrow keys go on from the filter into the tree
+                if edit.has_focus() && ui.input(|i| i.key_pressed(egui::Key::ArrowDown)) {
+                    tree::focus(&ctx, tree_id());
+                }
+                let clear = Rect::from_center_size(pos2(edit.rect.right() - 14.0, edit.rect.center().y), Vec2::splat(20.0));
+                if !s.nav_filter.is_empty()
+                    && crate::editor::icon_button(ui, clear, Icon::Close, t.text_muted, "Clear filter", true).clicked()
+                {
+                    s.nav_filter.clear();
+                }
             });
         });
     });
@@ -97,10 +105,10 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
             ui.label(RichText::new("No connections yet").font(fonts::semibold(13.0)));
             ui.label(RichText::new("Create one, or open the demo database.").size(12.0).color(t.text_secondary));
             ui.add_space(8.0);
-            if ui.button("New connection…").clicked() {
+            if ui.add(widgets::primary("New connection…")).clicked() {
                 s.dialog = Some(Dialog::new_connection());
             }
-            if ui.button("Open demo database").clicked() {
+            if ui.add(widgets::plain("Open demo database")).clicked() {
                 s.open_demo(&ctx, false);
             }
         });
@@ -108,6 +116,10 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
     }
 
     let filter = s.nav_filter.trim().to_lowercase();
+    let area = ui.available_rect_before_wrap();
+    tree::area(ui, tree_id(), area);
+    let reveal = tree::reveal(ui, tree_id());
+    let mut rows: Vec<tree::Row> = Vec::new();
     egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
         let connected_only = s.expanded.contains("nav:connected-only");
@@ -117,7 +129,18 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
             if connected_only && !matches!(state, Some(ConnState::Connected { .. })) {
                 continue;
             }
-            let open = s.expanded.contains(&key);
+            let tree = match state {
+                Some(ConnState::Connected { tree, .. }) => tree.as_slice(),
+                _ => &[],
+            };
+            let found = !filter.is_empty() && tree.iter().any(|n| matches_filter(n, &filter));
+            if !found && !c.name.to_lowercase().contains(&filter) {
+                continue;
+            }
+            // a connection found by its own name shows everything in it
+            let inside = if found { filter.as_str() } else { "" };
+            let open = found || s.expanded.contains(&key);
+            rows.push(tree::Row { key: key.clone(), depth: 0, open: Some(open) });
             let meta = match state {
                 Some(ConnState::Connecting) => "connecting…".to_string(),
                 Some(ConnState::Failed(_)) => "failed".to_string(),
@@ -133,9 +156,11 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
                 Lead::Engine(c.engine, matches!(state, Some(ConnState::Connected { .. }))),
                 &c.name,
                 &meta,
-                true,
                 s.nav_selected.as_deref() == Some(&key),
             );
+            if reveal && s.nav_selected.as_deref() == Some(&key) {
+                resp.scroll_to_me(None);
+            }
             if let Some(ConnState::Failed(e)) = state {
                 resp.clone().on_hover_text(e);
             }
@@ -148,26 +173,42 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
                 continue;
             }
             match state {
-                Some(ConnState::Connected { tree, .. }) => {
+                Some(ConnState::Connected { .. }) => {
                     for node in tree {
-                        node_rows(ui, t, s, &c, node, &key, None, 1, &filter, &mut actions);
+                        node_rows(ui, t, s, &c, node, &key, None, 1, inside, reveal, &mut rows, &mut actions);
                     }
                 }
                 Some(ConnState::Connecting) => {
-                    row(ui, t, &s.engine_icons, 1, None, Lead::None, "Loading…", "", false, false);
+                    row(ui, t, &s.engine_icons, 1, None, Lead::None, "Loading…", "", false);
                 }
                 Some(ConnState::Failed(e)) => {
-                    row(ui, t, &s.engine_icons, 1, None, Lead::Icon(Icon::Close, t.danger), e, "", false, false);
+                    row(ui, t, &s.engine_icons, 1, None, Lead::Icon(Icon::Close, t.danger), e, "", false);
                 }
                 None => {
-                    if row(ui, t, &s.engine_icons, 1, None, Lead::Icon(Icon::Plus, t.text_muted), "Connect…", "", false, false).clicked()
-                    {
+                    if row(ui, t, &s.engine_icons, 1, None, Lead::Icon(Icon::Plus, t.text_muted), "Connect…", "", false).clicked() {
                         actions.push(NavAction::Connect(key.clone()));
                     }
                 }
             }
         }
+        if rows.is_empty() {
+            ui.vertical_centered(|ui| {
+                ui.add_space(24.0);
+                let text =
+                    if filter.is_empty() { "No open connections".into() } else { format!("Nothing matches “{}”", s.nav_filter.trim()) };
+                ui.label(RichText::new(text).color(t.text_secondary));
+            });
+        }
     });
+    match tree::keys(ui, tree_id(), &rows, s.nav_selected.as_deref(), (area.height() / ROW_H) as usize) {
+        Some(Step::Select(k)) => actions.push(NavAction::Select(k)),
+        Some(Step::Toggle(k)) => actions.push(NavAction::Toggle(k)),
+        Some(Step::Open(k)) => match find(s, &k) {
+            Some((_, n)) if opens(n.kind) => open_selected(s),
+            _ => actions.push(NavAction::Toggle(k)),
+        },
+        None => {}
+    }
 
     for a in actions {
         match a {
@@ -179,7 +220,10 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState) {
                     s.expanded.insert(k);
                 }
             }
-            NavAction::Select(k) => s.nav_selected = Some(k),
+            NavAction::Select(k) => {
+                s.nav_selected = Some(k);
+                tree::focus(&ctx, tree_id());
+            }
             NavAction::Connect(k) => s.connect(&k, &ctx),
             NavAction::Disconnect(k) => s.disconnect(&k),
             NavAction::Refresh(k) => s.refresh(&k),
@@ -232,6 +276,7 @@ fn on_chevron(resp: &egui::Response, depth: usize) -> bool {
 
 fn conn_menu(resp: &egui::Response, c: &ConnectionConfig, connected: bool, has_team: bool, actions: &mut Vec<NavAction>) {
     resp.context_menu(|ui| {
+        widgets::menu(ui);
         if connected {
             if ui.button("Disconnect").clicked() {
                 actions.push(NavAction::Disconnect(c.id.clone()));
@@ -282,6 +327,8 @@ fn node_rows(
     schema: Option<&str>,
     depth: usize,
     filter: &str,
+    reveal: bool,
+    rows: &mut Vec<tree::Row>,
     actions: &mut Vec<NavAction>,
 ) {
     if !matches_filter(node, filter) {
@@ -307,10 +354,13 @@ fn node_rows(
         ),
     };
     let selected = s.nav_selected.as_deref() == Some(&key);
-    let resp =
-        row(ui, t, &s.engine_icons, depth, has_children.then_some(open), Lead::Icon(ic, color), &node.name, &node.meta, false, selected);
+    rows.push(tree::Row { key: key.clone(), depth, open: has_children.then_some(open) });
+    let resp = row(ui, t, &s.engine_icons, depth, has_children.then_some(open), Lead::Icon(ic, color), &node.name, &node.meta, selected);
+    if reveal && selected {
+        resp.scroll_to_me(None);
+    }
     // tables and routines open on double-click; only the chevron expands them (DBeaver)
-    let opens = matches!(node.kind, ObjectKind::Table | ObjectKind::View | ObjectKind::Function | ObjectKind::Trigger);
+    let opens = opens(node.kind);
     let opened = opens && resp.double_clicked() && !on_chevron(&resp, depth);
     handle_row(&resp, &key, depth, !opens, actions);
     if matches!(node.kind, ObjectKind::Table | ObjectKind::View) {
@@ -319,6 +369,7 @@ fn node_rows(
             actions.push(open_data());
         }
         resp.context_menu(|ui| {
+            widgets::menu(ui);
             if ui.add(egui::Button::new("Read data").shortcut_text("F4")).clicked() {
                 actions.push(open_data());
             }
@@ -355,6 +406,7 @@ fn node_rows(
             actions.push(open_routine());
         }
         resp.context_menu(|ui| {
+            widgets::menu(ui);
             let label = if node.kind == ObjectKind::Trigger { "Open trigger editor" } else { "Open SP / function editor" };
             if ui.add(egui::Button::new(label).shortcut_text("F4")).clicked() {
                 actions.push(open_routine());
@@ -367,6 +419,7 @@ fn node_rows(
     }
     if node.kind == ObjectKind::Schema {
         resp.context_menu(|ui| {
+            widgets::menu(ui);
             if ui.button("ER diagram").clicked() {
                 actions.push(NavAction::OpenEr { conn: c.id.clone(), schema: Some(node.name.clone()) });
             }
@@ -381,9 +434,19 @@ fn node_rows(
     if open && let Some(children) = &node.children {
         let schema = if node.kind == ObjectKind::Schema { Some(node.name.as_str()) } else { schema };
         for child in children {
-            node_rows(ui, t, s, c, child, &key, schema, depth + 1, filter, actions);
+            node_rows(ui, t, s, c, child, &key, schema, depth + 1, filter, reveal, rows, actions);
         }
     }
+}
+
+/// The keyboard focus of the tree.
+fn tree_id() -> egui::Id {
+    egui::Id::new("nav-tree")
+}
+
+/// Whether double-click and Enter open the object instead of expanding it.
+fn opens(kind: ObjectKind) -> bool {
+    matches!(kind, ObjectKind::Table | ObjectKind::View | ObjectKind::Function | ObjectKind::Trigger)
 }
 
 enum Lead {
@@ -405,7 +468,6 @@ fn row(
     lead: Lead,
     label: &str,
     meta: &str,
-    _strong: bool,
     selected: bool,
 ) -> egui::Response {
     let w = ui.available_width().max(200.0);
@@ -419,6 +481,8 @@ fn row(
     if selected {
         // DBeaver (GTK) selects the whole row
         p.rect_filled(rect, 0.0, t.tree_selection);
+    } else if resp.hovered() {
+        p.rect_filled(rect, 0.0, t.hover);
     }
     if let Some(o) = open {
         icons::paint(
@@ -439,12 +503,46 @@ fn row(
             x += 18.0;
         }
         Lead::Icon(ic, c) => {
-            icons::paint(&p, Rect::from_min_size(pos2(x, cy - 8.0), Vec2::splat(16.0)), ic, c);
+            icons::paint(&p, Rect::from_min_size(pos2(x, cy - 8.0), Vec2::splat(16.0)), ic, if selected { fg } else { c });
             x += 18.0;
         }
     }
     p.galley(pos2(x, cy - label_g.size().y / 2.0), label_g, fg);
     if meta.is_empty() { resp } else { resp.on_hover_text(meta) }
+}
+
+/// The object behind a tree key and the schema it is in.
+fn find<'a>(s: &'a AppState, key: &str) -> Option<(Option<String>, &'a ObjectNode)> {
+    let mut parts = key.split('/');
+    let mut nodes = s.tree_of(parts.next()?);
+    let (mut schema, mut found) = (None, None);
+    for part in parts {
+        let node = nodes.iter().find(|n| n.name == part)?;
+        if node.kind == ObjectKind::Schema {
+            schema = Some(node.name.clone());
+        }
+        nodes = node.children.as_deref().unwrap_or(&[]);
+        found = Some(node);
+    }
+    found.map(|n| (schema, n))
+}
+
+/// DBeaver's status line text for the selected object, such as "Table: orders".
+pub fn status_text(s: &AppState) -> Option<String> {
+    let (_, node) = find(s, s.nav_selected.as_deref()?)?;
+    let kind = match node.kind {
+        ObjectKind::Folder => return None,
+        ObjectKind::Database => "Database",
+        ObjectKind::Schema => "Schema",
+        ObjectKind::Table => "Table",
+        ObjectKind::View => "View",
+        ObjectKind::Index => "Index",
+        ObjectKind::Trigger => "Trigger",
+        ObjectKind::Function => "Function",
+        ObjectKind::Sequence => "Sequence",
+        ObjectKind::Column => "Column",
+    };
+    Some(format!("{kind}: {}", node.name))
 }
 
 pub fn open_selected(s: &mut AppState) {
@@ -455,24 +553,10 @@ pub fn open_selected(s: &mut AppState) {
         }
         return;
     }
-    let mut parts = key.split('/');
-    let Some(conn_id) = parts.next() else { return };
-    let path: Vec<&str> = parts.collect();
-    let mut schema: Option<String> = None;
-    let mut nodes = s.tree_of(conn_id);
-    let mut found: Option<&ObjectNode> = None;
-    for (i, seg) in path.iter().enumerate() {
-        let Some(node) = nodes.iter().find(|n| n.name == *seg) else { return };
-        if node.kind == ObjectKind::Schema {
-            schema = Some(node.name.clone());
-        }
-        if i + 1 == path.len() {
-            found = Some(node);
-        } else {
-            nodes = node.children.as_deref().unwrap_or(&[]);
-        }
-    }
-    if let Some(node) = found {
+    let conn_id = key.split('/').next().unwrap_or_default();
+    let found = find(s, &key);
+    let schema = found.as_ref().and_then(|(schema, _)| schema.clone());
+    if let Some((_, node)) = found {
         match node.kind {
             ObjectKind::Table | ObjectKind::View => {
                 let engine = s.engine_of(conn_id);

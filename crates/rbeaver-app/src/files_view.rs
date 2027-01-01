@@ -4,11 +4,12 @@
 
 use egui::{Align2, Rect, Sense, Stroke, Vec2, pos2};
 use rbeaver_ui::icons::{self, Icon};
-use rbeaver_ui::{Tokens, fonts, theme};
+use rbeaver_ui::{Tokens, fonts, theme, widgets};
 
 use crate::dialogs::Dialog;
 use crate::git::GitForm;
 use crate::state::{Action, AppState};
+use crate::tree::{self, Row, Step};
 
 const ROW_H: f32 = 25.0;
 const HEADER_H: f32 = 32.0;
@@ -43,6 +44,10 @@ fn tree_row(
     selected: bool,
 ) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), ROW_H), Sense::click());
+    if selected && ["files", "projects"].iter().any(|v| tree::reveal(ui, tree_id(v))) {
+        resp.scroll_to_me(None);
+    }
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::SelectableLabel, true, selected, name));
     let p = ui.painter_at(r);
     let font = egui::FontId::proportional(fonts::UI_SIZE);
     let fg = if selected { t.tree_selection_text } else { t.text };
@@ -50,6 +55,8 @@ fn tree_row(
     let g = p.layout_no_wrap(name.to_owned(), font.clone(), fg);
     if selected {
         p.rect_filled(r, 0.0, t.tree_selection);
+    } else if resp.hovered() {
+        p.rect_filled(r, 0.0, t.hover);
     }
     if let Some(o) = open {
         icons::paint(
@@ -60,10 +67,10 @@ fn tree_row(
         );
     }
     x += 18.0;
-    icons::paint(&p, Rect::from_min_size(pos2(x, r.center().y - 8.0), Vec2::splat(16.0)), icon, color);
+    icons::paint(&p, Rect::from_min_size(pos2(x, r.center().y - 8.0), Vec2::splat(16.0)), icon, if selected { fg } else { color });
     p.galley(pos2(x + 18.0, r.center().y - g.size().y / 2.0), g, fg);
     if !source.is_empty() {
-        p.text(pos2(r.left() + split + 5.0, r.center().y), Align2::LEFT_CENTER, source, font, t.text);
+        p.text(pos2(r.left() + split + 5.0, r.center().y), Align2::LEFT_CENTER, source, font, fg);
     }
     resp
 }
@@ -72,14 +79,15 @@ fn tree_row(
 const FOLDERS: [(&str, Icon); 4] =
     [("Bookmarks", Icon::Bookmark), ("Dashboards", Icon::Gauge), ("Diagrams", Icon::Diagram), ("Scripts", Icon::SqlScroll)];
 
-fn resource_folders(ui: &mut egui::Ui, s: &mut AppState, t: &Tokens, prefix: &str, depth: usize, split: f32) {
+fn resource_folders(ui: &mut egui::Ui, s: &mut AppState, t: &Tokens, prefix: &str, depth: usize, split: f32, rows: &mut Vec<Row>) {
     for (name, _badge) in FOLDERS {
         let key = format!("{prefix}/{name}");
         let open = s.expanded.contains(&key);
         let selected = s.nav_selected.as_deref() == Some(key.as_str());
+        rows.push(Row { key: key.clone(), depth, open: Some(open) });
         let resp = tree_row(ui, t, depth, Some(open), Icon::FolderFilled, t.icon_folder, name, "", split, selected);
         if resp.clicked() {
-            s.nav_selected = Some(key.clone());
+            select(ui, s, &key);
         }
         if resp.double_clicked()
             || (resp.clicked()
@@ -93,6 +101,7 @@ fn resource_folders(ui: &mut egui::Ui, s: &mut AppState, t: &Tokens, prefix: &st
         }
         if name == "Scripts" {
             resp.context_menu(|ui| {
+                widgets::menu(ui);
                 if ui.button("Commit…").clicked() {
                     git(s, false, None);
                 }
@@ -112,15 +121,17 @@ fn resource_folders(ui: &mut egui::Ui, s: &mut AppState, t: &Tokens, prefix: &st
                 let source = conn.as_deref().and_then(|c| s.connection(c)).map(|c| c.name.clone()).unwrap_or_default();
                 let fkey = format!("{key}/{}", f.name);
                 let selected = s.nav_selected.as_deref() == Some(fkey.as_str());
+                rows.push(Row { key: fkey.clone(), depth: depth + 1, open: None });
                 let resp =
                     tree_row(ui, t, depth + 1, None, Icon::SqlScroll, t.accent, &format!("{}.sql", f.name), &source, split, selected);
                 if resp.clicked() {
-                    s.nav_selected = Some(fkey.clone());
+                    select(ui, s, &fkey);
                 }
                 if resp.double_clicked() {
                     open_script(s, f.path.clone(), conn.clone());
                 }
                 resp.context_menu(|ui| {
+                    widgets::menu(ui);
                     if ui.button("Open").clicked() {
                         open_script(s, f.path.clone(), conn.clone());
                         ui.close();
@@ -134,6 +145,48 @@ fn resource_folders(ui: &mut egui::Ui, s: &mut AppState, t: &Tokens, prefix: &st
         }
     }
 }
+
+/// The keyboard focus of the tree whose keys start with `prefix`.
+fn tree_id(key: &str) -> egui::Id {
+    egui::Id::new(("files-tree", key.split('/').next()))
+}
+
+fn select(ui: &egui::Ui, s: &mut AppState, key: &str) {
+    s.nav_selected = Some(key.to_string());
+    tree::focus(ui.ctx(), tree_id(key));
+}
+
+/// Arrow keys and Enter, as in the navigator.
+fn keyboard(ui: &egui::Ui, s: &mut AppState, prefix: &str, rows: &[Row]) {
+    let page = (ui.clip_rect().height() / ROW_H) as usize;
+    match tree::keys(ui, tree_id(prefix), rows, s.nav_selected.as_deref(), page) {
+        Some(Step::Select(k)) => s.nav_selected = Some(k),
+        // the project is open unless it says otherwise
+        Some(Step::Toggle(k) | Step::Open(k)) if k == PROJECT => toggle(s, format!("{PROJECT}:collapsed")),
+        Some(Step::Toggle(k)) => toggle(s, k),
+        Some(Step::Open(k)) => {
+            let script = k.split_once("/Scripts/").and_then(|(_, name)| {
+                let store = s.scripts()?;
+                let file = store.list().into_iter().find(|f| f.name == name)?;
+                let conn = store.connection_of(&file.path);
+                Some((file.path, conn))
+            });
+            match script {
+                Some((path, conn)) => open_script(s, path, conn),
+                None => toggle(s, k),
+            }
+        }
+        None => {}
+    }
+}
+
+fn toggle(s: &mut AppState, key: String) {
+    if !s.expanded.remove(&key) {
+        s.expanded.insert(key);
+    }
+}
+
+const PROJECT: &str = "projects/General";
 
 /// Open the dialog for committing the scripts, or for their history.
 fn git(s: &mut AppState, history: bool, file: Option<String>) {
@@ -157,30 +210,35 @@ fn open_script(s: &mut AppState, path: std::path::PathBuf, conn: Option<String>)
 pub fn files(ui: &mut egui::Ui, s: &mut AppState) {
     let t = theme::tokens(ui.ctx());
     let split = columns_header(ui, t);
+    let mut rows = Vec::new();
+    tree::area(ui, tree_id("files"), ui.available_rect_before_wrap());
     egui::ScrollArea::vertical().id_salt("files-view").auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        resource_folders(ui, s, t, "files", 0, split);
+        resource_folders(ui, s, t, "files", 0, split, &mut rows);
     });
+    keyboard(ui, s, "files", &rows);
 }
 
 /// The "Projects" view: the General project with its resource folders.
 pub fn projects(ui: &mut egui::Ui, s: &mut AppState) {
     let t = theme::tokens(ui.ctx());
     let split = columns_header(ui, t);
+    let mut rows = Vec::new();
+    tree::area(ui, tree_id("projects"), ui.available_rect_before_wrap());
     egui::ScrollArea::vertical().id_salt("projects-view").auto_shrink([false, false]).show(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        let key = "projects/General".to_string();
-        let open = !s.expanded.contains("projects/General:collapsed");
-        let resp = tree_row(ui, t, 0, Some(open), Icon::Panels, t.accent, "General", "", split, false);
+        let closed = format!("{PROJECT}:collapsed");
+        let open = !s.expanded.contains(&closed);
+        rows.push(Row { key: PROJECT.into(), depth: 0, open: Some(open) });
+        let selected = s.nav_selected.as_deref() == Some(PROJECT);
+        let resp = tree_row(ui, t, 0, Some(open), Icon::Panels, t.accent, "General", "", split, selected);
         if resp.clicked() {
-            if open {
-                s.expanded.insert("projects/General:collapsed".into());
-            } else {
-                s.expanded.remove("projects/General:collapsed");
-            }
+            select(ui, s, PROJECT);
+            toggle(s, closed);
         }
         if open {
-            resource_folders(ui, s, t, &key, 1, split);
+            resource_folders(ui, s, t, PROJECT, 1, split, &mut rows);
         }
     });
+    keyboard(ui, s, "projects", &rows);
 }

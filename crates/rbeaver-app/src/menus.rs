@@ -150,6 +150,8 @@ pub fn menu_bar(ui: &mut egui::Ui, s: &mut AppState, wb: &mut Workbench) {
     let running = editor_id.and_then(|id| s.editors.get(&id)).is_some_and(|d| d.running);
     let tx = conn.as_deref().and_then(|c| s.tx.get(c)).copied().unwrap_or_default();
     egui::MenuBar::new().ui(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 0.0;
+        ui.spacing_mut().button_padding = Vec2::new(8.0, 4.0);
         top(ui, "File", 0, |ui| {
             sub(ui, None, "Recent editors", false, |_| {});
             if item(ui, Some(Icon::Folder), "Open File...", "Ctrl+O", true) {
@@ -417,6 +419,9 @@ pub fn menu_bar(ui: &mut egui::Ui, s: &mut AppState, wb: &mut Workbench) {
             sub(ui, None, "Editor", false, |_| {});
             sub(ui, None, "Appearance", true, |ui| {
                 for th in Theme::ALL {
+                    if th == Theme::FIRST_OWN {
+                        sep(ui);
+                    }
                     if check(ui, None, th.label(), s.theme == th, true) {
                         s.set_theme(th);
                     }

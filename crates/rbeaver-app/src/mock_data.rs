@@ -1,13 +1,13 @@
 //! "Generate mock data": the dialog, and the part that reads the table and adds the rows on the connection's thread.
 
-use egui::{Align, Layout, RichText, Vec2};
+use egui::{Align, Layout, RichText};
 use rbeaver_core::driver::TableInfo;
 use rbeaver_core::edit::TableSource;
 use rbeaver_core::{Driver, Engine, Value, testdata};
-use rbeaver_ui::fonts;
 use rbeaver_ui::theme::Tokens;
+use rbeaver_ui::widgets;
 
-use crate::dialogs::{hairline, header, modal_frame};
+use crate::dialogs::{footer, header, modal_frame};
 use crate::state::AppState;
 use crate::worker::Request;
 
@@ -92,7 +92,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState, f: &mut MockForm, t: &Tokens)
         }
         ui.add_space(12.0);
         ui.label(RichText::new("Number of rows").size(11.5).color(t.text_secondary));
-        ui.add(egui::DragValue::new(&mut f.rows).range(1..=MAX_ROWS).speed(10.0));
+        widgets::number(ui, egui::vec2(120.0, 28.0), egui::DragValue::new(&mut f.rows).range(1..=MAX_ROWS).speed(10.0));
         ui.add_space(8.0);
         ui.label(
             RichText::new(
@@ -102,17 +102,12 @@ pub fn show(ctx: &egui::Context, s: &mut AppState, f: &mut MockForm, t: &Tokens)
             .size(12.0)
             .color(t.text_secondary),
         );
-        ui.add_space(12.0);
-        hairline(ui, t.border);
-        ui.add_space(12.0);
+        footer(ui, t);
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
-            let ok = egui::Button::new(RichText::new("Generate").color(t.on_accent).font(fonts::semibold(12.5)))
-                .fill(t.accent)
-                .stroke(egui::Stroke::NONE)
-                .min_size(Vec2::new(80.0, 28.0));
+            let ok = widgets::primary("Generate");
             go = ui.add(ok).clicked();
-            if ui.add(egui::Button::new("Cancel").min_size(Vec2::new(76.0, 28.0))).clicked() {
+            if ui.add(widgets::plain("Cancel")).clicked() {
                 keep = false;
             }
         });

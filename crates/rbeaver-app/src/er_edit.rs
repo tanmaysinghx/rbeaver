@@ -1,14 +1,14 @@
 //! Changing the structure in the ER diagram. Changes are only collected here; "Generate SQL" opens their script in an SQL
 //! editor, and once it was run and the tables are read again, the changes it made are forgotten.
 
-use egui::{RichText, Stroke, Vec2};
+use egui::RichText;
 use rbeaver_core::complete::{Catalog, CatalogTable};
 use rbeaver_core::ddl::{self, Change, NewColumn};
 use rbeaver_core::{Engine, ForeignKey};
-use rbeaver_ui::fonts;
 use rbeaver_ui::theme::Tokens;
+use rbeaver_ui::widgets;
 
-use crate::dialogs::{hairline, header, modal_frame};
+use crate::dialogs::{footer, header, modal_frame};
 use crate::state::AppState;
 
 /// "Create New Table", "… Column" and "… Foreign Key" of the diagram.
@@ -102,7 +102,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState, f: &mut ErForm, t: &Tokens) -
         match &mut f.what {
             New::Table { name, columns } => {
                 caption(ui, "Table name");
-                ui.add(egui::TextEdit::singleline(name).desired_width(260.0));
+                widgets::text_edit(ui, egui::TextEdit::singleline(name).desired_width(260.0));
                 ui.add_space(8.0);
                 caption(ui, "Columns");
                 let mut gone = None;
@@ -129,7 +129,7 @@ pub fn show(ctx: &egui::Context, s: &mut AppState, f: &mut ErForm, t: &Tokens) -
             New::Key { table, column, ref_table, ref_column } => {
                 let pick = |ui: &mut egui::Ui, id: &str, now: &mut String, all: Vec<String>| {
                     let before = now.clone();
-                    egui::ComboBox::from_id_salt(id).width(230.0).selected_text(now.as_str()).show_ui(ui, |ui| {
+                    widgets::combo(id).width(230.0).selected_text(now.as_str()).show_ui(ui, |ui| {
                         for name in all {
                             ui.selectable_value(now, name.clone(), name);
                         }
@@ -156,19 +156,14 @@ pub fn show(ctx: &egui::Context, s: &mut AppState, f: &mut ErForm, t: &Tokens) -
             ui.add_space(6.0);
             ui.label(RichText::new(e).size(12.0).color(t.danger));
         }
-        ui.add_space(12.0);
-        hairline(ui, t.border);
-        ui.add_space(12.0);
+        footer(ui, t);
         ui.horizontal(|ui| {
             ui.label(RichText::new("The database changes only when you run the generated SQL.").size(11.5).color(t.text_muted));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
-                let ok = egui::Button::new(RichText::new("OK").color(t.on_accent).font(fonts::semibold(12.5)))
-                    .fill(t.accent)
-                    .stroke(Stroke::NONE)
-                    .min_size(Vec2::new(76.0, 28.0));
+                let ok = widgets::primary("OK");
                 go = ui.add(ok).clicked();
-                if ui.add(egui::Button::new("Cancel").min_size(Vec2::new(76.0, 28.0))).clicked() {
+                if ui.add(widgets::plain("Cancel")).clicked() {
                     keep = false;
                 }
             });
@@ -205,18 +200,18 @@ fn key_column(columns: &[(String, String)]) -> String {
 /// Name, type (any can be typed, the usual ones picked), primary key and NOT NULL.
 fn column_row(ui: &mut egui::Ui, engine: Engine, i: usize, c: &mut NewColumn) {
     ui.spacing_mut().item_spacing.x = 8.0;
-    ui.add(egui::TextEdit::singleline(&mut c.name).hint_text("Column name").desired_width(150.0));
-    ui.add(egui::TextEdit::singleline(&mut c.type_name).hint_text("Data type").font(fonts::mono(12.0)).desired_width(130.0));
-    egui::ComboBox::from_id_salt(("er-type", i)).width(20.0).selected_text("").show_ui(ui, |ui| {
+    widgets::text_edit(ui, egui::TextEdit::singleline(&mut c.name).hint_text("Column name").desired_width(150.0));
+    widgets::text_edit(ui, egui::TextEdit::singleline(&mut c.type_name).hint_text("Data type").desired_width(130.0));
+    widgets::combo(("er-type", i)).width(20.0).selected_text("").show_ui(ui, |ui| {
         for ty in ddl::common_types(engine) {
             if ui.selectable_label(c.type_name == *ty, *ty).clicked() {
                 c.type_name = ty.to_string();
             }
         }
     });
-    ui.checkbox(&mut c.pk, "Key");
+    widgets::checkbox(ui, &mut c.pk, "Key");
     let mut not_null = !c.nullable || c.pk;
-    if ui.add_enabled(!c.pk, egui::Checkbox::new(&mut not_null, "Not Null")).changed() {
+    if ui.add_enabled_ui(!c.pk, |ui| widgets::checkbox(ui, &mut not_null, "Not Null")).inner.changed() {
         c.nullable = !not_null;
     }
 }

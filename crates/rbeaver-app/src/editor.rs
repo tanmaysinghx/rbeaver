@@ -7,7 +7,7 @@ use rbeaver_core::export::Format;
 use rbeaver_core::history::History;
 use rbeaver_core::{Engine, format, sql};
 use rbeaver_ui::icons::{self, Icon};
-use rbeaver_ui::{Tokens, fonts, grid, highlight, theme};
+use rbeaver_ui::{Tokens, fonts, grid, highlight, theme, widgets};
 
 use crate::export::{self, FileKind};
 use crate::fit;
@@ -197,12 +197,12 @@ fn show(ui: &mut egui::Ui, s: &mut AppState, id: u64, only_data: bool) {
 const SIDE_W: f32 = 34.0;
 
 /// A 16px icon button for the editor's side toolbar / the results toolbars.
-fn icon_button(ui: &mut egui::Ui, rect: Rect, icon: Icon, color: egui::Color32, tip: &str, enabled: bool) -> egui::Response {
+pub fn icon_button(ui: &mut egui::Ui, rect: Rect, icon: Icon, color: egui::Color32, tip: &str, enabled: bool) -> egui::Response {
     let t = theme::tokens(ui.ctx());
     let resp = ui.interact(rect, ui.id().with(("ib", tip)), if enabled { Sense::click() } else { Sense::hover() }).on_hover_text(tip);
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tip));
     if resp.hovered() && enabled {
-        ui.painter().rect_filled(rect, t.radius, t.elevated);
+        ui.painter().rect_filled(rect, t.radius, t.hover);
     }
     let c = if enabled { color } else { t.icon_secondary };
     icons::paint(ui.painter(), Rect::from_center_size(rect.center(), Vec2::splat(16.0)), icon, c);
@@ -350,7 +350,8 @@ fn code_editor(
             .code_editor()
             .frame(egui::Frame::NONE.inner_margin(Margin { left: GUTTER, right: 8, top: 6, bottom: 6 }))
             .desired_width(f32::INFINITY)
-            .desired_rows(24)
+            .desired_rows(1)
+            .min_size(Vec2::new(0.0, ui.available_height()))
             .lock_focus(true)
             .hint_text("-- Write SQL here. Ctrl+Enter runs the statement under the caret, Alt+X runs the script, Ctrl+Space completes.")
             .layouter(&mut layouter)
@@ -910,7 +911,7 @@ fn results_toolbar(
             let resp =
                 ui.interact(br, ui.id().with(("rtb", label)), if enabled { Sense::click() } else { Sense::hover() }).on_hover_text(tip);
             if resp.hovered() && enabled {
-                p.rect_filled(br, t.radius, t.elevated);
+                p.rect_filled(br, t.radius, t.hover);
             }
             icons::paint(
                 &p,
@@ -1009,12 +1010,13 @@ fn results_toolbar(
         x += er.width() + 2.0;
         let eresp = ui.interact(er, ui.id().with("export-data"), Sense::click()).on_hover_text("Export data");
         if eresp.hovered() {
-            p.rect_filled(er, t.radius, t.elevated);
+            p.rect_filled(er, t.radius, t.hover);
         }
         icons::paint(&p, Rect::from_center_size(pos2(er.left() + 12.0, er.center().y), Vec2::splat(15.0)), Icon::Export, t.accent);
         p.galley(pos2(er.left() + 26.0, er.center().y - g.size().y / 2.0), g, t.text);
         icons::paint(&p, Rect::from_center_size(pos2(er.right() - 10.0, er.center().y), Vec2::splat(11.0)), Icon::ChevronDown, t.text);
         egui::Popup::menu(&eresp).show(|ui| {
+            widgets::menu(ui);
             ui.set_min_width(240.0);
             if truncated {
                 ui.label(RichText::new(format!("Fetched rows only ({fetched} rows; fetch size reached)")).size(11.0).color(t.warning));
@@ -1062,7 +1064,7 @@ fn results_toolbar(
         let resp = ui.interact(ar, ui.id().with("fetch-all"), if can_fetch { Sense::click() } else { Sense::hover() });
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, can_fetch, "Fetch all data"));
         if resp.hovered() && can_fetch {
-            p.rect_filled(ar, t.radius, t.elevated);
+            p.rect_filled(ar, t.radius, t.hover);
         }
         let color = if can_fetch { t.accent } else { t.text_muted };
         icons::paint(&p, Rect::from_center_size(pos2(ar.left() + 10.0, ar.center().y), Vec2::splat(15.0)), Icon::FetchAll, color);
@@ -1221,7 +1223,7 @@ fn history_view(ui: &mut egui::Ui, t: &Tokens, history: &History, filter: &mut S
                 if ui.add_enabled(!history.entries.is_empty(), egui::Button::new("Clear history")).clicked() {
                     actions.push(ResAction::ClearHistory);
                 }
-                ui.add(egui::TextEdit::singleline(filter).hint_text("Search query history").desired_width(f32::INFINITY));
+                widgets::text_edit(ui, egui::TextEdit::singleline(filter).hint_text("Search query history").desired_width(f32::INFINITY));
             });
         });
     });
@@ -1257,6 +1259,7 @@ fn history_view(ui: &mut egui::Ui, t: &Tokens, history: &History, filter: &mut S
                 actions.push(ResAction::InsertSql(e.sql.clone()));
             }
             resp.context_menu(|ui| {
+                widgets::menu(ui);
                 if ui.button("Add to script").clicked() {
                     actions.push(ResAction::InsertSql(e.sql.clone()));
                     ui.close();

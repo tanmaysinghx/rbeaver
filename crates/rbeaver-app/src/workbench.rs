@@ -17,7 +17,7 @@ use std::collections::HashSet;
 
 use egui::{Align2, Color32, Rect, Sense, Stroke, Vec2, pos2};
 use rbeaver_ui::icons::{self, Icon};
-use rbeaver_ui::{Tokens, fonts, theme};
+use rbeaver_ui::{Tokens, fonts, theme, widgets};
 
 use crate::fit;
 use crate::state::{AppState, Tab};
@@ -360,6 +360,7 @@ fn header(
             out.maximize = true;
         }
         resp.context_menu(|ui| {
+            widgets::menu(ui);
             if ui.button("Close").clicked() {
                 out.close = Some(tab);
                 ui.close();
@@ -380,10 +381,11 @@ fn header(
         let br = Rect::from_min_size(pos2(x, r.top() + 1.0), Vec2::new(fit::TAB_MORE_W, HEADER_H - 2.0));
         let resp = ui.interact(br, ui.id().with("tab-list"), Sense::click()).on_hover_text("Show List");
         if resp.hovered() {
-            p.rect_filled(br.shrink(3.0), t.radius, t.elevated);
+            p.rect_filled(br.shrink(3.0), t.radius, t.hover);
         }
         p.text(br.center(), Align2::CENTER_CENTER, format!("»{hidden}"), font.clone(), t.text);
         egui::Popup::menu(&resp).show(|ui| {
+            widgets::menu(ui);
             for (i, tab) in tabs.iter().enumerate().filter(|(i, _)| !visible.contains(i)) {
                 if ui.push_id(i, |ui| ui.button(&titles[i].1)).inner.clicked() {
                     out.select = Some(*tab);
@@ -404,7 +406,7 @@ fn header(
             ui.interact(br, ui.id().with(("hdr-btn", tip)), if enabled { Sense::click() } else { Sense::hover() }).on_hover_text(tip);
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, enabled, tip));
         if resp.hovered() && enabled {
-            p.rect_filled(br, t.radius, t.elevated);
+            p.rect_filled(br, t.radius, t.hover);
         }
         icons::paint(&p, br.shrink(4.0), icon, if enabled { color } else { t.icon_secondary });
         resp.clicked()
