@@ -154,7 +154,9 @@ Still to fix (in order):
       drivers don't read them: description, triggers, virtual columns, length, auto increment
 - [x] FigCraft + app: ER diagram → ref 05. Left out: notes, grid, printing, saving the diagram as a picture, the palette at the right
 - [~] FigCraft + app: Connection wizard → refs 06–08. Done: "Select your database" with categories and filter, the settings page,
-      "+ SSH", SSL. Open: the "Select a driver" step, Advanced, Driver properties, sorting, the links below the list
+      "Connect by: Host / URL", Driver properties (those our drivers act on), "+ SSH", SSL. Open: Advanced (no reference shot),
+      "Show all databases", "Save password", sorting, the links below the list. Dropped: the "Select a driver" step, which
+      chooses between several drivers for one database; RBeaver has one for each
 - [x] FigCraft + app: Preferences (General / Appearance / Keys pages) → refs 10–12. The key bindings are shown, not editable
 - [ ] Workspace gaps: drag-and-drop docking of views, toolbar ▾ menu contents, "Execute in new tab", fetch-all, editor
       horizontal scrollbar, Projects view (drawn without a reference shot), AI Chat is a shell only
@@ -427,8 +429,12 @@ Still to fix (in order):
 - 2027-01-01 — Look and keyboard: own dialog buttons, check boxes, radio buttons, text boxes and scroll bars in DBeaver's style
   (`rbeaver-ui/src/widgets.rs`), 14 more colours, nearly all measured in the reference screenshots. ER diagram redrawn after ref 05 (key compartment,
   right-angled relations, zoom, toolbar below). Connection wizard with categories and filter. The navigator, Files, Projects and the
-  grid work with the keyboard (`rbeaver-app/src/tree.rs`); the grid scrolls sideways (row numbers scroll along, unlike DBeaver's).
+  grid work with the keyboard (`rbeaver-app/src/tree.rs`); the grid scrolls sideways.
   Messages about something that worked go away after 8 s, errors stay. Shots 63–67, 70–77, 80–83. Generator updated, not run.
 - 2027-01-01 — Four themes of our own beside DBeaver's two: Sand (light), Ember, Midnight and Forest (dark). Colours only, as columns of
   the token table in `docs/VISION.md`; a test keeps their text readable. In Window ▸ Appearance, Preferences ▸ Appearance and Find
   Actions. Shots 90–94. The generator draws the workspace in all six and has the theme menu; not run.
+- 2027-01-01 — Connection wizard: "Connect by: Host / URL" (JDBC URLs, taken apart as they are typed) and "Driver properties"
+  (`rbeaver-core/src/properties.rs`), also imported from DBeaver. The properties have not been tried on a real server. Row numbers stay
+  in place while the grid scrolls sideways; relations of the ER diagram no longer cover each other. Shots 65, 71, 95–97. Generator
+  updated, not run.

@@ -14,6 +14,19 @@ description: Create, test, colour, import and share database connections.
 
 The settings are the usual ones: host, port, database, user name and password. SQLite and DuckDB ask for a file instead. [Database notes](databases.md) covers what is special about each database.
 
+Have a connection URL? Choose **Connect by: URL** and paste it, for example `jdbc:postgresql://db.example.com:5432/shop`. RBeaver fills the fields from it, including the user name and password if they are in it, and names the parameters it doesn't use. Only the fields are saved. Oracle has its own connection types instead.
+
+The **Driver properties** tab has the settings of the driver itself, by the names DBeaver uses:
+
+| Database | Properties |
+|---|---|
+| PostgreSQL | `ApplicationName`, `connectTimeout` (seconds), `options`, `tcpKeepAlive` |
+| MySQL, MariaDB | `connectTimeout` (milliseconds), `sessionVariables`, `tcpKeepAlive` |
+| SQL Server | `applicationIntent`, `applicationName`, `loginTimeout` (seconds) |
+| ClickHouse | `connection_timeout` (milliseconds) |
+
+Leave a value empty for the default, shown in grey. They are saved in `connections.toml`, so don't put passwords there.
+
 Double-click a connection to connect. Its menu (right-click) has **Edit connection…**, and `F4` opens the same settings.
 
 ## Where passwords are kept

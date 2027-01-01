@@ -291,6 +291,9 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, result: &QueryResult, state: &mut G
         let bar_w = if overflows { ui.spacing().scroll.allocated_width() } else { 0.0 };
         let left = egui::Rect::from_min_max(area.min, area.max - egui::vec2(bar_w, 0.0));
         let jump = ui.data_mut(|d| d.remove_temp::<f32>(id.with("jump")));
+        // the row numbers on screen: drawn again at the left edge while the columns are scrolled, as in DBeaver
+        let numbers_w = 14.0 + 7.0 * digits.max(2.0);
+        let mut numbers: Vec<(usize, egui::Rect, String, egui::Color32)> = Vec::new();
         let sideways = |ui: &mut egui::Ui| {
             let mut table = TableBuilder::new(ui)
                 .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
@@ -302,7 +305,7 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, result: &QueryResult, state: &mut G
                 .cell_layout(Layout::left_to_right(Align::Center))
                 .max_scroll_height(f32::INFINITY)
                 .auto_shrink([false, false])
-                .column(GridColumn::exact(14.0 + 7.0 * digits.max(2.0)));
+                .column(GridColumn::exact(numbers_w));
             for (ci, c) in result.columns.iter().enumerate() {
                 // DBeaver sizes columns from the header and a sample of values (≈ 7 px per char at 12 px)
                 let sample = result
@@ -325,12 +328,7 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, result: &QueryResult, state: &mut G
             let out = table
                 .header(HEADER_H, |mut header| {
                     header.col(|ui| {
-                        let r = ui.max_rect();
-                        ui.painter().rect_filled(r, 0.0, t.grid_header);
-                        ui.painter().vline(r.right() - 0.5, r.y_range(), egui::Stroke::new(1.0, t.grid_rownum_sep));
-                        ui.painter().hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, t.grid_rownum_sep));
-                        let ir = egui::Rect::from_center_size(r.center() + egui::vec2(6.0, 0.0), egui::vec2(12.0, 12.0));
-                        icons::paint(ui.painter(), ir, Icon::Target, t.success);
+                        numbers_head(ui.painter(), ui.max_rect(), t);
                     });
                     for (ci, c) in result.columns.iter().enumerate() {
                         let (_, resp) = header.col(|ui| {
@@ -401,9 +399,6 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, result: &QueryResult, state: &mut G
                         };
                         let (_, resp) = row.col(|ui| {
                             let r = ui.max_rect();
-                            let p = ui.painter();
-                            p.rect_filled(r, 0.0, if row_selected { t.grid_rownum_selected } else { t.grid_header });
-                            p.vline(r.right() - 0.5, r.y_range(), egui::Stroke::new(1.0, t.grid_rownum_sep));
                             let (txt, color) = if inserted {
                                 ("+".to_string(), t.success)
                             } else if deleted {
@@ -411,7 +406,8 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, result: &QueryResult, state: &mut G
                             } else {
                                 ((di + 1).to_string(), t.text)
                             };
-                            p.text(egui::pos2(r.left() + 4.0, r.center().y), egui::Align2::LEFT_CENTER, txt, font.clone(), color);
+                            row_number(ui.painter(), r, &txt, font.clone(), color, row_selected, t);
+                            numbers.push((di, r, txt, color));
                         });
                         if resp.clicked() {
                             resp.ctx.memory_mut(|m| m.request_focus(id));
@@ -481,7 +477,9 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, result: &QueryResult, state: &mut G
                             if cell_selected && !editing_here {
                                 ui_focus_ring(&resp, resp.rect, t.text);
                                 if std::mem::take(&mut state.reveal) {
-                                    state.reveal_at = Some(resp.rect);
+                                    // not under the row numbers
+                                    let r = resp.rect;
+                                    state.reveal_at = Some(r.with_min_x(r.left() - numbers_w));
                                 }
                             }
                             if resp.clicked() {
@@ -546,6 +544,20 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, result: &QueryResult, state: &mut G
             })
             .inner;
         state.sideways = offset;
+        if offset > 0.0 {
+            let pinned = |y: egui::Rangef| egui::Rect::from_x_y_ranges(left.left()..=left.left() + numbers_w, y);
+            let head = pinned(egui::Rangef::new(left.top(), left.top() + HEADER_H));
+            numbers_head(&ui.painter_at(head), head, t);
+            let p = ui.painter_at(pinned(body.inner_rect.y_range()));
+            for (di, r, txt, color) in numbers {
+                let r = pinned(r.y_range());
+                row_number(&p, r, &txt, font.clone(), color, sel_row == Some(di), t);
+                if ui.interact(r.intersect(p.clip_rect()), id.with(("number", di)), Sense::click()).clicked() {
+                    ui.memory_mut(|m| m.request_focus(id));
+                    state.selected = Some((di, 0));
+                }
+            }
+        }
         let too_tall = body.content_size.y > body.inner_rect.height() + 0.5;
         if too_tall != overflows {
             ui.data_mut(|d| d.insert_temp(id, too_tall));
@@ -594,6 +606,21 @@ pub fn show(ui: &mut egui::Ui, id: egui::Id, result: &QueryResult, state: &mut G
     }
     out.selection_changed = before != state.selected;
     out
+}
+
+/// The corner above the row numbers.
+fn numbers_head(p: &egui::Painter, r: egui::Rect, t: &crate::Tokens) {
+    p.rect_filled(r, 0.0, t.grid_header);
+    p.vline(r.right() - 0.5, r.y_range(), egui::Stroke::new(1.0, t.grid_rownum_sep));
+    p.hline(r.x_range(), r.bottom() - 0.5, egui::Stroke::new(1.0, t.grid_rownum_sep));
+    let at = egui::Rect::from_center_size(r.center() + egui::vec2(6.0, 0.0), egui::vec2(12.0, 12.0));
+    icons::paint(p, at, Icon::Target, t.success);
+}
+
+fn row_number(p: &egui::Painter, r: egui::Rect, text: &str, font: egui::FontId, color: egui::Color32, selected: bool, t: &crate::Tokens) {
+    p.rect_filled(r, 0.0, if selected { t.grid_rownum_selected } else { t.grid_header });
+    p.vline(r.right() - 0.5, r.y_range(), egui::Stroke::new(1.0, t.grid_rownum_sep));
+    p.text(egui::pos2(r.left() + 4.0, r.center().y), egui::Align2::LEFT_CENTER, text, font, color);
 }
 
 /// The cell `key` leads to from `at` (display row, column + 1) in a grid of `rows` × `cols`.

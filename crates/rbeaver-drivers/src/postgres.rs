@@ -49,8 +49,12 @@ impl PostgresDriver {
             .port(tunnel.as_ref().map_or(cfg.port.unwrap_or(5432), |t| t.addr().port()))
             .user(&user)
             .dbname(&database)
-            .application_name("RBeaver")
-            .connect_timeout(Duration::from_secs(10));
+            .application_name(cfg.property("ApplicationName"))
+            .connect_timeout(Duration::from_secs(cfg.property_number("connectTimeout").into()))
+            .keepalives(cfg.property("tcpKeepAlive") == "true");
+        if !cfg.property("options").is_empty() {
+            pg.options(cfg.property("options"));
+        }
         if !cfg.password.is_empty() {
             pg.password(&cfg.password);
         }

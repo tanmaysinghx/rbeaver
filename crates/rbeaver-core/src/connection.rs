@@ -351,6 +351,9 @@ pub struct ConnectionConfig {
     pub ssh: SshConfig,
     #[serde(default, skip_serializing_if = "OracleConfig::is_default")]
     pub oracle: OracleConfig,
+    /// Driver properties that were set, by their JDBC names (see [`crate::properties`]).
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub properties: std::collections::BTreeMap<String, String>,
     /// Kept in memory only for this session; never written to the TOML file.
     #[serde(skip)]
     pub password: String,
@@ -375,6 +378,7 @@ impl ConnectionConfig {
             ssl: SslConfig::default(),
             ssh: SshConfig::default(),
             oracle: OracleConfig::default(),
+            properties: Default::default(),
             password: String::new(),
             team: false,
         }

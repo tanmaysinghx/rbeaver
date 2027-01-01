@@ -1,6 +1,7 @@
 //! Modal dialogs: new/edit connection wizard, preferences, shortcuts, about.
 
 use egui::{Align, Layout, RichText, Sense, Vec2};
+use rbeaver_core::properties;
 use rbeaver_core::{ConnectionConfig, ConnectionType, DriverError, Engine, HostKeyPrompt, SshQuestion};
 use rbeaver_ui::icons::{self, Icon};
 use rbeaver_ui::{Theme, Tokens, fonts, theme, widgets};
@@ -81,12 +82,18 @@ pub struct ConnForm {
     browse_target: BrowseTarget,
     /// Settings page (DBeaver: Main, then handler tabs such as SSL).
     page: SettingsPage,
+    /// "Connect by: URL": the server is typed as `url`, which fills the fields below it.
+    by_url: bool,
+    url: String,
+    /// The parameters of `url` that RBeaver doesn't use, or what is wrong with it.
+    url_read: Result<Vec<String>, String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum SettingsPage {
     #[default]
     Main,
+    Properties,
     Ssh,
     Ssl,
 }
@@ -172,6 +179,9 @@ impl Dialog {
             browsing: None,
             browse_target: BrowseTarget::DatabaseFile,
             page: SettingsPage::Main,
+            by_url: false,
+            url: String::new(),
+            url_read: Ok(Vec::new()),
         }))
     }
 }
@@ -903,6 +913,7 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
     let mut run_test = None;
     let ssh_port_valid = !f.cfg.ssh.enabled || !f.cfg.has_host() || f.ssh_port.trim().parse::<u16>().is_ok_and(|p| p > 0);
     let asking = f.host_key.is_some() || f.question.is_some();
+    let settings_valid = ssh_port_valid && f.cfg.check_properties().is_ok() && (!f.by_url || f.url_read.is_ok());
     let (mut go_on, mut finish) = (false, false);
     let resp = egui::Modal::new(egui::Id::new("connection-dialog")).frame(modal_frame(ctx, t)).show(ctx, |ui| {
         ui.set_width(820.0);
@@ -934,7 +945,7 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
             let testing = f.testing.is_some();
             if f.step == 1 {
                 let label = if testing { "Testing …" } else { "Test Connection ..." };
-                if ui.add_enabled(!testing && ssh_port_valid, widgets::plain(label)).clicked() {
+                if ui.add_enabled(!testing && settings_valid, widgets::plain(label)).clicked() {
                     run_test = Some(Tested::Connection);
                 }
                 if testing {
@@ -944,7 +955,7 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 8.0;
                 let port_valid = !f.cfg.has_host() || f.port.trim().is_empty() || f.port.trim().parse::<u16>().is_ok_and(|p| p > 0);
-                let can_finish = f.step == 1 && port_valid && ssh_port_valid;
+                let can_finish = f.step == 1 && port_valid && settings_valid;
                 finish = ui.add_enabled(can_finish, widgets::primary(if f.editing { "Save" } else { "Finish" })).clicked();
                 if ui.add(widgets::plain("Cancel")).clicked() {
                     keep = false;
@@ -1015,7 +1026,7 @@ fn connection(ctx: &egui::Context, s: &mut AppState, f: &mut ConnForm, t: &Token
 }
 
 /// Height of the wizard's pages.
-const PAGE_H: f32 = 430.0;
+const PAGE_H: f32 = 480.0;
 
 /// What DBeaver calls a connection that isn't given a name: "PostgreSQL@localhost", or the name of the file.
 fn default_name(cfg: &ConnectionConfig) -> String {
@@ -1204,6 +1215,7 @@ fn pick(f: &mut ConnForm, e: Engine) {
     f.cfg = ConnectionConfig { id: f.cfg.id.clone(), ..fresh };
     f.ssh_port = f.cfg.ssh.port.to_string();
     f.page = SettingsPage::Main;
+    f.by_url = false;
     f.test = None;
     f.testing = None;
     f.browsing = None;
@@ -1231,6 +1243,11 @@ fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label:
     }
     if !e.is_file_based() {
         settings_tabs(ui, f, t);
+        if f.page == SettingsPage::Properties {
+            properties_page(ui, f, t);
+            test_result(ui, f, t);
+            return None;
+        }
         if f.page == SettingsPage::Ssl {
             ssl_page(ui, f, t, ctx);
             test_result(ui, f, t);
@@ -1270,8 +1287,12 @@ fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label:
         if e == Engine::Oracle {
             oracle_type_row(ui, f, t);
         }
+        url_rows(ui, f, t);
         if f.cfg.has_host() {
             row(ui, "Host:", &mut |ui| {
+                if f.by_url {
+                    ui.disable();
+                }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     widgets::text_edit(ui, egui::TextEdit::singleline(&mut f.port).desired_width(96.0));
                     ui.label(RichText::new("Port:").color(if port_invalid { t.danger } else { t.text }));
@@ -1288,6 +1309,9 @@ fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label:
             oracle_database_rows(ui, f, t, ctx);
         } else {
             row(ui, "Database:", &mut |ui| {
+                if f.by_url {
+                    ui.disable();
+                }
                 widgets::text_edit(ui, wide_edit(&mut f.cfg.database));
             });
         }
@@ -1328,6 +1352,102 @@ fn settings_form(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens, secrets_label:
     });
     test_result(ui, f, t);
     None
+}
+
+/// "Connect by" and the URL (reference: `light-08-connect-wizard-postgres-main.png`). Only the fields are saved: a URL is
+/// taken apart as it is typed.
+fn url_rows(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens) {
+    let typed = ConnectionConfig { port: f.port.trim().parse().ok(), ..f.cfg.clone() };
+    let Some(mut shown) = properties::url(&typed) else { return };
+    ui.horizontal(|ui| {
+        label_cell(ui, t, "Connect by:");
+        if widgets::radio(ui, !f.by_url, "Host").clicked() {
+            f.by_url = false;
+        }
+        if widgets::radio(ui, f.by_url, "URL").clicked() && !f.by_url {
+            (f.by_url, f.url, f.url_read) = (true, shown.clone(), Ok(Vec::new()));
+        }
+    });
+    ui.add_space(3.0);
+    ui.horizontal(|ui| {
+        label_cell(ui, t, "URL:");
+        if !f.by_url {
+            ui.disable();
+        }
+        let text = if f.by_url { &mut f.url } else { &mut shown };
+        if widgets::text_edit(ui, wide_edit(text)).changed() && f.by_url {
+            f.url_read = properties::apply_url(&mut f.cfg, &f.url);
+            if f.url_read.is_ok() {
+                f.port = f.cfg.port.map(|p| p.to_string()).unwrap_or_default();
+            }
+        }
+    });
+    ui.add_space(3.0);
+    let (message, color) = match &f.url_read {
+        _ if !f.by_url => return,
+        Ok(unused) if unused.is_empty() => return,
+        Ok(unused) => (format!("Not used by RBeaver: {}", unused.join(", ")), t.warning),
+        Err(e) => (e.clone(), t.danger),
+    };
+    ui.horizontal(|ui| {
+        label_cell(ui, t, "");
+        ui.label(RichText::new(message).color(color));
+    });
+}
+
+/// DBeaver's "Driver properties": names and values; the description is the tooltip. An empty value is the default, shown grey.
+fn properties_page(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens) {
+    const NAME_W: f32 = 220.0;
+    let (head, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 26.0), Sense::hover());
+    let p = ui.painter();
+    p.rect(head, 0.0, t.grid_header, egui::Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+    p.vline(head.left() + NAME_W, head.y_range(), egui::Stroke::new(1.0, t.border));
+    for (text, x) in [("Name", 8.0), ("Value", NAME_W + 8.0)] {
+        let at = egui::pos2(head.left() + x, head.center().y);
+        p.text(at, egui::Align2::LEFT_CENTER, text, egui::FontId::proportional(fonts::UI_SIZE), t.text);
+    }
+    ui.add_space(4.0);
+    for prop in properties::of(f.cfg.engine) {
+        let mut value = f.cfg.properties.get(prop.name).cloned().unwrap_or_default();
+        let before = value.clone();
+        ui.horizontal(|ui| {
+            let name = ui.allocate_ui_with_layout(Vec2::new(NAME_W, 30.0), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_min_width(NAME_W);
+                ui.add_space(8.0);
+                ui.label(RichText::new(prop.name).color(t.text)).on_hover_text(prop.help)
+            });
+            let choices: &[&str] = match prop.kind {
+                properties::Kind::Bool => &["true", "false"],
+                properties::Kind::Choice(all) => all,
+                _ => &[],
+            };
+            if choices.is_empty() {
+                let edit = wide_edit(&mut value).hint_text(prop.default);
+                widgets::text_edit(ui, edit).labelled_by(name.inner.id).on_hover_text(prop.help);
+            } else {
+                let now = if value.is_empty() { prop.default } else { value.as_str() }.to_string();
+                let list = widgets::combo(("property", prop.name)).width(160.0).selected_text(&now).show_ui(ui, |ui| {
+                    for c in choices {
+                        if ui.selectable_label(*c == now, *c).clicked() {
+                            value = if *c == prop.default { String::new() } else { c.to_string() };
+                        }
+                    }
+                });
+                list.response.labelled_by(name.inner.id).on_hover_text(prop.help);
+            }
+        });
+        if value != before {
+            if value.trim().is_empty() {
+                f.cfg.properties.remove(prop.name);
+            } else {
+                f.cfg.properties.insert(prop.name.into(), value);
+            }
+        }
+    }
+    if let Err(e) = f.cfg.check_properties() {
+        ui.add_space(4.0);
+        ui.label(RichText::new(e).color(t.danger));
+    }
 }
 
 /// A text box as wide as the space that is left.
@@ -1446,7 +1566,16 @@ fn settings_tabs(ui: &mut egui::Ui, f: &mut ConnForm, t: &Tokens) {
     p.hline(row.x_range(), row.bottom() - 0.5, egui::Stroke::new(1.0, t.border));
     let mut x = row.left();
     let has_ssh = f.cfg.ssh.enabled && f.cfg.has_host();
-    for (page, label) in [(SettingsPage::Main, "Main"), (SettingsPage::Ssh, "SSH"), (SettingsPage::Ssl, "SSL")] {
+    let pages = [
+        (SettingsPage::Main, "Main"),
+        (SettingsPage::Properties, "Driver properties"),
+        (SettingsPage::Ssh, "SSH"),
+        (SettingsPage::Ssl, "SSL"),
+    ];
+    for (page, label) in pages {
+        if page == SettingsPage::Properties && properties::of(f.cfg.engine).is_empty() {
+            continue;
+        }
         // Oracle has no SSL modes: TLS is chosen in the TNS entry or the connect string
         if page == SettingsPage::Ssh && !has_ssh || page == SettingsPage::Ssl && f.cfg.engine == Engine::Oracle {
             continue;

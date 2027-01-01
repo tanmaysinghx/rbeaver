@@ -80,6 +80,15 @@ pub fn import(json: &str) -> Result<(Vec<ConnectionConfig>, Vec<String>), String
             cfg.port = port.or(cfg.port);
             cfg.database = s(&conf, "database");
             cfg.user = s(&conf, "user");
+            // the driver properties RBeaver has, as far as they make sense to it
+            for p in crate::properties::of(engine) {
+                if let Some(v) = conf.get("properties").and_then(|m| m.get(p.name)).and_then(|v| v.as_str())
+                    && !v.trim().is_empty()
+                    && p.check(v).is_ok()
+                {
+                    cfg.properties.insert(p.name.into(), v.trim().into());
+                }
+            }
         }
         cfg.read_only = c.get("read-only").and_then(|b| b.as_bool()).unwrap_or(false);
         cfg.conn_type = match s(&conf, "type").as_str() {
@@ -105,7 +114,8 @@ mod tests {
               "configuration": {"host": "db.example.com", "port": "6432", "database": "shop", "url": "jdbc:postgresql://db.example.com:6432/shop", "user": "app", "type": "prod"}},
             "sqlite_jdbc-2": {"provider": "generic", "driver": "sqlite_jdbc", "name": "local",
               "configuration": {"database": "/tmp/x.db", "url": "jdbc:sqlite:/tmp/x.db"}},
-            "mysql8-3": {"provider": "mysql", "driver": "mysql8", "name": "my", "configuration": {"host": "h", "port": "3306"}},
+            "mysql8-3": {"provider": "mysql", "driver": "mysql8", "name": "my", "configuration": {"host": "h", "port": "3306",
+              "properties": {"connectTimeout": "20000", "tcpKeepAlive": "maybe", "useSSL": "false"}}},
             "oracle-4": {"provider": "oracle", "driver": "oracle_thin", "name": "ora", "configuration": {}},
             "db2-5": {"provider": "db2", "driver": "db2", "name": "mainframe", "configuration": {}}
           }
@@ -120,7 +130,9 @@ mod tests {
         );
         assert_eq!(pg.conn_type, ConnectionType::Prod);
         assert_eq!(conns.iter().find(|c| c.name == "local").unwrap().path, "/tmp/x.db");
-        assert_eq!(conns.iter().find(|c| c.name == "my").unwrap().engine, Engine::MySql);
+        let my = conns.iter().find(|c| c.name == "my").unwrap();
+        assert_eq!(my.engine, Engine::MySql);
+        assert_eq!(my.properties.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect::<Vec<_>>(), [("connectTimeout", "20000")]);
         let ids: std::collections::HashSet<_> = conns.iter().map(|c| &c.id).collect();
         assert_eq!(ids.len(), conns.len());
         assert!(import("{}").is_err());

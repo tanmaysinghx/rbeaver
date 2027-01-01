@@ -22,8 +22,6 @@ use crate::ssh::Tunnel;
 
 type Session = Client<Compat<TcpStream>>;
 
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
-
 /// What SQL Server Management Studio sets too. `"x"` has to be a name, not a text.
 const SESSION: &str = "SET QUOTED_IDENTIFIER ON; SET ANSI_NULLS ON; SET ANSI_PADDING ON; SET ANSI_WARNINGS ON; \
                        SET CONCAT_NULL_YIELDS_NULL ON; SET ARITHABORT ON; SET TEXTSIZE 2147483647";
@@ -76,8 +74,9 @@ fn configure(cfg: &ConnectionConfig) -> Result<Config, DriverError> {
     let mut c = Config::new();
     let (host, instance) = split_instance(&cfg.host);
     c.host(host);
-    c.application_name("RBeaver");
-    c.handshake_timeout(Some(CONNECT_TIMEOUT));
+    c.application_name(cfg.property("applicationName"));
+    c.handshake_timeout(Some(Duration::from_secs(cfg.property_number("loginTimeout").into())));
+    c.readonly(cfg.property("applicationIntent") == "ReadOnly");
     let port = cfg.port.unwrap_or(1433);
     match instance {
         // the server's browser service knows the port of a named instance; one other than the usual was typed on purpose
@@ -324,9 +323,8 @@ impl SqlServerDriver {
                 Ok(c)
             };
             // looking for an instance, connecting and signing in
-            tokio::time::timeout(CONNECT_TIMEOUT * 2, signed_in)
-                .await
-                .unwrap_or_else(|_| Err(DriverError::Connect("The server doesn't answer.".into())))
+            let limit = Duration::from_secs(u64::from(cfg.property_number("loginTimeout")) * 2);
+            tokio::time::timeout(limit, signed_in).await.unwrap_or_else(|_| Err(DriverError::Connect("The server doesn't answer.".into())))
         })?;
         let mut d = Self {
             client,

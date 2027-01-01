@@ -22,6 +22,7 @@ pub fn connect(config: &ConnectionConfig) -> Result<Box<dyn Driver>, DriverError
     if !is_supported(config.engine) {
         return Err(DriverError::Unsupported(format!("The {} driver", config.engine.label())));
     }
+    config.check_properties().map_err(DriverError::Connect)?;
     if !uses_tunnel(config) {
         return open(config, None);
     }

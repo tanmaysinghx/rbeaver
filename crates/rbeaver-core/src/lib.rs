@@ -2,6 +2,7 @@
 //!
 //! * [`connection`] — connection definitions and the engines RBeaver knows about.
 //! * [`config`] — persisted connections and settings (TOML in the platform config dir).
+//! * [`properties`] — driver properties and connection URLs.
 //! * [`driver`] — the [`Driver`](driver::Driver) trait every database engine implements.
 //! * [`result`] — values, columns and result sets returned by drivers.
 //! * [`sql`] — SQL tokenizer (for highlighting) and statement splitting (Ctrl+Enter / Alt+X).
@@ -20,6 +21,7 @@ pub mod guard;
 pub mod history;
 pub mod mask;
 pub mod plan;
+pub mod properties;
 pub mod result;
 pub mod scripts;
 pub mod sql;

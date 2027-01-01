@@ -8,7 +8,7 @@ RBeaver keeps DBeaver's menus, toolbar order, wording and shortcuts, so your hab
 
 Choose **File ▸ Import ▸ DBeaver connections (data-sources.json)**. RBeaver looks in the places where DBeaver Community keeps its General project, including the Snap and Flatpak versions.
 
-- **Comes along:** name, server, port, database, user name, connection type and the read-only setting.
+- **Comes along:** name, server, port, database, user name, connection type, the read-only setting and the [driver properties](connections.md) RBeaver has.
 - **Doesn't come along:** passwords, because DBeaver stores them encrypted, and SSL and SSH settings. Set those again in [the connection's settings](connections.md).
 - **Is skipped:** connections to databases RBeaver has no driver for. It tells you how many.
 

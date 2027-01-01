@@ -1578,3 +1578,51 @@ fn our_own_themes() {
     h.run_steps(3);
     shot(&mut h, "94-theme-forest-diagram");
 }
+
+/// "Connect by: URL" fills the fields, and driver properties are saved with the connection.
+#[test]
+fn connection_url_and_driver_properties() {
+    use egui::accesskit::Role;
+    let mut h = app();
+    st(&mut h).dialog = Some(Dialog::new_connection());
+    h.run_steps(3);
+    press(&mut h, "Next >");
+    h.run_steps(3);
+    shot(&mut h, "95-connect-by-host");
+    press(&mut h, "URL");
+    h.run_steps(2);
+    let shown = "jdbc:postgresql://localhost:5432/";
+    let typed = |h: &mut App<'_>, role: Role, find: &str, text: &str| {
+        let at = h.get_all_by_role(role).find(|n| n.value().as_deref() == Some(find)).expect("the field").rect().center();
+        click_at(h, at, 1);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.run_steps(1);
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(3);
+    };
+    typed(&mut h, Role::TextInput, shown, "jdbc:postgresql://");
+    shot(&mut h, "95-connect-bad-url");
+    h.get_by_label("The URL has no host");
+    let url = "jdbc:postgresql://db.invalid:6543/shop?user=app&gssEncMode=disable";
+    typed(&mut h, Role::TextInput, "jdbc:postgresql://", url);
+    h.get_by_label("Not used by RBeaver: gssEncMode");
+    shot(&mut h, "96-connect-by-url");
+    press(&mut h, "Driver properties");
+    h.run_steps(3);
+    let field = |h: &App<'_>| h.get_by_role_and_label(Role::TextInput, "connectTimeout").rect().center();
+    for (text, ok) in [("soon", false), ("1", true)] {
+        let at = field(&h);
+        click_at(&mut h, at, 1);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.run_steps(1);
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(3);
+        assert_eq!(h.query_by_label_contains("should be a whole number").is_none(), ok);
+    }
+    shot(&mut h, "97-driver-properties");
+    press(&mut h, "Finish");
+    h.run_steps(2);
+    let c = st(&mut h).connections.last().cloned().unwrap();
+    assert_eq!((c.host.as_str(), c.port, c.database.as_str(), c.user.as_str()), ("db.invalid", Some(6543), "shop", "app"));
+    assert_eq!((c.name.as_str(), c.property("connectTimeout")), ("PostgreSQL@db.invalid", "1"));
+}

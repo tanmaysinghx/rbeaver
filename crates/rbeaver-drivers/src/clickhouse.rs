@@ -116,7 +116,7 @@ impl ClickHouseDriver {
             _ => ssl.tls_required(),
         };
         let host = cfg.host.trim();
-        let mut client = Client::builder().connect_timeout(Duration::from_secs(15));
+        let mut client = Client::builder().connect_timeout(Duration::from_millis(cfg.property_number("connection_timeout").into()));
         if tls {
             let config = crate::tls::client_config(&ssl).map_err(|e| DriverError::Connect(format!("SSL: {e}")))?;
             client = client.tls_backend_preconfigured(config);

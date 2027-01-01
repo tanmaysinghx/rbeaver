@@ -41,7 +41,8 @@ fn opts(cfg: &ConnectionConfig, ssl: Option<SslOpts>, tunnel: Option<SocketAddr>
         .ip_or_hostname(Some(host))
         .tcp_port(port)
         .prefer_socket(false)
-        .tcp_connect_timeout(Some(Duration::from_secs(10)))
+        .tcp_connect_timeout(Some(Duration::from_millis(cfg.property_number("connectTimeout").into())))
+        .tcp_keepalive_time_ms((cfg.property("tcpKeepAlive") == "true").then_some(60_000))
         .user(Some(if cfg.user.trim().is_empty() { "root".to_string() } else { cfg.user.trim().to_string() }))
         .ssl_opts(ssl);
     if !cfg.password.is_empty() {
@@ -49,6 +50,10 @@ fn opts(cfg: &ConnectionConfig, ssl: Option<SslOpts>, tunnel: Option<SocketAddr>
     }
     if !cfg.database.trim().is_empty() {
         b = b.db_name(Some(cfg.database.trim().to_string()));
+    }
+    let variables = cfg.property("sessionVariables");
+    if !variables.is_empty() {
+        b = b.init(vec![format!("SET SESSION {variables}")]);
     }
     b.into()
 }
@@ -519,6 +524,18 @@ mod tests {
 
     fn row(cells: &[&str]) -> Vec<String> {
         cells.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn driver_properties_reach_the_options() {
+        let mut cfg = ConnectionConfig::new("t", Engine::MySql);
+        let plain = opts(&cfg, None, None);
+        assert_eq!((plain.get_tcp_connect_timeout(), plain.get_init().len()), (Some(Duration::from_secs(10)), 0));
+        cfg.properties.insert("connectTimeout".into(), "2500".into());
+        cfg.properties.insert("sessionVariables".into(), "sql_mode='ANSI',wait_timeout=600".into());
+        let set = opts(&cfg, None, None);
+        assert_eq!(set.get_tcp_connect_timeout(), Some(Duration::from_millis(2500)));
+        assert_eq!(set.get_init(), ["SET SESSION sql_mode='ANSI',wait_timeout=600"]);
     }
 
     #[test]

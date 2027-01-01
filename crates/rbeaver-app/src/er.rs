@@ -206,6 +206,7 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
     };
 
     // relations (under the boxes)
+    let mut lines: Vec<[Pos2; 4]> = Vec::new();
     for fk in &fks {
         let (Some(from), Some(to)) = (tables.iter().find(|x| x.name == fk.table), tables.iter().find(|x| x.name == fk.ref_table)) else {
             continue;
@@ -225,10 +226,10 @@ pub fn ui(ui: &mut egui::Ui, s: &mut AppState, id: u64) {
         let (a, b) = (pos2(xa, ya), pos2(xb, yb));
         let active = d.selected.as_deref().is_some_and(|sel| sel == fk.table || sel == fk.ref_table);
         let stroke = if active { Stroke::new(2.0, t.er_border) } else { Stroke::new(1.0, t.er_line) };
-        // right angles, like DBeaver's; the lines of one table turn at places of their own
-        let shift = (column_y(from, fk.columns.first().map(String::as_str).unwrap_or("")) / ROW_H) % 5.0 * 4.0 * zoom;
-        let turn = if stacked { ra.right().max(rb.right()) + 18.0 * zoom + shift } else { (xa + xb) / 2.0 + shift - 8.0 * zoom };
-        p.add(egui::Shape::line(vec![a, pos2(turn, ya), pos2(turn, yb), b], stroke));
+        // right angles, like DBeaver's
+        let line = route(a, b, stacked.then(|| ra.right().max(rb.right())), zoom, &lines);
+        p.add(egui::Shape::line(line.to_vec(), stroke));
+        lines.push(line);
         // the dot is on the side of the foreign key
         p.circle_filled(a + Vec2::new(4.0 * zoom * da, 0.0), (4.5 * zoom).max(2.0), if active { t.er_border } else { t.er_dot });
     }
@@ -293,6 +294,45 @@ fn not_there_yet(s: &AppState, id: u64, name: &str) -> bool {
     s.diagrams.get(&id).is_some_and(|d| er_edit::is_new(&d.edits, name))
 }
 
+/// How much of two lines lies on top of each other. Where they end at the same column they have to meet: that is free.
+fn overlap(a: &[Pos2; 4], b: &[Pos2; 4]) -> f32 {
+    let near = |x: f32, y: f32| (x - y).abs() < 3.0;
+    let shared = |x0: f32, x1: f32, y0: f32, y1: f32| (x0.max(x1).min(y0.max(y1)) - x0.min(x1).max(y0.min(y1))).max(0.0);
+    let mut sum = 0.0;
+    // the level parts: (where the line ends, where it turns)
+    for (end_a, turn_a) in [(a[0], a[1]), (a[3], a[2])] {
+        for (end_b, turn_b) in [(b[0], b[1]), (b[3], b[2])] {
+            let same_end = near(end_a.x, end_b.x) && near(end_a.y, end_b.y);
+            if near(end_a.y, end_b.y) && !same_end {
+                sum += shared(end_a.x, turn_a.x, end_b.x, turn_b.x);
+            }
+        }
+    }
+    if near(a[1].x, b[1].x) {
+        sum += shared(a[1].y, a[2].y, b[1].y, b[2].y);
+    }
+    sum
+}
+
+/// A line from `a` to `b` with two right angles, turning where it covers the least of the lines drawn before it.
+/// `outside`: both ends are on the right of their tables, which reach to this x.
+fn route(a: Pos2, b: Pos2, outside: Option<f32>, zoom: f32, drawn: &[[Pos2; 4]]) -> [Pos2; 4] {
+    let step = 9.0 * zoom;
+    let turns: Vec<f32> = match outside {
+        Some(x) => (2..8).map(|i| x + i as f32 * step).collect(),
+        None => {
+            let (middle, room) = ((a.x + b.x) / 2.0, ((a.x - b.x).abs() / 2.0 - step).max(0.0));
+            let around = (1..8).flat_map(|i| [i as f32 * step, i as f32 * -step]).filter(|d| d.abs() <= room);
+            std::iter::once(0.0).chain(around).map(|d| middle + d).collect()
+        }
+    };
+    let line = |x: f32| [a, pos2(x, a.y), pos2(x, b.y), b];
+    let covered = |x: f32| drawn.iter().map(|d| overlap(&line(x), d)).sum::<f32>();
+    // the first of the best: the nearest to the middle
+    let best = turns.into_iter().map(|x| (covered(x), x)).reduce(|best, next| if next.0 < best.0 { next } else { best });
+    line(best.map_or(a.x, |(_, x)| x))
+}
+
 /// Zoom to `zoom`, keeping what is at `at` (from the canvas' corner) in place.
 fn set_zoom(d: &mut ErTab, zoom: f32, at: Vec2) {
     let zoom = zoom.clamp(*ZOOM.start(), *ZOOM.end());
@@ -350,6 +390,22 @@ fn draw_table(p: &egui::Painter, t: &Tokens, rect: Rect, z: f32, tb: &CatalogTab
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn relations_do_not_cover_each_other() {
+        // one table's key is on the row where the other relation arrives
+        let first = route(pos2(700.0, 215.0), pos2(774.0, 191.0), None, 1.0, &[]);
+        assert_eq!(first[1].x, 737.0);
+        let second = route(pos2(774.0, 215.0), pos2(683.0, 427.0), None, 1.0, &[first]);
+        assert_eq!(overlap(&first, &second), 0.0);
+        // relations to the same column meet there
+        let same = route(pos2(700.0, 300.0), pos2(774.0, 191.0), None, 1.0, &[first]);
+        assert_eq!(overlap(&first, &same), 0.0);
+        // and two loops on the right of the same tables are side by side
+        let loops = route(pos2(500.0, 100.0), pos2(500.0, 300.0), Some(500.0), 1.0, &[]);
+        let other = route(pos2(500.0, 120.0), pos2(500.0, 280.0), Some(500.0), 1.0, &[loops]);
+        assert!(loops[1].x != other[1].x);
+    }
 
     #[test]
     fn layout_places_every_table_without_overlap() {

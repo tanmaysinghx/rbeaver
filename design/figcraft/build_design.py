@@ -1133,7 +1133,7 @@ def connection_settings(b: B, mode, x, y, tab="Main"):
     outer, dlg = scrim_dialog(b, mode, x, y, f"New connection 2 · {tab} — {mode}", 920, 640)
     # a saved connection: "Settings of “prod-postgres”", and "Cancel" / "Save" instead of the wizard's buttons
     dialog_header(b, dlg, "PostgreSQL", "Connection settings", badge="pg")
-    tabs_strip(b, dlg, [(t, t == tab) for t in ("Main", "SSH", "SSL")],
+    tabs_strip(b, dlg, [(t, t == tab) for t in ("Main", "Driver properties", "SSH", "SSL")],
                h=34, name="settings tabs", fill="panel")
     body = b.frame(dlg, "body", sh="fill", sv="fill", layout="vertical", pad=18, gap=8)
     if tab == "Main":
@@ -1151,6 +1151,13 @@ def connection_settings(b: B, mode, x, y, tab="Main"):
             b.text(i, value, size=13, color="text_muted" if placeholder else "text")
 
         b.text(body, "Server", size=12, weight=W_SEMI)
+        # "URL" makes the URL editable and the fields below it grey; they are filled from what is typed. Under it, in the
+        # warning colour: "Not used by RBeaver: gssEncMode", in red: what is wrong with the URL. Oracle has no such lines.
+        r = line("Connect by:")
+        for name, on in (("Host", True), ("URL", False)):
+            b.ellipse(r, 16, "control_accent" if on else "input_bg", name=f"radio/{name}")
+            b.text(r, name, size=13)
+        box(line("URL:"), "jdbc:postgresql://10.0.4.12:5432/shop", placeholder=True)
         r = line("Host:")
         box(r, "10.0.4.12")
         b.text(r, "Port:", size=13)
@@ -1166,6 +1173,18 @@ def connection_settings(b: B, mode, x, y, tab="Main"):
         button(b, r, "Production  ▾", w=168)
         checkbox(b, r, "Read-only connection", True)
         box(line("Connection name:"), "PostgreSQL@10.0.4.12", placeholder=True)
+    elif tab == "Driver properties":
+        # No reference shot of this page. Only properties RBeaver's drivers act on, by their JDBC names; the description is the
+        # tooltip. An empty value is the default, shown grey. A list for true / false and for fixed choices. No tab for Oracle.
+        for name, value, is_set in (("Name", "Value", True), ("ApplicationName", "RBeaver", False), ("connectTimeout", "30", True),
+                                    ("options", "", False), ("tcpKeepAlive", "true  ▾", True)):
+            head = name == "Name"
+            r = b.frame(body, f"property/{name}", sh="fill", h=26 if head else 30, fill="grid_header" if head else None,
+                        stroke="border" if head else None, layout="horizontal", cross="center")
+            b.text(b.frame(r, "name", w=220, h=26, layout="horizontal", pad=[0, 8, 0, 8], cross="center"), name, size=13)
+            v = b.frame(r, "value", sh="fill", h=26 if head else 30, fill=None if head else "input_bg",
+                        stroke=None if head else "input_border", radius="r", layout="horizontal", pad=[0, 8, 0, 8], cross="center")
+            b.text(v, value, size=13, color="text" if is_set else "text_muted")
     elif tab == "SSH":
         # reference: light-17-connect-ssh-tab, light-18-connect-ssh-auth-methods. "+ SSH" at the right of the tab row
         # adds this tab, the x on the tab removes it. Password shows one "Password" field instead of the key fields, Agent
@@ -2200,6 +2219,7 @@ def build(tokens) -> list[dict]:
     connection_settings(b, "Light", 2 * STEP, 0, "SSH")
     connection_settings(b, "Dark", 0, 1080 + GAP, "Main")
     connection_settings(b, "Dark", STEP, 1080 + GAP, "SSL")
+    connection_settings(b, "Light", 3 * STEP, 0, "Driver properties")
     host_key_dialog(b, "Light", 2 * STEP, 1080 + GAP)
     for i, kind in enumerate(("Basic", "TNS", "Custom")):
         oracle_settings(b, "Light", i * STEP, 2 * (1080 + GAP), kind)
